@@ -637,12 +637,12 @@ export class WebGpuOffscreenRenderer {
     const innerW = Math.max(1, W - pad * 2);
     const innerH = Math.max(1, H - pad * 2);
 
-    // 1. Layout 3 zones with normalized ratios
+    // 1. Layout 3 zones with normalized ratios (decouple waterfall top from score vertical offset)
     const scoreH = visual.layout.score.visible ? innerH * visual.layout.score.heightRatio : 0;
     const kbdH = visual.layout.keyboard.visible ? innerH * visual.layout.keyboard.heightRatio : 0;
     const scoreTop = pad + visual.layout.score.offsetYRatio * innerH;
     const waterfallTop =
-      scoreTop + scoreH + (scoreH > 0 ? gap : 0) + visual.layout.waterfall.offsetYRatio * innerH;
+      pad + (scoreH > 0 ? scoreH + gap : 0) + visual.layout.waterfall.offsetYRatio * innerH;
     const kbdTop = H - pad - kbdH + visual.layout.keyboard.offsetYRatio * innerH;
     const waterfallBottom = Math.max(waterfallTop + 10 * uiScale, kbdTop);
     const waterfallH = waterfallBottom - waterfallTop;
@@ -696,7 +696,7 @@ export class WebGpuOffscreenRenderer {
     const scoreRectW = Math.max(10, innerW - scoreMargin * 2);
     const scoreRectH = Math.max(10, scoreH - scoreMargin * 2);
 
-    const scoreInnerPad = 8 * uiScale;
+    const scoreInnerPad = 4 * uiScale;
     const availW = Math.max(10, scoreRectW - scoreInnerPad * 2);
     const availH = Math.max(10, scoreRectH - scoreInnerPad * 2);
     const scoreTexW = Math.max(1, this.scoreImageSize[0]);
@@ -707,29 +707,41 @@ export class WebGpuOffscreenRenderer {
     const drawX = scoreRectX + (scoreRectW - drawW) * 0.5;
     const drawY = scoreRectY + (scoreRectH - drawH) * 0.5;
 
+    const useTightCard = visual.score.backplate.enabled;
+    const panelX = useTightCard ? scoreRectX : Math.max(0, Math.min(scoreRectX, drawX - 4 * uiScale));
+    const panelY = useTightCard ? scoreRectY : Math.max(0, Math.min(scoreRectY, drawY - 4 * uiScale));
+    const panelR = useTightCard
+      ? scoreRectX + scoreRectW
+      : Math.min(W, Math.max(scoreRectX + scoreRectW, drawX + drawW + 4 * uiScale));
+    const panelB = useTightCard
+      ? scoreRectY + scoreRectH
+      : Math.min(H, Math.max(scoreRectY + scoreRectH, drawY + drawH + 4 * uiScale));
+    const panelW = Math.max(10, panelR - panelX);
+    const panelH = Math.max(10, panelB - panelY);
+
     const fadeAlpha = scoreFollowState?.systemFadeAlpha ?? 1;
     const curNorm =
       scoreFollowState?.cursorNormalizedX ??
       params.cursorNormalizedX ??
       (compositionMicros / Math.max(1, timeline.durationMicros)) % 1;
-    const cursorWorldX = Math.max(scoreRectX, Math.min(scoreRectX + scoreRectW, drawX + curNorm * drawW));
+    const cursorWorldX = Math.max(panelX, Math.min(panelX + panelW, drawX + curNorm * drawW));
 
     this.scoreUniformF32[0] = W;
     this.scoreUniformF32[1] = H;
-    this.scoreUniformF32[4] = scoreRectX;
-    this.scoreUniformF32[5] = scoreRectY;
-    this.scoreUniformF32[6] = scoreRectW;
-    this.scoreUniformF32[7] = scoreRectH;
+    this.scoreUniformF32[4] = panelX;
+    this.scoreUniformF32[5] = panelY;
+    this.scoreUniformF32[6] = panelW;
+    this.scoreUniformF32[7] = panelH;
     const bpCol = visual.score.backplate.enabled
       ? parseHexToLinearRgba(visual.score.backplate.colorHex, visual.score.backplate.opacity)
       : ([0, 0, 0, 0] as [number, number, number, number]);
     this.scoreUniformF32.set(bpCol, 8);
     const curCol = parseHexToLinearRgba(visual.score.cursorColorHex, 0.9 * fadeAlpha);
     this.scoreUniformF32.set(curCol, 12);
-    this.scoreUniformF32[16] = (scoreRectX - drawX) / drawW; // uOffset
-    this.scoreUniformF32[17] = (scoreRectY - drawY) / drawH; // vOffset
-    this.scoreUniformF32[18] = scoreRectW / drawW; // uScale
-    this.scoreUniformF32[19] = scoreRectH / drawH; // vScale
+    this.scoreUniformF32[16] = (panelX - drawX) / drawW; // uOffset
+    this.scoreUniformF32[17] = (panelY - drawY) / drawH; // vOffset
+    this.scoreUniformF32[18] = panelW / drawW; // uScale
+    this.scoreUniformF32[19] = panelH / drawH; // vScale
     this.scoreUniformF32[20] = visual.score.backplate.cornerRadiusPx * uiScale;
     this.scoreUniformF32[21] = cursorWorldX;
     this.scoreUniformU32[22] = visual.score.cursorEnabled ? 1 : 0;
@@ -763,10 +775,10 @@ export class WebGpuOffscreenRenderer {
         const hw = Math.max(8 * uiScale, box.width * drawW + padX * 2);
         const hh = Math.max(8 * uiScale, box.height * drawH + padY * 2);
         if (
-          hx + hw < scoreRectX ||
-          hx > scoreRectX + scoreRectW ||
-          hy + hh < scoreRectY ||
-          hy > scoreRectY + scoreRectH
+          hx + hw < panelX ||
+          hx > panelX + panelW ||
+          hy + hh < panelY ||
+          hy > panelY + panelH
         ) {
           continue;
         }
@@ -1068,7 +1080,7 @@ export class WebGpuOffscreenRenderer {
       this.bloomUniformData[1] = 1 / Math.max(1, th);
       this.bloomUniformData[2] = visual.bloom.threshold;
       this.bloomUniformData[3] = visual.bloom.enabled ? visual.bloom.intensity : 0;
-      this.bloomUniformData[4] = visual.bloom.radiusPx * uiScale;
+      this.bloomUniformData[4] = Math.min(2.0, Math.max(0.0, visual.bloom.radiusPx / 8.0));
       this.device.queue.writeBuffer(this.bloomUniformBufs[idx]!, 0, this.bloomUniformData);
     };
     writeBloomBuf(0, W, H);

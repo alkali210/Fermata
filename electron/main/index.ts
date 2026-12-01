@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, screen, type FileFilter, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, screen, type FileFilter, type IpcMainInvokeEvent } from 'electron';
 import { type FileHandle, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -344,11 +344,13 @@ function createMainWindow(): BrowserWindow {
   const minHeight = Math.min(740, Math.max(520, Math.round(workArea.height * 0.72)));
 
   const mainWindow = new BrowserWindow({
+    title: 'Fermata',
     width,
     height,
     minWidth,
     minHeight,
     backgroundColor: '#0B0D12',
+    autoHideMenuBar: true,
     show: false,
     webPreferences: {
       preload: resolve(__dirname, '../preload/index.js'),
@@ -357,6 +359,7 @@ function createMainWindow(): BrowserWindow {
       sandbox: false,
     },
   });
+  mainWindow.setMenuBarVisibility(false);
 
   activeMainWindow = mainWindow;
   mainWindow.on('closed', () => {
@@ -379,6 +382,7 @@ function createMainWindow(): BrowserWindow {
 }
 
 app.whenReady().then(() => {
+  Menu.setApplicationMenu(null);
   const verifyReportPath = parseFlagArg('--p0-verify', 'p0-report.json');
   const uiSmokeReportPath = parseFlagArg('--ui-smoke', 'ui-smoke.json');
   registerIpcHandlers(verifyReportPath, uiSmokeReportPath);

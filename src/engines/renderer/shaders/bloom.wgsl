@@ -45,7 +45,8 @@ fn fsBrightPass(in: VsOut) -> @location(0) vec4f {
 
 @fragment
 fn fsDownsample(in: VsOut) -> @location(0) vec4f {
-  let offset = uBloom.texelSize * uBloom.radius;
+  let stepScale = 0.5 + clamp(uBloom.radius, 0.0, 2.0) * 0.6;
+  let offset = uBloom.texelSize * stepScale;
   var sum = textureSample(texMain, linearSampler, in.uv).rgb * 4.0;
   sum += textureSample(texMain, linearSampler, in.uv + vec2f(-offset.x, -offset.y)).rgb;
   sum += textureSample(texMain, linearSampler, in.uv + vec2f(offset.x, -offset.y)).rgb;
@@ -56,7 +57,8 @@ fn fsDownsample(in: VsOut) -> @location(0) vec4f {
 
 @fragment
 fn fsUpsample(in: VsOut) -> @location(0) vec4f {
-  let offset = uBloom.texelSize * uBloom.radius;
+  let stepScale = 0.5 + clamp(uBloom.radius, 0.0, 2.0) * 0.65;
+  let offset = uBloom.texelSize * stepScale;
   var sum = vec3f(0.0);
   sum += textureSample(texMain, linearSampler, in.uv + vec2f(-offset.x * 2.0, 0.0)).rgb;
   sum += textureSample(texMain, linearSampler, in.uv + vec2f(offset.x * 2.0, 0.0)).rgb;
@@ -66,7 +68,7 @@ fn fsUpsample(in: VsOut) -> @location(0) vec4f {
   sum += textureSample(texMain, linearSampler, in.uv + vec2f(offset.x, -offset.y)).rgb * 2.0;
   sum += textureSample(texMain, linearSampler, in.uv + vec2f(-offset.x, offset.y)).rgb * 2.0;
   sum += textureSample(texMain, linearSampler, in.uv + vec2f(offset.x, offset.y)).rgb * 2.0;
-  return vec4f(sum / 12.0, 1.0);
+  return vec4f((sum / 12.0) * 0.55, 1.0);
 }
 
 fn acesFilmic(x: vec3f) -> vec3f {

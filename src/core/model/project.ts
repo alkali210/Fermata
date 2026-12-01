@@ -159,8 +159,8 @@ export function createDefaultVisualPreset(): VisualPreset {
     schemaVersion: SCHEMA_VERSION,
     name: 'Default',
     layout: {
-      score: { visible: true, heightRatio: 0.3, offsetYRatio: 0 },
-      waterfall: { visible: true, heightRatio: 0.55, offsetYRatio: 0 },
+      score: { visible: true, heightRatio: 0.34, offsetYRatio: 0 },
+      waterfall: { visible: true, heightRatio: 0.51, offsetYRatio: 0 },
       keyboard: { visible: true, heightRatio: 0.15, offsetYRatio: 0 },
       gapPx: 0,
       paddingPx: 0,
@@ -171,7 +171,7 @@ export function createDefaultVisualPreset(): VisualPreset {
       inverted: true,
       opacity: 1,
       scale: 1,
-      marginPx: 24,
+      marginPx: 8,
       preferEncodedSystemBreaks: true,
       highlightEnabled: true,
       highlightColorHex: '#7ADAF5',
@@ -214,7 +214,7 @@ export function createDefaultVisualPreset(): VisualPreset {
       gravity: 80,
       damping: 2,
     },
-    bloom: { enabled: true, threshold: 0.85, intensity: 0.7, radiusPx: 12 },
+    bloom: { enabled: true, threshold: 1.05, intensity: 0.28, radiusPx: 4 },
   };
 }
 

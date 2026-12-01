@@ -185,11 +185,11 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         },
       };
 
-      const pageWidth = nextProj.export.height > nextProj.export.width ? 1350 : 2100;
+      const pageWidth = nextProj.export.height > nextProj.export.width ? 1200 : 1850;
       const vrv = await renderScoreWithVerovio(imported.scoreAsset.rawXml!, {
         preferEncodedBreaks: nextProj.visual.score.preferEncodedSystemBreaks,
         pageWidth,
-        scale: 42,
+        scale: 48,
         theme: {
           inkColor: nextProj.visual.score.inverted ? nextProj.visual.score.colorHex : '#111827',
           highlightColor: nextProj.visual.score.highlightColorHex,
@@ -224,11 +224,11 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     const { scoreAsset, project } = get();
     if (!scoreAsset?.rawXml) return;
     try {
-      const pageWidth = project.export.height > project.export.width ? 1350 : 2100;
+      const pageWidth = project.export.height > project.export.width ? 1200 : 1850;
       const vrv = await renderScoreWithVerovio(scoreAsset.rawXml, {
         preferEncodedBreaks: project.visual.score.preferEncodedSystemBreaks,
         pageWidth,
-        scale: 42,
+        scale: 48,
         theme: {
           inkColor: project.visual.score.inverted ? project.visual.score.colorHex : '#111827',
           highlightColor: project.visual.score.highlightColorHex,
@@ -296,11 +296,11 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         }
 
         if (imported?.scoreAsset.rawXml) {
-          const pageWidth = doc.export.height > doc.export.width ? 1350 : 2100;
+          const pageWidth = doc.export.height > doc.export.width ? 1200 : 1850;
           vrv = await renderScoreWithVerovio(imported.scoreAsset.rawXml, {
             preferEncodedBreaks: doc.visual.score.preferEncodedSystemBreaks,
             pageWidth,
-            scale: 42,
+            scale: 48,
             theme: {
               inkColor: doc.visual.score.inverted ? doc.visual.score.colorHex : '#111827',
               highlightColor: doc.visual.score.highlightColorHex,

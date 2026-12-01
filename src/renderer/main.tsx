@@ -8,6 +8,11 @@ function RootRouter() {
   const [mode, setMode] = useState<'loading' | 'studio' | 'p0'>('loading');
 
   useEffect(() => {
+    if (!window.fermata?.getP0Config) {
+      const params = new URLSearchParams(window.location.search);
+      setMode(params.get('mode') === 'p0' ? 'p0' : 'studio');
+      return;
+    }
     void window.fermata.getP0Config().then((cfg) => {
       const params = new URLSearchParams(window.location.search);
       if (cfg.verifyReportPath || params.get('mode') === 'p0') {

@@ -56,8 +56,8 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
   const pausePlayback = useProjectStore((s) => s.pausePlayback);
 
   const isPortrait = project.export.height > project.export.width;
-  const previewW = isPortrait ? 720 : 1280;
-  const previewH = isPortrait ? 1280 : 720;
+  const previewW = isPortrait ? 1080 : 1920;
+  const previewH = isPortrait ? 1920 : 1080;
 
   // Initialize WebGPU live preview renderer once canvas mounts
   useEffect(() => {
@@ -73,8 +73,8 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
         const port = latestProj.export.height > latestProj.export.width;
         rendererRef.current = new WebGpuOffscreenRenderer(
           ctx,
-          port ? 720 : 1280,
-          port ? 1280 : 720,
+          port ? 1080 : 1920,
+          port ? 1920 : 1080,
           canvas,
         );
         setGpuReadyNonce((n) => n + 1);
@@ -115,8 +115,8 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
 
     const svgToRasterize = sys ? buildSingleSystemSvg(pageSvg, sys) : pageSvg;
     const targetSize = sys
-      ? computeSystemBitmapSize(sys.svgCrop, 2048)
-      : { width: 2048, height: 480 };
+      ? computeSystemBitmapSize(sys.svgCrop, 2560)
+      : { width: 2560, height: 600 };
     const epoch = scoreEpochRef.current;
 
     pendingSystemLoadsRef.current.add(sysIdx);

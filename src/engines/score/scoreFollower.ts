@@ -129,11 +129,11 @@ function extractPageTransformAndViewBox(svg: string): {
  */
 export function computeSystemBitmapSize(
   crop: ScoreSvgCropRect,
-  maxWidth = 2048,
+  maxWidth = 2560,
 ): { width: number; height: number } {
   const aspect = crop.height / Math.max(1, crop.width);
   const width = Math.max(64, Math.round(maxWidth));
-  const height = Math.max(96, Math.min(2048, Math.round(width * aspect)));
+  const height = Math.max(128, Math.min(2048, Math.round(width * aspect)));
   return { width, height };
 }
 
@@ -439,7 +439,7 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
     }
   }
 
-  // Compute uniform vertical system crop window per system using median system height
+  // Tighten vertical & horizontal crop around each system so notation fills the score area sharply
   const validHeights = rawSystems
     .map((s) => (Number.isFinite(s.minY) ? Math.max(100, s.maxY - s.minY) : 0))
     .filter((h) => h > 0)
@@ -463,9 +463,20 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
       height: clamp01(rawH / raw.innerH),
     };
 
+    const padY = Math.max(120, Math.round(rawH * 0.06));
     const centerY = (minY + maxY) * 0.5 + raw.ty;
-    const targetCropH = Math.min(raw.innerH, Math.max(rawH * 1.28, medianSysH * 1.32));
+    const targetCropH = Math.min(raw.innerH, Math.max(rawH, medianSysH * 0.95) + padY * 2);
     const cropY = Math.max(0, Math.min(raw.innerH - targetCropH, centerY - targetCropH * 0.5));
+
+    const padXLeft = Math.round(raw.innerW * 0.015);
+    const padXRight = Math.round(raw.innerW * 0.025);
+    const neededW = rawW + padXLeft + padXRight;
+    const targetCropW = Math.min(raw.innerW, Math.max(neededW, raw.innerW * 0.72));
+    const extraW = Math.max(0, targetCropW - neededW);
+    const cropX = Math.max(
+      0,
+      Math.min(raw.innerW - targetCropW, minX + raw.tx - padXLeft - extraW * 0.5),
+    );
 
     return {
       index: raw.index,
@@ -473,9 +484,9 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
       id: raw.id,
       box,
       svgCrop: {
-        x: 0,
+        x: cropX,
         y: cropY,
-        width: raw.innerW,
+        width: targetCropW,
         height: targetCropH,
         innerW: raw.innerW,
         innerH: raw.innerH,

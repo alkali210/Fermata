@@ -16,6 +16,12 @@ export function StudioWorkbench() {
   const undo = useProjectStore((s) => s.undo);
   const redo = useProjectStore((s) => s.redo);
   const seekToMicros = useProjectStore((s) => s.seekToMicros);
+  const timeline = useProjectStore((s) => s.timeline);
+  const projectTitle = useProjectStore((s) => s.project.title);
+
+  useEffect(() => {
+    document.title = timeline && projectTitle ? `${projectTitle} — Fermata` : 'Fermata';
+  }, [timeline, projectTitle]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -57,6 +63,7 @@ export function StudioWorkbench() {
     smokeStartedRef.current = true;
 
     void (async () => {
+      if (!window.fermata?.getP0Config) return;
       const cfg = await window.fermata.getP0Config();
       if (!cfg.uiSmokeReportPath) return;
 
@@ -86,6 +93,7 @@ export function StudioWorkbench() {
         await store.probeCodecs();
 
         // Exercise Undo/Redo + Project Persistence round-trip
+        const initialIntensity = useProjectStore.getState().project.visual.bloom.intensity;
         store.updateProject((d) => {
           d.visual.bloom.intensity = 1.25;
         });
@@ -127,7 +135,7 @@ export function StudioWorkbench() {
             useProjectStore.getState().scoreLayoutIndex &&
             mxlReopenVerified &&
             modifiedIntensity === 1.25 &&
-            undoneIntensity === 0.7 &&
+            undoneIntensity === initialIntensity &&
             redoneIntensity === 1.25 &&
             roundTripDoc.visual.bloom.intensity === 1.25 &&
             res16x9 &&
@@ -144,7 +152,7 @@ export function StudioWorkbench() {
           tracks: useProjectStore.getState().project.tracks.length,
           systems: useProjectStore.getState().scoreLayoutIndex?.systems.length ?? 0,
           mxlReopenVerified,
-          undoRedoVerified: undoneIntensity === 0.7 && redoneIntensity === 1.25,
+          undoRedoVerified: undoneIntensity === initialIntensity && redoneIntensity === 1.25,
           export16x9: res16x9,
           export9x16: res9x16,
         });

@@ -50,7 +50,7 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     const merged = parseVisualPreset(partial);
     expect(merged.name).toBe('Minimal');
     expect(merged.bloom.intensity).toBe(0.35);
-    expect(merged.bloom.threshold).toBe(0.85);
+    expect(merged.bloom.threshold).toBe(createDefaultVisualPreset().bloom.threshold);
 
     expect(() => parseProjectDocument('{not-json')).toThrow(/Invalid project JSON/i);
     expect(() =>

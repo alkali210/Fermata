@@ -564,12 +564,36 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               <SliderRow
                 label="Zoom scale"
                 value={v.score.scale}
-                min={0.6}
-                max={1.8}
+                min={0.5}
+                max={2.5}
                 step={0.05}
                 onChange={(val) =>
                   updateProject((d) => {
                     d.visual.score.scale = val;
+                  })
+                }
+              />
+              <SliderRow
+                label="Vertical position"
+                value={v.layout.score.offsetYRatio}
+                min={-0.15}
+                max={0.6}
+                step={0.01}
+                onChange={(val) =>
+                  updateProject((d) => {
+                    d.visual.layout.score.offsetYRatio = val;
+                  })
+                }
+              />
+              <SliderRow
+                label="Score zone height"
+                value={v.layout.score.heightRatio}
+                min={0.12}
+                max={0.55}
+                step={0.01}
+                onChange={(val) =>
+                  updateProject((d) => {
+                    d.visual.layout.score.heightRatio = val;
                   })
                 }
               />

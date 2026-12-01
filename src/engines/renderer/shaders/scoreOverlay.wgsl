@@ -85,8 +85,8 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     accumAlpha = 1.0;
   }
 
+  let sampleUv = uScore.uvRect.xy + in.uv * uScore.uvRect.zw;
   if (uScore.hasScoreTexture != 0u) {
-    let sampleUv = uScore.uvRect.xy + in.uv * uScore.uvRect.zw;
     if (sampleUv.x >= 0.0 && sampleUv.x <= 1.0 && sampleUv.y >= 0.0 && sampleUv.y <= 1.0) {
       let texel = textureSampleLevel(scoreTexture, scoreSampler, sampleUv, 0.0);
       let texAlpha = texel.a * clamp(uScore.scoreOpacity, 0.0, 1.0);
@@ -95,7 +95,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     }
   }
 
-  if (uScore.cursorEnabled != 0u) {
+  if (uScore.cursorEnabled != 0u && sampleUv.y >= 0.05 && sampleUv.y <= 0.95) {
     let worldX = in.uv.x * uScore.panelRect.zw.x + uScore.panelRect.x;
     let dx = abs(worldX - uScore.cursorXPx);
     let lineMask = exp(-dx * dx * 0.45) * uScore.cursorColor.a;

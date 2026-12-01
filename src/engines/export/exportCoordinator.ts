@@ -136,11 +136,11 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
     throwIfExportAborted(params.signal);
 
     if (params.rawScoreXml && snapshotProject.visual.layout.score.visible) {
-      const pageWidthVrv = height > width ? 1350 : 2100;
+      const pageWidthVrv = height > width ? 1200 : 1850;
       vrvResult = await renderScoreWithVerovio(params.rawScoreXml, {
         preferEncodedBreaks: snapshotProject.visual.score.preferEncodedSystemBreaks,
         pageWidth: pageWidthVrv,
-        scale: 42,
+        scale: 48,
         theme: {
           inkColor: snapshotProject.visual.score.inverted
             ? snapshotProject.visual.score.colorHex
