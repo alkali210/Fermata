@@ -8,10 +8,12 @@ import { WebGpuOffscreenRenderer } from '@engines/renderer/offscreenRenderer';
 import { initializeWebGpuContext } from '@engines/renderer/webgpuContext';
 import {
   buildScoreLayoutIndex,
+  buildSingleSystemSvg,
+  computeSystemBitmapSize,
   evaluateScoreStateAt,
   type ScoreLayoutIndex,
 } from '@engines/score/scoreFollower';
-import { renderScoreWithVerovio } from '@engines/score/verovioEngine';
+import { renderScoreWithVerovio, type VerovioRenderResult } from '@engines/score/verovioEngine';
 import { probeExactExportConfig } from './codecProbe';
 import { WebCodecsMediabunnyExporter } from './webcodecsExporter';
 
@@ -108,18 +110,36 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
   const gpuCtx = await initializeWebGpuContext();
   const renderer = new WebGpuOffscreenRenderer(gpuCtx, width, height);
 
-  let scoreBitmap: ImageBitmap | null = null;
+  let vrvResult: VerovioRenderResult | null = null;
   let bgBitmap: ImageBitmap | null = null;
   let scoreLayoutIndex: ScoreLayoutIndex | null = null;
-  let scorePageBitmaps: ImageBitmap[] = [];
+  const systemBitmaps = new Map<number, ImageBitmap>();
+  const systemBitmapMaxWidth = Math.max(1280, Math.min(4096, width));
+
+  const ensureExportSystemBitmap = async (sysIdx: number): Promise<ImageBitmap | null> => {
+    const existing = systemBitmaps.get(sysIdx);
+    if (existing) return existing;
+    if (!vrvResult || !scoreLayoutIndex) return null;
+    const sys = scoreLayoutIndex.systems[sysIdx];
+    const pageSvg = sys ? vrvResult.svgs[sys.pageIndex] : vrvResult.svgs[0];
+    if (!pageSvg) return null;
+    const singleSvg = sys ? buildSingleSystemSvg(pageSvg, sys) : pageSvg;
+    const sz = sys
+      ? computeSystemBitmapSize(sys.svgCrop, systemBitmapMaxWidth)
+      : { width: systemBitmapMaxWidth, height: Math.round(systemBitmapMaxWidth * 0.25) };
+    const bmp = await rasterizeSvgToImageBitmap(singleSvg, sz.width, sz.height);
+    systemBitmaps.set(sysIdx, bmp);
+    return bmp;
+  };
 
   try {
     throwIfExportAborted(params.signal);
 
     if (params.rawScoreXml && snapshotProject.visual.layout.score.visible) {
-      const vrv = await renderScoreWithVerovio(params.rawScoreXml, {
+      const pageWidthVrv = height > width ? 1350 : 2100;
+      vrvResult = await renderScoreWithVerovio(params.rawScoreXml, {
         preferEncodedBreaks: snapshotProject.visual.score.preferEncodedSystemBreaks,
-        pageWidth: Math.max(1400, Math.round(width * 1.1)),
+        pageWidth: pageWidthVrv,
         scale: 42,
         theme: {
           inkColor: snapshotProject.visual.score.inverted
@@ -129,16 +149,11 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
         },
       });
       throwIfExportAborted(params.signal);
-      scoreLayoutIndex = buildScoreLayoutIndex(vrv);
-      const texW = Math.max(1024, Math.min(4096, width));
-      const texH = Math.max(512, Math.min(4096, Math.round(texW * 0.7)));
-      scorePageBitmaps = await Promise.all(
-        vrv.svgs.map((svg) => rasterizeSvgToImageBitmap(svg, texW, texH)),
-      );
+      scoreLayoutIndex = buildScoreLayoutIndex(vrvResult);
+      const firstSysBmp = await ensureExportSystemBitmap(0);
       throwIfExportAborted(params.signal);
-      if (scorePageBitmaps[0]) {
-        scoreBitmap = scorePageBitmaps[0];
-        renderer.setScoreImageBitmap(scoreBitmap);
+      if (firstSysBmp) {
+        renderer.setScoreImageBitmap(firstSysBmp);
       }
     }
 
@@ -149,7 +164,7 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
     }
 
     const particleState = createParticleSystemState(snapshotProject.visual.particles.seed);
-    let lastPageIdx = 0;
+    let lastSystemIdx = systemBitmaps.has(0) ? 0 : -1;
 
     const exporter = new WebCodecsMediabunnyExporter({
       canvas: renderer.canvas,
@@ -164,7 +179,7 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
       audioPcm,
       signal: params.signal,
       onProgress: params.onProgress,
-      renderFrame: (compositionMicros, _frameIdx, dtSeconds) => {
+      renderFrame: async (compositionMicros, _frameIdx, dtSeconds) => {
         // Keep score follower and all GPU layers locked to compositionMicros;
         // audioOffsetMs shifts only the external audio track in prepareExportAudioPcm.
         const followState = scoreLayoutIndex
@@ -176,11 +191,11 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
             )
           : undefined;
 
-        if (followState && followState.pageIndex !== lastPageIdx) {
-          const nextBmp = scorePageBitmaps[followState.pageIndex];
+        if (followState && followState.currentSystemIndex !== lastSystemIdx) {
+          const nextBmp = await ensureExportSystemBitmap(followState.currentSystemIndex);
           if (nextBmp) {
             renderer.setScoreImageBitmap(nextBmp);
-            lastPageIdx = followState.pageIndex;
+            lastSystemIdx = followState.currentSystemIndex;
           }
         }
 
@@ -195,7 +210,8 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
       },
     });
   } finally {
-    for (const bmp of scorePageBitmaps) bmp.close();
+    for (const bmp of systemBitmaps.values()) bmp.close();
+    systemBitmaps.clear();
     bgBitmap?.close();
     renderer.destroy();
     gpuCtx.device.destroy();

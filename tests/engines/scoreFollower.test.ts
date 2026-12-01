@@ -6,6 +6,8 @@ import { renderScoreWithVerovio } from '@engines/score/verovioEngine';
 import {
   applyActiveHighlightsToSvg,
   buildScoreLayoutIndex,
+  buildSingleSystemSvg,
+  computeSystemBitmapSize,
   evaluateScoreStateAt,
 } from '@engines/score/scoreFollower';
 
@@ -66,5 +68,75 @@ describe('Score follower & bounding-box index (SCO-05)', () => {
     const beat3 = evaluateScoreStateAt(index, res.timelineIR, 1_200_000, true);
     expect(beat3.cursorNormalizedX).toBeGreaterThan(beat1.cursorNormalizedX);
     expect(beat3.activeNotatedNoteIds.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('slices an 8-system single-page score into single systems, prevents multi-voice cursor bounce, and uses cut or fade on line change', async () => {
+    // 16 measures, 2 measures per encoded system => 8 systems on 1 Verovio page
+    // Includes 2nd-interval displaced chords, conflicting voices, and grace notes
+    let measures = '';
+    for (let m = 1; m <= 16; m++) {
+      const brk = m > 1 && (m - 1) % 2 === 0 ? '<print new-system="yes"/>' : '';
+      const attrs =
+        m === 1
+          ? '<attributes><divisions>4</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes>'
+          : '';
+      measures += `<measure number="${m}">${brk}${attrs}
+        <note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>
+        <note><chord/><pitch><step>D</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>
+        <note><grace/><pitch><step>E</step><octave>5</octave></pitch><voice>1</voice><type>16th</type><staff>1</staff></note>
+        <note><pitch><step>F</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>
+        <note><pitch><step>G</step><octave>5</octave></pitch><duration>8</duration><voice>1</voice><type>half</type><staff>1</staff></note>
+        <backup><duration>16</duration></backup>
+        <note><pitch><step>B</step><octave>4</octave></pitch><duration>2</duration><voice>2</voice><type>eighth</type><staff>1</staff></note>
+        <note><pitch><step>A</step><octave>4</octave></pitch><duration>2</duration><voice>2</voice><type>eighth</type><staff>1</staff></note>
+        <note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><voice>2</voice><type>quarter</type><staff>1</staff></note>
+        <note><pitch><step>D</step><octave>5</octave></pitch><duration>8</duration><voice>2</voice><type>half</type><staff>1</staff></note>
+        <backup><duration>16</duration></backup>
+        <note><pitch><step>C</step><octave>3</octave></pitch><duration>16</duration><voice>3</voice><type>whole</type><staff>2</staff></note>
+      </measure>`;
+    }
+    const xml = `<?xml version="1.0" encoding="UTF-8"?><score-partwise version="3.1"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">${measures}</part></score-partwise>`;
+
+    const importer = new MusicXmlImporter();
+    const res = await importer.importFromBytes(new TextEncoder().encode(xml), 'eight_systems.musicxml', {
+      preferEncodedBreaks: true,
+    });
+    const vrv = await renderScoreWithVerovio(res.scoreAsset.rawXml!, { preferEncodedBreaks: true });
+    const index = buildScoreLayoutIndex(vrv);
+
+    expect(index.systems.length).toBe(8);
+    const sys1 = index.systems[1]!;
+    const croppedSvg = buildSingleSystemSvg(vrv.svgs[sys1.pageIndex]!, sys1);
+    expect(croppedSvg).toContain('id="fermata-single-system"');
+    expect(croppedSvg).toContain(`g.system#${sys1.id}`);
+
+    const bmpSize = computeSystemBitmapSize(sys1.svgCrop, 2048);
+    expect(bmpSize.width).toBe(2048);
+    expect(bmpSize.height).toBeLessThan(600);
+
+    // Sample every 10ms across the entire piece: within each system, cursor X must NEVER decrease
+    let prevSys = -1;
+    let prevX = 0;
+    const transitionTimesUs: number[] = [];
+    for (let tUs = 0; tUs <= res.timelineIR.durationMicros; tUs += 10_000) {
+      const st = evaluateScoreStateAt(index, res.timelineIR, tUs, false);
+      expect(st.systemFadeAlpha).toBe(1);
+      if (st.currentSystemIndex === prevSys) {
+        expect(st.cursorNormalizedX).toBeGreaterThanOrEqual(prevX - 1e-9);
+      } else if (prevSys !== -1) {
+        transitionTimesUs.push(tUs);
+      }
+      prevSys = st.currentSystemIndex;
+      prevX = st.cursorNormalizedX;
+    }
+
+    expect(transitionTimesUs.length).toBe(7);
+
+    // When fadeOnSystemChange=true, transition starts faded down and reaches 1.0 after >= 180ms
+    const transUs = transitionTimesUs[0]!;
+    const fadeStart = evaluateScoreStateAt(index, res.timelineIR, transUs, true);
+    const fadeEnd = evaluateScoreStateAt(index, res.timelineIR, transUs + 220_000, true);
+    expect(fadeStart.systemFadeAlpha).toBeLessThan(0.5);
+    expect(fadeEnd.systemFadeAlpha).toBe(1);
   });
 });

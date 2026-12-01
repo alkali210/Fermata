@@ -119,6 +119,7 @@ export class WebGpuOffscreenRenderer {
 
   private scoreTexture: GPUTexture | null = null;
   private scoreView: GPUTextureView | null = null;
+  private scoreImageSize: [number, number] = [1, 1];
   private bgTexture: GPUTexture | null = null;
   private bgView: GPUTextureView | null = null;
   private bgImageSize: [number, number] = [1, 1];
@@ -525,6 +526,7 @@ export class WebGpuOffscreenRenderer {
     this.scoreTexture?.destroy();
     this.scoreTexture = null;
     this.scoreView = null;
+    this.scoreImageSize = [1, 1];
 
     if (!bitmap) {
       this.scoreBindGroup = this.createScoreBindGroup(this.dummyView, this.bgHdrView);
@@ -545,6 +547,7 @@ export class WebGpuOffscreenRenderer {
       { width: bitmap.width, height: bitmap.height },
     );
     this.scoreView = this.scoreTexture.createView();
+    this.scoreImageSize = [bitmap.width, bitmap.height];
     this.scoreBindGroup = this.createScoreBindGroup(this.scoreView, this.bgHdrView);
   }
 
@@ -686,20 +689,30 @@ export class WebGpuOffscreenRenderer {
     this.sceneUniformData[1] = H;
     this.device.queue.writeBuffer(this.sceneUniformBuf, 0, this.sceneUniformData);
 
-    // 4. Score overlay uniforms + UV scroll window
+    // 4. Score overlay uniforms — preserve exact single-system bitmap aspect ratio inside panel
     const scoreMargin = visual.score.marginPx * uiScale;
     const scoreRectX = pad + scoreMargin;
     const scoreRectY = scoreTop + scoreMargin;
     const scoreRectW = Math.max(10, innerW - scoreMargin * 2);
     const scoreRectH = Math.max(10, scoreH - scoreMargin * 2);
 
-    const vOffset = scoreFollowState?.scrollOffsetNormY ?? 0;
-    const baseWindowH = scoreFollowState?.visibleWindowNormHeight ?? 1;
-    const vScale = Math.min(1, Math.max(0.15, baseWindowH / Math.max(0.4, visual.score.scale)));
+    const scoreInnerPad = 8 * uiScale;
+    const availW = Math.max(10, scoreRectW - scoreInnerPad * 2);
+    const availH = Math.max(10, scoreRectH - scoreInnerPad * 2);
+    const scoreTexW = Math.max(1, this.scoreImageSize[0]);
+    const scoreTexH = Math.max(1, this.scoreImageSize[1]);
+    const fitScale = Math.min(availW / scoreTexW, availH / scoreTexH) * Math.max(0.25, visual.score.scale);
+    const drawW = Math.max(1, scoreTexW * fitScale);
+    const drawH = Math.max(1, scoreTexH * fitScale);
+    const drawX = scoreRectX + (scoreRectW - drawW) * 0.5;
+    const drawY = scoreRectY + (scoreRectH - drawH) * 0.5;
+
+    const fadeAlpha = scoreFollowState?.systemFadeAlpha ?? 1;
     const curNorm =
       scoreFollowState?.cursorNormalizedX ??
       params.cursorNormalizedX ??
       (compositionMicros / Math.max(1, timeline.durationMicros)) % 1;
+    const cursorWorldX = Math.max(scoreRectX, Math.min(scoreRectX + scoreRectW, drawX + curNorm * drawW));
 
     this.scoreUniformF32[0] = W;
     this.scoreUniformF32[1] = H;
@@ -711,17 +724,17 @@ export class WebGpuOffscreenRenderer {
       ? parseHexToLinearRgba(visual.score.backplate.colorHex, visual.score.backplate.opacity)
       : ([0, 0, 0, 0] as [number, number, number, number]);
     this.scoreUniformF32.set(bpCol, 8);
-    const curCol = parseHexToLinearRgba(visual.score.cursorColorHex, 0.9);
+    const curCol = parseHexToLinearRgba(visual.score.cursorColorHex, 0.9 * fadeAlpha);
     this.scoreUniformF32.set(curCol, 12);
-    this.scoreUniformF32[16] = 0; // uOffset
-    this.scoreUniformF32[17] = Math.min(Math.max(0, 1 - vScale), vOffset); // vOffset
-    this.scoreUniformF32[18] = 1; // uScale
-    this.scoreUniformF32[19] = vScale; // vScale
+    this.scoreUniformF32[16] = (scoreRectX - drawX) / drawW; // uOffset
+    this.scoreUniformF32[17] = (scoreRectY - drawY) / drawH; // vOffset
+    this.scoreUniformF32[18] = scoreRectW / drawW; // uScale
+    this.scoreUniformF32[19] = scoreRectH / drawH; // vScale
     this.scoreUniformF32[20] = visual.score.backplate.cornerRadiusPx * uiScale;
-    this.scoreUniformF32[21] = scoreRectX + curNorm * scoreRectW;
+    this.scoreUniformF32[21] = cursorWorldX;
     this.scoreUniformU32[22] = visual.score.cursorEnabled ? 1 : 0;
     this.scoreUniformU32[23] = this.scoreView ? 1 : 0;
-    this.scoreUniformF32[24] = visual.score.opacity;
+    this.scoreUniformF32[24] = visual.score.opacity * fadeAlpha;
     this.scoreUniformF32[25] = visual.score.backplate.enabled
       ? visual.score.backplate.blurPx * uiScale
       : 0;
@@ -730,28 +743,33 @@ export class WebGpuOffscreenRenderer {
     // 5. Pack rect instances: [scoreNoteHighlights..., waterfallNotes..., keyboardKeys...]
     let rectCount = 0;
 
-    // 5a. GPU score note highlights
+    // 5a. GPU score note highlights mapped into the fitted single-system box
     const scoreHighlightStartIdx = rectCount;
     if (
       visual.layout.score.visible &&
       scoreH > 12 * uiScale &&
       visual.score.highlightEnabled &&
+      fadeAlpha > 0.01 &&
       scoreFollowState &&
       scoreFollowState.activeNoteBoxes.length > 0
     ) {
-      const hlCol = parseHexToLinearRgba(visual.score.highlightColorHex, 0.55);
-      const clampedVOffset = Math.min(Math.max(0, 1 - vScale), vOffset);
+      const hlCol = parseHexToLinearRgba(visual.score.highlightColorHex, 0.55 * fadeAlpha);
       const padX = 4 * uiScale;
       const padY = 3 * uiScale;
       for (const box of scoreFollowState.activeNoteBoxes) {
         if (rectCount >= MAX_DYNAMIC_RECTS) break;
-        const relY = (box.y - clampedVOffset) / vScale;
-        const relH = box.height / vScale;
-        if (relY + relH < 0 || relY > 1) continue;
-        const hx = scoreRectX + box.x * scoreRectW - padX;
-        const hy = scoreRectY + relY * scoreRectH - padY;
-        const hw = Math.max(8 * uiScale, box.width * scoreRectW + padX * 2);
-        const hh = Math.max(8 * uiScale, relH * scoreRectH + padY * 2);
+        const hx = drawX + box.x * drawW - padX;
+        const hy = drawY + box.y * drawH - padY;
+        const hw = Math.max(8 * uiScale, box.width * drawW + padX * 2);
+        const hh = Math.max(8 * uiScale, box.height * drawH + padY * 2);
+        if (
+          hx + hw < scoreRectX ||
+          hx > scoreRectX + scoreRectW ||
+          hy + hh < scoreRectY ||
+          hy > scoreRectY + scoreRectH
+        ) {
+          continue;
+        }
         this.writeRectInstance(
           rectCount++,
           hx,
@@ -761,9 +779,9 @@ export class WebGpuOffscreenRenderer {
           hlCol,
           hlCol,
           4 * uiScale,
-          0.9,
+          0.9 * fadeAlpha,
           5.0 * uiScale,
-          0.8,
+          0.8 * fadeAlpha,
         );
       }
     }

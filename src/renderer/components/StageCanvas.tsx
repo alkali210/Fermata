@@ -5,8 +5,14 @@ import { asCompositionMicros } from '@core/time/clock';
 import { rasterizeImageBytesToBitmap, rasterizeSvgToImageBitmap } from '@engines/export/exportCoordinator';
 import { WebGpuOffscreenRenderer } from '@engines/renderer/offscreenRenderer';
 import { initializeWebGpuContext, type WebGpuDeviceContext } from '@engines/renderer/webgpuContext';
-import { evaluateScoreStateAt } from '@engines/score/scoreFollower';
+import {
+  buildSingleSystemSvg,
+  computeSystemBitmapSize,
+  evaluateScoreStateAt,
+} from '@engines/score/scoreFollower';
 import { sharedAudioEngine, useProjectStore } from '../store/useProjectStore';
+
+const MAX_CACHED_SYSTEM_BITMAPS = 16;
 
 export interface StageCanvasProps {
   onGpuReady?: (ctx: WebGpuDeviceContext) => void;
@@ -19,8 +25,10 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
   const particleStateRef = useRef<ParticleSystemState>(createParticleSystemState(1));
   const lastSeedRef = useRef<number>(1);
   const lastSeekNonceRef = useRef<number>(-1);
-  const lastPageIdxRef = useRef<number>(0);
-  const scoreBitmapsRef = useRef<ImageBitmap[]>([]);
+  const activeSystemIdxRef = useRef<number>(-1);
+  const systemBitmapCacheRef = useRef<Map<number, ImageBitmap>>(new Map());
+  const pendingSystemLoadsRef = useRef<Set<number>>(new Set());
+  const scoreEpochRef = useRef<number>(0);
 
   const [gpuError, setGpuError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -80,8 +88,11 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
 
     return () => {
       disposed = true;
-      for (const bmp of scoreBitmapsRef.current) bmp.close();
-      scoreBitmapsRef.current = [];
+      scoreEpochRef.current += 1;
+      for (const bmp of systemBitmapCacheRef.current.values()) bmp.close();
+      systemBitmapCacheRef.current.clear();
+      pendingSystemLoadsRef.current.clear();
+      activeSystemIdxRef.current = -1;
       rendererRef.current?.destroy();
       rendererRef.current = null;
     };
@@ -92,39 +103,83 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
     rendererRef.current?.resize(previewW, previewH);
   }, [previewW, previewH, gpuReadyNonce]);
 
-  // Upload rasterized Verovio SVG pages whenever score, ink/breaks, or GPU readiness change
+  const requestSystemBitmap = (sysIdx: number, prewarm: boolean) => {
+    const renderer = rendererRef.current;
+    if (!renderer || !verovioResult || !scoreLayoutIndex) return;
+    if (systemBitmapCacheRef.current.has(sysIdx) || pendingSystemLoadsRef.current.has(sysIdx)) {
+      return;
+    }
+    const sys = scoreLayoutIndex.systems[sysIdx];
+    const pageSvg = sys ? verovioResult.svgs[sys.pageIndex] : verovioResult.svgs[0];
+    if (!pageSvg) return;
+
+    const svgToRasterize = sys ? buildSingleSystemSvg(pageSvg, sys) : pageSvg;
+    const targetSize = sys
+      ? computeSystemBitmapSize(sys.svgCrop, 2048)
+      : { width: 2048, height: 480 };
+    const epoch = scoreEpochRef.current;
+
+    pendingSystemLoadsRef.current.add(sysIdx);
+    void rasterizeSvgToImageBitmap(svgToRasterize, targetSize.width, targetSize.height)
+      .then((bmp) => {
+        pendingSystemLoadsRef.current.delete(sysIdx);
+        const curRenderer = rendererRef.current;
+        if (epoch !== scoreEpochRef.current || !curRenderer) {
+          bmp.close();
+          return;
+        }
+        const cache = systemBitmapCacheRef.current;
+        if (cache.size >= MAX_CACHED_SYSTEM_BITMAPS) {
+          for (const [oldKey, oldBmp] of cache.entries()) {
+            if (oldKey !== activeSystemIdxRef.current) {
+              cache.delete(oldKey);
+              oldBmp.close();
+              break;
+            }
+          }
+        }
+        cache.set(sysIdx, bmp);
+        if (!prewarm || activeSystemIdxRef.current === sysIdx) {
+          curRenderer.setScoreImageBitmap(bmp);
+          activeSystemIdxRef.current = sysIdx;
+          setTextureReadyNonce((n) => n + 1);
+        }
+      })
+      .catch(() => {
+        pendingSystemLoadsRef.current.delete(sysIdx);
+      });
+  };
+
+  // Reset per-system bitmap cache and decode active system whenever score or GPU initializes
   useEffect(() => {
-    let cancelled = false;
     const renderer = rendererRef.current;
     if (!renderer) return;
-    if (!verovioResult) {
-      for (const old of scoreBitmapsRef.current) old.close();
-      scoreBitmapsRef.current = [];
+
+    scoreEpochRef.current += 1;
+    for (const bmp of systemBitmapCacheRef.current.values()) bmp.close();
+    systemBitmapCacheRef.current.clear();
+    pendingSystemLoadsRef.current.clear();
+    activeSystemIdxRef.current = -1;
+
+    if (!verovioResult || !scoreLayoutIndex || !timeline) {
       renderer.setScoreImageBitmap(null);
       setTextureReadyNonce((n) => n + 1);
       return;
     }
 
-    const texW = 2048;
-    const texH = Math.round(texW * 0.68);
-    void Promise.all(
-      verovioResult.svgs.map((svg) => rasterizeSvgToImageBitmap(svg, texW, texH)),
-    ).then((bitmaps) => {
-      if (cancelled) {
-        for (const b of bitmaps) b.close();
-        return;
-      }
-      for (const old of scoreBitmapsRef.current) old.close();
-      scoreBitmapsRef.current = bitmaps;
-      lastPageIdxRef.current = 0;
-      renderer.setScoreImageBitmap(bitmaps[0] ?? null);
-      setTextureReadyNonce((n) => n + 1);
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [verovioResult, scoreBitmapVersion, gpuReadyNonce]);
+    const initialState = evaluateScoreStateAt(
+      scoreLayoutIndex,
+      timeline,
+      asCompositionMicros(useProjectStore.getState().currentMicros),
+      useProjectStore.getState().project.visual.score.smoothScroll,
+    );
+    const sysIdx = initialState.currentSystemIndex;
+    activeSystemIdxRef.current = sysIdx;
+    requestSystemBitmap(sysIdx, false);
+    if (sysIdx + 1 < scoreLayoutIndex.systems.length) {
+      requestSystemBitmap(sysIdx + 1, true);
+    }
+  }, [verovioResult, scoreLayoutIndex, scoreBitmapVersion, gpuReadyNonce]);
 
   // Upload background image texture when changed or once GPU initializes
   useEffect(() => {
@@ -178,11 +233,25 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
         )
       : undefined;
 
-    if (followState && followState.pageIndex !== lastPageIdxRef.current) {
-      const nextBmp = scoreBitmapsRef.current[followState.pageIndex];
-      if (nextBmp) {
-        renderer.setScoreImageBitmap(nextBmp);
-        lastPageIdxRef.current = followState.pageIndex;
+    if (followState && scoreLayoutIndex && verovioResult) {
+      const targetSysIdx = followState.currentSystemIndex;
+      if (targetSysIdx !== activeSystemIdxRef.current) {
+        const cache = systemBitmapCacheRef.current;
+        const cached = cache.get(targetSysIdx);
+        if (cached) {
+          // Refresh LRU position
+          cache.delete(targetSysIdx);
+          cache.set(targetSysIdx, cached);
+          renderer.setScoreImageBitmap(cached);
+          activeSystemIdxRef.current = targetSysIdx;
+        } else {
+          activeSystemIdxRef.current = targetSysIdx;
+          renderer.setScoreImageBitmap(null);
+          requestSystemBitmap(targetSysIdx, false);
+        }
+      }
+      if (targetSysIdx + 1 < scoreLayoutIndex.systems.length) {
+        requestSystemBitmap(targetSysIdx + 1, true);
       }
     }
 

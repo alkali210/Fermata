@@ -636,7 +636,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <ToggleRow
-                label="Smooth system scroll"
+                label="Fade on line change"
                 checked={v.score.smoothScroll}
                 onChange={(val) =>
                   updateProject((d) => {

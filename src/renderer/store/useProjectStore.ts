@@ -185,9 +185,10 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         },
       };
 
+      const pageWidth = nextProj.export.height > nextProj.export.width ? 1350 : 2100;
       const vrv = await renderScoreWithVerovio(imported.scoreAsset.rawXml!, {
         preferEncodedBreaks: nextProj.visual.score.preferEncodedSystemBreaks,
-        pageWidth: 2100,
+        pageWidth,
         scale: 42,
         theme: {
           inkColor: nextProj.visual.score.inverted ? nextProj.visual.score.colorHex : '#111827',
@@ -223,9 +224,10 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     const { scoreAsset, project } = get();
     if (!scoreAsset?.rawXml) return;
     try {
+      const pageWidth = project.export.height > project.export.width ? 1350 : 2100;
       const vrv = await renderScoreWithVerovio(scoreAsset.rawXml, {
         preferEncodedBreaks: project.visual.score.preferEncodedSystemBreaks,
-        pageWidth: 2100,
+        pageWidth,
         scale: 42,
         theme: {
           inkColor: project.visual.score.inverted ? project.visual.score.colorHex : '#111827',
@@ -294,9 +296,10 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         }
 
         if (imported?.scoreAsset.rawXml) {
+          const pageWidth = doc.export.height > doc.export.width ? 1350 : 2100;
           vrv = await renderScoreWithVerovio(imported.scoreAsset.rawXml, {
             preferEncodedBreaks: doc.visual.score.preferEncodedSystemBreaks,
-            pageWidth: 2100,
+            pageWidth,
             scale: 42,
             theme: {
               inkColor: doc.visual.score.inverted ? doc.visual.score.colorHex : '#111827',
@@ -458,6 +461,8 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
   },
 
   setAspectRatioPreset: (aspect, resTier = '1080p') => {
+    const prevProj = get().project;
+    const wasPortrait = prevProj.export.height > prevProj.export.width;
     const dims =
       aspect === '16:9'
         ? resTier === '4K'
@@ -473,6 +478,10 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       draft.export.height = dims.h;
       draft.export.videoBitrate = dims.br;
     });
+    const isNowPortrait = dims.h > dims.w;
+    if (isNowPortrait !== wasPortrait) {
+      void get().rerenderVerovioScore();
+    }
   },
 
   setFpsPreset: (fps) => {

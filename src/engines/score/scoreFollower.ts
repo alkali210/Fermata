@@ -8,11 +8,21 @@ export interface NormalizedBox {
   height: number;
 }
 
+export interface ScoreSvgCropRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  innerW: number;
+  innerH: number;
+}
+
 export interface ScoreSystemLayout {
   index: number;
   pageIndex: number;
   id: string;
   box: NormalizedBox;
+  svgCrop: ScoreSvgCropRect;
   startMs: number;
   endMs: number;
 }
@@ -22,6 +32,20 @@ export interface ScoreNoteBox {
   pageIndex: number;
   systemIndex: number;
   box: NormalizedBox;
+  systemLocalBox: NormalizedBox;
+}
+
+export interface CursorRunPoint {
+  tMs: number;
+  x: number;
+}
+
+export interface CursorRun {
+  systemIndex: number;
+  pageIndex: number;
+  startMs: number;
+  endMs: number;
+  points: CursorRunPoint[];
 }
 
 export interface ScoreLayoutIndex {
@@ -29,6 +53,7 @@ export interface ScoreLayoutIndex {
   systems: ScoreSystemLayout[];
   notesById: Map<string, ScoreNoteBox>;
   notatedIdMap: Map<string, string>;
+  cursorRuns: CursorRun[];
 }
 
 export interface ScoreFollowState {
@@ -37,9 +62,14 @@ export interface ScoreFollowState {
   cursorNormalizedX: number;
   scrollOffsetNormY: number;
   visibleWindowNormHeight: number;
+  systemFadeAlpha: number;
   activeNotatedNoteIds: string[];
   activeNoteBoxes: NormalizedBox[];
 }
+
+const SYSTEM_FADE_MS = 180;
+const SAME_SYSTEM_REPEAT_DROP_THRESHOLD = 0.12;
+const customTimemapRunCache = new WeakMap<NonNullable<TimelineIR['timemap']>, CursorRun[]>();
 
 function parseAttr(tag: string, name: string): string | undefined {
   const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i');
@@ -52,6 +82,10 @@ function parseNumberAttr(tag: string, name: string): number | undefined {
   if (!raw) return undefined;
   const val = Number.parseFloat(raw);
   return Number.isFinite(val) ? val : undefined;
+}
+
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
 }
 
 function extractPageTransformAndViewBox(svg: string): {
@@ -91,12 +125,199 @@ function extractPageTransformAndViewBox(svg: string): {
 }
 
 /**
- * Extracts system and note bounding boxes from Verovio SVG pages and links them
- * to timemap timing spans. Works identically in Node and browser environments.
+ * Computes crisp target rasterization dimensions preserving a system's SVG crop aspect ratio.
+ */
+export function computeSystemBitmapSize(
+  crop: ScoreSvgCropRect,
+  maxWidth = 2048,
+): { width: number; height: number } {
+  const aspect = crop.height / Math.max(1, crop.width);
+  const width = Math.max(64, Math.round(maxWidth));
+  const height = Math.max(96, Math.min(2048, Math.round(width * aspect)));
+  return { width, height };
+}
+
+/**
+ * Produces a clean single-system SVG by tightening the SVG viewBox to the target
+ * system's `svgCrop` and hiding all sibling `<g class="system">` groups.
+ */
+export function buildSingleSystemSvg(pageSvg: string, system: ScoreSystemLayout): string {
+  const { svgCrop } = system;
+  const cropViewBox = `${svgCrop.x.toFixed(2)} ${svgCrop.y.toFixed(2)} ${svgCrop.width.toFixed(2)} ${svgCrop.height.toFixed(2)}`;
+  const outerViewBox = `0 0 ${svgCrop.width.toFixed(2)} ${svgCrop.height.toFixed(2)}`;
+  const hasDefScale = /<svg\b[^>]*class\s*=\s*["'][^"']*definition-scale/i.test(pageSvg);
+
+  let out = pageSvg;
+
+  // Rewrite outer <svg> dimensions & viewBox
+  out = out.replace(/<svg\b([^>]*)>/i, (_full, attrs: string) => {
+    const cleaned = attrs
+      .replace(/\s+viewBox\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+      .replace(/\s+width\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+      .replace(/\s+height\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+      .replace(/\s+preserveAspectRatio\s*=\s*(?:"[^"]*"|'[^']*')/gi, '');
+    const vb = hasDefScale ? outerViewBox : cropViewBox;
+    return `<svg${cleaned} viewBox="${vb}" width="${svgCrop.width.toFixed(2)}" height="${svgCrop.height.toFixed(2)}" preserveAspectRatio="xMidYMid meet">`;
+  });
+
+  // Rewrite inner <svg class="definition-scale"> so only this single system fills 0..cropWidth × 0..cropHeight
+  if (hasDefScale) {
+    out = out.replace(
+      /<svg\b([^>]*class\s*=\s*["'][^"']*definition-scale[^"']*["'][^>]*)>/i,
+      (_full, attrs: string) => {
+        const cleaned = attrs
+          .replace(/\s+viewBox\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+          .replace(/\s+x\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+          .replace(/\s+y\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+          .replace(/\s+width\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+          .replace(/\s+height\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+          .replace(/\s+preserveAspectRatio\s*=\s*(?:"[^"]*"|'[^']*')/gi, '');
+        return `<svg${cleaned} x="0" y="0" width="${svgCrop.width.toFixed(2)}" height="${svgCrop.height.toFixed(2)}" viewBox="${cropViewBox}" preserveAspectRatio="none">`;
+      },
+    );
+  }
+
+  // Hide sibling systems while isolating this system cleanly
+  const escapedId = system.id.replace(/[^a-zA-Z0-9_-]/g, '\\$&');
+  const isolateStyle = `<style id="fermata-single-system"><![CDATA[
+g.system { display: none !important; }
+g.system#${escapedId} { display: inline !important; }
+]]></style>`;
+
+  if (out.includes('</style>')) {
+    out = out.replace('</style>', `</style>\n${isolateStyle}`);
+  } else {
+    out = out.replace(/<\/svg>\s*$/i, `${isolateStyle}\n</svg>`);
+  }
+
+  return out;
+}
+
+interface TimemapLikeEntry {
+  tstampMs: number;
+  onIds: readonly string[];
+}
+
+/**
+ * Builds monotonically non-decreasing cursor runs per system traversal so multi-voice
+ * chords, 2nd-interval notehead offsets, and grace notes never bounce the cursor backward.
+ */
+function buildCursorRuns(
+  systems: readonly ScoreSystemLayout[],
+  notesById: ReadonlyMap<string, ScoreNoteBox>,
+  notatedIdMap: ReadonlyMap<string, string>,
+  entries: readonly TimemapLikeEntry[],
+): CursorRun[] {
+  const runs: CursorRun[] = [];
+  let activeRun: {
+    systemIndex: number;
+    pageIndex: number;
+    startMs: number;
+    endMs: number;
+    lastRawX: number;
+    lastMonoX: number;
+    points: CursorRunPoint[];
+  } | null = null;
+
+  for (const entry of entries) {
+    if (entry.onIds.length === 0) continue;
+
+    // Group resolved noteheads by systemIndex so beat column uses leftmost notehead center
+    const minXBySystem = new Map<number, number>();
+    for (const expId of entry.onIds) {
+      const notated = notatedIdMap.get(expId) ?? expId;
+      const note = notesById.get(notated);
+      if (!note) continue;
+      const cx = note.systemLocalBox.x + note.systemLocalBox.width * 0.5;
+      const prev = minXBySystem.get(note.systemIndex);
+      if (prev === undefined || cx < prev) {
+        minXBySystem.set(note.systemIndex, cx);
+      }
+    }
+
+    if (minXBySystem.size === 0) continue;
+
+    let chosenSysIdx: number | undefined;
+    if (activeRun && minXBySystem.has(activeRun.systemIndex)) {
+      chosenSysIdx = activeRun.systemIndex;
+    } else {
+      for (const sysIdx of minXBySystem.keys()) {
+        if (chosenSysIdx === undefined || sysIdx > chosenSysIdx) {
+          chosenSysIdx = sysIdx;
+        }
+      }
+    }
+    if (chosenSysIdx === undefined) continue;
+
+    const rawBeatX = clamp01(minXBySystem.get(chosenSysIdx)!);
+    const sys: ScoreSystemLayout | undefined = systems[chosenSysIdx];
+    const pageIndex: number = sys?.pageIndex ?? 0;
+
+    const isSameSystemRepeatJump =
+      activeRun !== null &&
+      chosenSysIdx === activeRun.systemIndex &&
+      rawBeatX < activeRun.lastRawX - SAME_SYSTEM_REPEAT_DROP_THRESHOLD;
+
+    if (!activeRun || chosenSysIdx !== activeRun.systemIndex || isSameSystemRepeatJump) {
+      activeRun = {
+        systemIndex: chosenSysIdx,
+        pageIndex,
+        startMs: entry.tstampMs,
+        endMs: entry.tstampMs,
+        lastRawX: rawBeatX,
+        lastMonoX: rawBeatX,
+        points: [{ tMs: entry.tstampMs, x: rawBeatX }],
+      };
+      runs.push(activeRun);
+    } else {
+      const monoX = Math.max(activeRun.lastMonoX, rawBeatX);
+      activeRun.lastRawX = rawBeatX;
+      activeRun.lastMonoX = monoX;
+      activeRun.endMs = entry.tstampMs;
+      const lastPt = activeRun.points[activeRun.points.length - 1]!;
+      if (entry.tstampMs <= lastPt.tMs) {
+        lastPt.x = Math.max(lastPt.x, monoX);
+      } else {
+        activeRun.points.push({ tMs: entry.tstampMs, x: monoX });
+      }
+    }
+  }
+
+  return runs;
+}
+
+/**
+ * Extracts single-system crops and note bounding boxes from Verovio SVG pages and
+ * precomputes monotonic beat-aligned cursor runs. Works identically in Node and browser.
  */
 export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayoutIndex {
-  const systems: ScoreSystemLayout[] = [];
-  const notesById = new Map<string, ScoreNoteBox>();
+  interface RawSystemEntry {
+    index: number;
+    pageIndex: number;
+    id: string;
+    innerW: number;
+    innerH: number;
+    tx: number;
+    ty: number;
+    minX: number;
+    minY: number;
+    maxX: number;
+    maxY: number;
+  }
+
+  interface RawNoteEntry {
+    id: string;
+    pageIndex: number;
+    systemIndex: number;
+    innerX: number;
+    innerY: number;
+    width: number;
+    height: number;
+    pageNormBox: NormalizedBox;
+  }
+
+  const rawSystems: RawSystemEntry[] = [];
+  const rawNotes: RawNoteEntry[] = [];
   const notatedIdMap = new Map<string, string>();
 
   for (const hit of vrvResult.noteOnsets) {
@@ -109,24 +330,16 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
     const svg = vrvResult.svgs[pageIndex]!;
     const { innerW, innerH, tx, ty } = extractPageTransformAndViewBox(svg);
 
-    const normalizeBox = (x: number, y: number, w: number, h: number): NormalizedBox => ({
-      x: Math.max(0, Math.min(1, (x + tx) / innerW)),
-      y: Math.max(0, Math.min(1, (y + ty) / innerH)),
-      width: Math.max(0, Math.min(1, w / innerW)),
-      height: Math.max(0, Math.min(1, h / innerH)),
+    const normalizePageBox = (x: number, y: number, w: number, h: number): NormalizedBox => ({
+      x: clamp01((x + tx) / innerW),
+      y: clamp01((y + ty) / innerH),
+      width: clamp01(w / innerW),
+      height: clamp01(h / innerH),
     });
 
     const tokenRe = /<\/?g\b[^>]*>|<rect\b[^>]*\/?>/gi;
     let gDepth = 0;
-    let activeSystem: {
-      index: number;
-      id: string;
-      depth: number;
-      minX: number;
-      minY: number;
-      maxX: number;
-      maxY: number;
-    } | null = null;
+    let activeSystem: (RawSystemEntry & { depth: number }) | null = null;
     let activeNote: { id: string; depth: number; captured: boolean } | null = null;
 
     let match: RegExpExecArray | null;
@@ -140,13 +353,18 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
           const w = Math.max(0, activeSystem.maxX - activeSystem.minX);
           const h = Math.max(0, activeSystem.maxY - activeSystem.minY);
           if (w > 0 && h > 0) {
-            systems[activeSystem.index] = {
+            rawSystems[activeSystem.index] = {
               index: activeSystem.index,
               pageIndex,
               id: activeSystem.id,
-              box: normalizeBox(activeSystem.minX, activeSystem.minY, w, h),
-              startMs: Number.POSITIVE_INFINITY,
-              endMs: 0,
+              innerW,
+              innerH,
+              tx,
+              ty,
+              minX: activeSystem.minX,
+              minY: activeSystem.minY,
+              maxX: activeSystem.maxX,
+              maxY: activeSystem.maxY,
             };
           }
           activeSystem = null;
@@ -164,24 +382,23 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
         if (!selfClosing) {
           gDepth = nextDepth;
           if (/\bsystem\b/.test(cls) && !/\bbounding-box\b/.test(cls) && id) {
-            const sysIdx = systems.length;
-            systems.push({
+            const sysIdx = rawSystems.length;
+            const entry = {
               index: sysIdx,
               pageIndex,
               id,
-              box: { x: 0.05, y: 0.05, width: 0.9, height: 0.4 },
-              startMs: Number.POSITIVE_INFINITY,
-              endMs: 0,
-            });
-            activeSystem = {
-              index: sysIdx,
-              id,
+              innerW,
+              innerH,
+              tx,
+              ty,
               depth: gDepth,
               minX: Number.POSITIVE_INFINITY,
               minY: Number.POSITIVE_INFINITY,
               maxX: Number.NEGATIVE_INFINITY,
               maxY: Number.NEGATIVE_INFINITY,
             };
+            rawSystems.push(entry);
+            activeSystem = entry;
           } else if (/\bnote\b/.test(cls) && !/\bbounding-box\b/.test(cls) && id) {
             activeNote = { id, depth: gDepth, captured: false };
           }
@@ -208,17 +425,90 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
 
       if (activeNote && !activeNote.captured) {
         activeNote.captured = true;
-        notesById.set(activeNote.id, {
+        rawNotes.push({
           id: activeNote.id,
           pageIndex,
           systemIndex: activeSystem ? activeSystem.index : 0,
-          box: normalizeBox(x, y, w, h),
+          innerX: x + tx,
+          innerY: y + ty,
+          width: w,
+          height: h,
+          pageNormBox: normalizePageBox(x, y, w, h),
         });
       }
     }
   }
 
-  // Assign [startMs, endMs] time spans to each system using timemap
+  // Compute uniform vertical system crop window per system using median system height
+  const validHeights = rawSystems
+    .map((s) => (Number.isFinite(s.minY) ? Math.max(100, s.maxY - s.minY) : 0))
+    .filter((h) => h > 0)
+    .sort((a, b) => a - b);
+  const medianSysH =
+    validHeights.length > 0 ? validHeights[Math.floor(validHeights.length / 2)]! : 2600;
+
+  const systems: ScoreSystemLayout[] = rawSystems.map((raw) => {
+    const hasBounds = Number.isFinite(raw.minX) && Number.isFinite(raw.minY) && raw.maxX > raw.minX;
+    const minX = hasBounds ? raw.minX : 0;
+    const maxX = hasBounds ? raw.maxX : raw.innerW * 0.9;
+    const minY = hasBounds ? raw.minY : 0;
+    const maxY = hasBounds ? raw.maxY : Math.min(raw.innerH, medianSysH);
+
+    const rawW = Math.max(1, maxX - minX);
+    const rawH = Math.max(1, maxY - minY);
+    const box: NormalizedBox = {
+      x: clamp01((minX + raw.tx) / raw.innerW),
+      y: clamp01((minY + raw.ty) / raw.innerH),
+      width: clamp01(rawW / raw.innerW),
+      height: clamp01(rawH / raw.innerH),
+    };
+
+    const centerY = (minY + maxY) * 0.5 + raw.ty;
+    const targetCropH = Math.min(raw.innerH, Math.max(rawH * 1.28, medianSysH * 1.32));
+    const cropY = Math.max(0, Math.min(raw.innerH - targetCropH, centerY - targetCropH * 0.5));
+
+    return {
+      index: raw.index,
+      pageIndex: raw.pageIndex,
+      id: raw.id,
+      box,
+      svgCrop: {
+        x: 0,
+        y: cropY,
+        width: raw.innerW,
+        height: targetCropH,
+        innerW: raw.innerW,
+        innerH: raw.innerH,
+      },
+      startMs: Number.POSITIVE_INFINITY,
+      endMs: 0,
+    };
+  });
+
+  // Project note bounding boxes into their own system's local [0..1] svgCrop coordinate frame
+  const notesById = new Map<string, ScoreNoteBox>();
+  for (const rn of rawNotes) {
+    const sys = systems[rn.systemIndex];
+    const crop = sys?.svgCrop;
+    const systemLocalBox: NormalizedBox = crop
+      ? {
+          x: clamp01((rn.innerX - crop.x) / Math.max(1, crop.width)),
+          y: clamp01((rn.innerY - crop.y) / Math.max(1, crop.height)),
+          width: clamp01(rn.width / Math.max(1, crop.width)),
+          height: clamp01(rn.height / Math.max(1, crop.height)),
+        }
+      : rn.pageNormBox;
+
+    notesById.set(rn.id, {
+      id: rn.id,
+      pageIndex: rn.pageIndex,
+      systemIndex: rn.systemIndex,
+      box: rn.pageNormBox,
+      systemLocalBox,
+    });
+  }
+
+  // Assign [startMs, endMs] time spans to each system using Verovio's timemap
   const sysBounds = systems.map(() => ({ minMs: Number.POSITIVE_INFINITY, maxMs: 0 }));
   for (const entry of vrvResult.timemap) {
     const tMs = entry.tstamp;
@@ -257,48 +547,60 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
     }
   }
 
+  const cursorRuns = buildCursorRuns(
+    systems,
+    notesById,
+    notatedIdMap,
+    vrvResult.timemap.map((e) => ({ tstampMs: e.tstamp, onIds: e.on ?? [] })),
+  );
+
   return {
     pageCount: vrvResult.pageCount,
     systems,
     notesById,
     notatedIdMap,
+    cursorRuns,
   };
+}
+
+function getCursorRunsForTimeline(index: ScoreLayoutIndex, timeline: TimelineIR): CursorRun[] {
+  const tm = timeline.timemap;
+  if (!tm || tm.length === 0) {
+    return index.cursorRuns;
+  }
+  const cached = customTimemapRunCache.get(tm);
+  if (cached) return cached;
+
+  const built = buildCursorRuns(index.systems, index.notesById, index.notatedIdMap, tm);
+  customTimemapRunCache.set(tm, built);
+  return built;
 }
 
 /**
  * Pure deterministic evaluator shared across live preview, timeline scrubbing,
- * and offline export (SCO-05). Handles repeats via Verovio expanded timemap entries.
+ * and offline export (SCO-05). Selects the current single system, evaluates a
+ * strictly non-bouncing monotonic cursor X within each line traversal, and computes
+ * either an instant cut or a smooth fade-in on line changes.
  */
 export function evaluateScoreStateAt(
   index: ScoreLayoutIndex,
   timeline: TimelineIR,
   performanceMicros: number,
-  smoothScroll: boolean,
+  fadeOnSystemChange: boolean,
 ): ScoreFollowState {
   const perfMs = Math.max(0, performanceMicros / 1000);
   const timemap = timeline.timemap ?? [];
 
   const activeExpanded = new Set<string>();
-  let latestOnsetIds: string[] = [];
-  let latestEntryMs = 0;
-  let nextEntryMs: number | undefined;
-  let nextNoteId: string | undefined;
-
   for (const entry of timemap) {
     if (entry.tstampMs <= perfMs) {
       for (const offId of entry.offIds) {
         activeExpanded.delete(offId);
       }
-      if (entry.onIds.length > 0) {
-        latestOnsetIds = entry.onIds;
-        latestEntryMs = entry.tstampMs;
-      }
       for (const onId of entry.onIds) {
         activeExpanded.add(onId);
       }
-    } else if (entry.onIds.length > 0 && nextEntryMs === undefined) {
-      nextEntryMs = entry.tstampMs;
-      nextNoteId = entry.onIds[0];
+    } else {
       break;
     }
   }
@@ -309,49 +611,58 @@ export function evaluateScoreStateAt(
   }
   const activeNotatedNoteIds = Array.from(activeNotatedSet);
 
-  const activeNoteBoxes: NormalizedBox[] = [];
-  for (const nid of activeNotatedNoteIds) {
-    const nb = index.notesById.get(nid);
-    if (nb) activeNoteBoxes.push(nb.box);
+  // Locate active monotonic cursor run by binary / linear scan
+  const runs = getCursorRunsForTimeline(index, timeline);
+  let activeRunIdx = -1;
+  for (let i = 0; i < runs.length; i++) {
+    if (runs[i]!.startMs <= perfMs) {
+      activeRunIdx = i;
+    } else {
+      break;
+    }
   }
 
-  // Determine current system & cursor X from the LATEST note onset (not oldest held bass note)
   let currentSystemIndex = 0;
   let pageIndex = 0;
   let cursorNormalizedX = 0.08;
+  let systemFadeAlpha = 1;
 
-  let anchorNote: ScoreNoteBox | undefined;
-  for (const expId of latestOnsetIds) {
-    const notated = index.notatedIdMap.get(expId) ?? expId;
-    const candidate = index.notesById.get(notated);
-    if (
-      candidate &&
-      (!anchorNote ||
-        candidate.systemIndex > anchorNote.systemIndex ||
-        (candidate.systemIndex === anchorNote.systemIndex && candidate.box.x > anchorNote.box.x))
-    ) {
-      anchorNote = candidate;
-    }
-  }
-  if (!anchorNote && activeNotatedNoteIds[0]) {
-    anchorNote = index.notesById.get(activeNotatedNoteIds[0]);
-  }
+  if (runs.length > 0) {
+    const runIndexToUse = activeRunIdx >= 0 ? activeRunIdx : 0;
+    const run = runs[runIndexToUse]!;
+    currentSystemIndex = run.systemIndex;
+    pageIndex = run.pageIndex;
 
-  if (anchorNote) {
-    currentSystemIndex = anchorNote.systemIndex;
-    pageIndex = anchorNote.pageIndex;
-    cursorNormalizedX = anchorNote.box.x + anchorNote.box.width * 0.5;
-
-    // Smoothly interpolate cursor toward next note in the same system
-    if (nextNoteId && nextEntryMs !== undefined && nextEntryMs > latestEntryMs) {
-      const nextNotated = index.notatedIdMap.get(nextNoteId) ?? nextNoteId;
-      const nextBox = index.notesById.get(nextNotated);
-      if (nextBox && nextBox.systemIndex === currentSystemIndex) {
-        const nextX = nextBox.box.x + nextBox.box.width * 0.5;
-        if (nextX >= cursorNormalizedX) {
-          const frac = Math.min(1, Math.max(0, (perfMs - latestEntryMs) / (nextEntryMs - latestEntryMs)));
-          cursorNormalizedX = cursorNormalizedX + (nextX - cursorNormalizedX) * frac;
+    const pts = run.points;
+    if (perfMs <= pts[0]!.tMs || pts.length === 1) {
+      cursorNormalizedX = pts[0]!.x;
+    } else if (perfMs >= pts[pts.length - 1]!.tMs) {
+      cursorNormalizedX = pts[pts.length - 1]!.x;
+    } else {
+      // Binary search bracketing point pair within the monotonic run
+      let lo = 0;
+      let hi = pts.length - 1;
+      while (lo + 1 < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (pts[mid]!.tMs <= perfMs) {
+          lo = mid;
+        } else {
+          hi = mid;
         }
+      }
+      const p0 = pts[lo]!;
+      const p1 = pts[hi]!;
+      const span = Math.max(1e-4, p1.tMs - p0.tMs);
+      const frac = Math.min(1, Math.max(0, (perfMs - p0.tMs) / span));
+      cursorNormalizedX = p0.x + (p1.x - p0.x) * frac;
+    }
+
+    if (fadeOnSystemChange && activeRunIdx > 0) {
+      const prevRun = runs[activeRunIdx - 1]!;
+      if (prevRun.systemIndex !== run.systemIndex) {
+        const elapsed = Math.max(0, perfMs - run.startMs);
+        const t = Math.min(1, elapsed / SYSTEM_FADE_MS);
+        systemFadeAlpha = t * t * (3 - 2 * t);
       }
     }
   } else if (index.systems.length > 0) {
@@ -359,41 +670,18 @@ export function evaluateScoreStateAt(
     cursorNormalizedX = sys.box.x;
   }
 
-  // Compute vertical scroll window showing ~1.1 systems cleanly
-  let scrollOffsetNormY = 0;
-  let visibleWindowNormHeight = 1;
-  const currentSys = index.systems[currentSystemIndex];
-  const pageSystems = index.systems.filter((s) => s.pageIndex === pageIndex);
-
-  if (currentSys && pageSystems.length > 1) {
-    const targetH = Math.min(1, Math.max(0.28, currentSys.box.height * 1.25));
-    visibleWindowNormHeight = targetH;
-    const maxOffset = Math.max(0, 1 - targetH);
-
-    if (smoothScroll) {
-      // Gently bias toward system top, interpolating across system duration
-      const sysCenter = currentSys.box.y + currentSys.box.height * 0.5 - targetH * 0.5;
-      const clampedSysOffset = Math.max(0, Math.min(maxOffset, sysCenter));
-      const nextSys = pageSystems.find((s) => s.index === currentSystemIndex + 1);
-      if (nextSys && currentSys.endMs > currentSys.startMs) {
-        const progress = Math.min(
-          1,
-          Math.max(0, (perfMs - currentSys.startMs) / (currentSys.endMs - currentSys.startMs)),
-        );
-        const eased = progress > 0.7 ? (progress - 0.7) / 0.3 : 0;
-        const nextOffset = Math.max(
-          0,
-          Math.min(maxOffset, nextSys.box.y + nextSys.box.height * 0.5 - targetH * 0.5),
-        );
-        scrollOffsetNormY = clampedSysOffset + (nextOffset - clampedSysOffset) * eased;
-      } else {
-        scrollOffsetNormY = clampedSysOffset;
-      }
-    } else {
-      const topPadding = Math.max(0, (targetH - currentSys.box.height) * 0.5);
-      scrollOffsetNormY = Math.max(0, Math.min(maxOffset, currentSys.box.y - topPadding));
+  // Highlight active notes belonging to the currently displayed single system using systemLocalBox
+  const activeNoteBoxes: NormalizedBox[] = [];
+  for (const nid of activeNotatedNoteIds) {
+    const nb = index.notesById.get(nid);
+    if (nb && nb.systemIndex === currentSystemIndex) {
+      activeNoteBoxes.push(nb.systemLocalBox);
     }
   }
+
+  const currentSys = index.systems[currentSystemIndex];
+  const scrollOffsetNormY = currentSys?.box.y ?? 0;
+  const visibleWindowNormHeight = currentSys?.box.height ?? 1;
 
   return {
     pageIndex,
@@ -401,6 +689,7 @@ export function evaluateScoreStateAt(
     cursorNormalizedX,
     scrollOffsetNormY,
     visibleWindowNormHeight,
+    systemFadeAlpha,
     activeNotatedNoteIds,
     activeNoteBoxes,
   };
