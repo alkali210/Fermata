@@ -45,6 +45,13 @@ export interface ParticleTrigger {
   colorIndex: number;
 }
 
+export interface TimedParticleTrigger extends ParticleTrigger {
+  /** Onset time in composition seconds. */
+  timeSec: number;
+  /** Deterministic seed identifier unique to this note strike. */
+  triggerSeed: number;
+}
+
 export interface ParticleSimConfig {
   maxParticles: number;
   particlesPerTrigger: number;
@@ -118,4 +125,99 @@ export function stepParticles(
       });
     }
   }
+}
+
+function hashTriggerSeed(baseSeed: number, trigger: TimedParticleTrigger): number {
+  let h = (baseSeed ^ 0x9e3779b9) >>> 0;
+  h = Math.imul(h ^ (trigger.triggerSeed >>> 0), 0x85ebca6b) >>> 0;
+  h = Math.imul(h ^ (Math.round(trigger.timeSec * 1000) >>> 0), 0xc2b2ae35) >>> 0;
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
+/**
+ * Evaluates all living particles at `currentTimeSec` purely from timed note
+ * triggers, making seek, continuous playback, and offline export bit-identical (VIS-06).
+ */
+export function evaluateDeterministicParticlesAt(
+  triggers: readonly TimedParticleTrigger[],
+  currentTimeSec: number,
+  seed: number,
+  config: ParticleSimConfig,
+): ParticleInstance[] {
+  const capacity = Math.max(0, Math.floor(config.maxParticles));
+  if (capacity === 0 || triggers.length === 0) {
+    return [];
+  }
+
+  const ordered = [...triggers].sort(
+    (a, b) => a.timeSec - b.timeSec || a.triggerSeed - b.triggerSeed,
+  );
+  const particles: ParticleInstance[] = [];
+  const k = Math.max(0, config.damping);
+  const g = config.gravity;
+
+  for (const trigger of ordered) {
+    const age = currentTimeSec - trigger.timeSec;
+    if (!Number.isFinite(age) || age < 0 || age > config.lifeSeconds[1] + 1e-6) {
+      continue;
+    }
+
+    const rng = createSeededRng(hashTriggerSeed(seed, trigger));
+    const velocityScale = config.velocityResponsive
+      ? Math.min(127, Math.max(0, trigger.velocity)) / 127
+      : 1;
+    const count = Math.max(0, Math.round(config.particlesPerTrigger * velocityScale));
+
+    for (let i = 0; i < count; i++) {
+      const angle = rng.nextRange(-Math.PI, 0);
+      const speed = rng.nextRange(...config.speed);
+      const maxLife = rng.nextRange(...config.lifeSeconds);
+      const size = rng.nextRange(...config.size);
+
+      if (age >= maxLife) {
+        continue;
+      }
+
+      const vx0 = Math.cos(angle) * speed;
+      const vy0 = Math.sin(angle) * speed;
+
+      let x: number;
+      let y: number;
+      let vx: number;
+      let vy: number;
+
+      if (k > 1e-5) {
+        const expDamp = Math.exp(-k * age);
+        const invK = 1 / k;
+        const vTerm = g * invK;
+        vx = vx0 * expDamp;
+        vy = vTerm + (vy0 - vTerm) * expDamp;
+        x = trigger.x + vx0 * (1 - expDamp) * invK;
+        y = trigger.y + vTerm * age + (vy0 - vTerm) * (1 - expDamp) * invK;
+      } else {
+        vx = vx0;
+        vy = vy0 + g * age;
+        x = trigger.x + vx0 * age;
+        y = trigger.y + vy0 * age + 0.5 * g * age * age;
+      }
+
+      const life = maxLife - age;
+      particles.push({
+        x,
+        y,
+        vx,
+        vy,
+        life,
+        maxLife,
+        size,
+        colorIndex: trigger.colorIndex,
+        alpha: Math.max(0, Math.min(1, life / Math.max(1e-5, maxLife))),
+      });
+    }
+  }
+
+  if (particles.length > capacity) {
+    return particles.slice(particles.length - capacity);
+  }
+  return particles;
 }

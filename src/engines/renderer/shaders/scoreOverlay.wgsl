@@ -9,7 +9,7 @@ struct ScoreOverlayUniforms {
   cursorEnabled: u32,
   hasScoreTexture: u32,
   scoreOpacity: f32,
-  _pad1: f32,
+  backplateBlurPx: f32,
   _pad2: f32,
   _pad3: f32,
 };
@@ -17,6 +17,7 @@ struct ScoreOverlayUniforms {
 @group(0) @binding(0) var<uniform> uScore: ScoreOverlayUniforms;
 @group(0) @binding(1) var scoreSampler: sampler;
 @group(0) @binding(2) var scoreTexture: texture_2d<f32>;
+@group(0) @binding(3) var bgHdrTexture: texture_2d<f32>;
 
 struct VsOut {
   @builtin(position) pos: vec4f,
@@ -63,10 +64,26 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     discard;
   }
 
-  // Subtle top highlight edge on translucent backplate
+  // Subtle top highlight edge on translucent / frosted backplate
   let edgeBorder = (1.0 - smoothstep(-1.5, 0.5, dist)) * smoothstep(-2.5, -0.5, dist);
   var accumRgb = uScore.backdropColor.rgb * uScore.backdropColor.a + vec3f(0.18, 0.22, 0.30) * edgeBorder * step(0.01, uScore.backdropColor.a);
   var accumAlpha = uScore.backdropColor.a;
+
+  if (uScore.backdropColor.a > 0.005 && uScore.backplateBlurPx > 0.5) {
+    let screenUv = clamp(in.pos.xy / max(vec2f(1.0, 1.0), uScore.viewportSize), vec2f(0.0), vec2f(1.0));
+    let blurStep = (uScore.backplateBlurPx / max(vec2f(1.0, 1.0), uScore.viewportSize)) * 0.65;
+    var blurred = textureSampleLevel(bgHdrTexture, scoreSampler, screenUv, 0.0).rgb * 0.22;
+    blurred += textureSampleLevel(bgHdrTexture, scoreSampler, clamp(screenUv + vec2f(blurStep.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0).rgb * 0.12;
+    blurred += textureSampleLevel(bgHdrTexture, scoreSampler, clamp(screenUv + vec2f(-blurStep.x, 0.0), vec2f(0.0), vec2f(1.0)), 0.0).rgb * 0.12;
+    blurred += textureSampleLevel(bgHdrTexture, scoreSampler, clamp(screenUv + vec2f(0.0, blurStep.y), vec2f(0.0), vec2f(1.0)), 0.0).rgb * 0.12;
+    blurred += textureSampleLevel(bgHdrTexture, scoreSampler, clamp(screenUv + vec2f(0.0, -blurStep.y), vec2f(0.0), vec2f(1.0)), 0.0).rgb * 0.12;
+    blurred += textureSampleLevel(bgHdrTexture, scoreSampler, clamp(screenUv + vec2f(blurStep.x, blurStep.y), vec2f(0.0), vec2f(1.0)), 0.0).rgb * 0.075;
+    blurred += textureSampleLevel(bgHdrTexture, scoreSampler, clamp(screenUv + vec2f(-blurStep.x, blurStep.y), vec2f(0.0), vec2f(1.0)), 0.0).rgb * 0.075;
+    blurred += textureSampleLevel(bgHdrTexture, scoreSampler, clamp(screenUv + vec2f(blurStep.x, -blurStep.y), vec2f(0.0), vec2f(1.0)), 0.0).rgb * 0.075;
+    blurred += textureSampleLevel(bgHdrTexture, scoreSampler, clamp(screenUv + vec2f(-blurStep.x, -blurStep.y), vec2f(0.0), vec2f(1.0)), 0.0).rgb * 0.075;
+    accumRgb = mix(blurred, uScore.backdropColor.rgb, uScore.backdropColor.a) + vec3f(0.18, 0.22, 0.30) * edgeBorder;
+    accumAlpha = 1.0;
+  }
 
   if (uScore.hasScoreTexture != 0u) {
     let sampleUv = uScore.uvRect.xy + in.uv * uScore.uvRect.zw;
