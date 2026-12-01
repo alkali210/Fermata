@@ -10,8 +10,10 @@ struct ScoreOverlayUniforms {
   hasScoreTexture: u32,
   scoreOpacity: f32,
   backplateBlurPx: f32,
-  _pad2: f32,
-  _pad3: f32,
+  highlightCount: u32,
+  highlightEnabled: u32,
+  highlightColor: vec4f, // linear r, g, b, a
+  highlightRects: array<vec4f, 16>, // centerU, centerV, halfW, halfH in scoreTexture UV
 };
 
 @group(0) @binding(0) var<uniform> uScore: ScoreOverlayUniforms;
@@ -89,8 +91,24 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
   if (uScore.hasScoreTexture != 0u) {
     if (sampleUv.x >= 0.0 && sampleUv.x <= 1.0 && sampleUv.y >= 0.0 && sampleUv.y <= 1.0) {
       let texel = textureSampleLevel(scoreTexture, scoreSampler, sampleUv, 0.0);
+      var inkRgb = texel.rgb;
+      if (uScore.highlightEnabled != 0u && uScore.highlightCount > 0u && texel.a > 0.05) {
+        var hit = false;
+        let count = min(uScore.highlightCount, 16u);
+        for (var i = 0u; i < count; i = i + 1u) {
+          let hr = uScore.highlightRects[i];
+          let d = (sampleUv - hr.xy) / max(hr.zw, vec2f(0.0005, 0.0005));
+          if (dot(d, d) <= 1.15) {
+            hit = true;
+            break;
+          }
+        }
+        if (hit) {
+          inkRgb = uScore.highlightColor.rgb * 1.25;
+        }
+      }
       let texAlpha = texel.a * clamp(uScore.scoreOpacity, 0.0, 1.0);
-      accumRgb = texel.rgb * texAlpha + accumRgb * (1.0 - texAlpha);
+      accumRgb = inkRgb * texAlpha + accumRgb * (1.0 - texAlpha);
       accumAlpha = texAlpha + accumAlpha * (1.0 - texAlpha);
     }
   }

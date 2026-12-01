@@ -155,7 +155,7 @@ export class WebGpuOffscreenRenderer {
   private readonly particleStaging = new Float32Array(MAX_PARTICLE_INSTANCES * PARTICLE_FLOATS_PER_INSTANCE);
 
   private readonly hitUniformData = new Float32Array(12);
-  private readonly scoreUniformData = new ArrayBuffer(112);
+  private readonly scoreUniformData = new ArrayBuffer(384);
   private readonly scoreUniformF32 = new Float32Array(this.scoreUniformData);
   private readonly scoreUniformU32 = new Uint32Array(this.scoreUniformData);
 
@@ -257,7 +257,7 @@ export class WebGpuOffscreenRenderer {
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
     this.scoreUniformBuf = this.device.createBuffer({
-      size: 112,
+      size: 384,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
@@ -523,32 +523,40 @@ export class WebGpuOffscreenRenderer {
   }
 
   setScoreImageBitmap(bitmap: ImageBitmap | null): void {
-    this.scoreTexture?.destroy();
-    this.scoreTexture = null;
-    this.scoreView = null;
-    this.scoreImageSize = [1, 1];
-
     if (!bitmap) {
+      this.scoreTexture?.destroy();
+      this.scoreTexture = null;
+      this.scoreView = null;
+      this.scoreImageSize = [1, 1];
       this.scoreBindGroup = this.createScoreBindGroup(this.dummyView, this.bgHdrView);
       return;
     }
 
-    this.scoreTexture = this.device.createTexture({
-      size: { width: bitmap.width, height: bitmap.height },
-      format: 'rgba8unorm',
-      usage:
-        GPUTextureUsage.TEXTURE_BINDING |
-        GPUTextureUsage.COPY_DST |
-        GPUTextureUsage.RENDER_ATTACHMENT,
-    });
+    const canReuse =
+      this.scoreTexture !== null &&
+      this.scoreImageSize[0] === bitmap.width &&
+      this.scoreImageSize[1] === bitmap.height;
+
+    if (!canReuse) {
+      this.scoreTexture?.destroy();
+      this.scoreTexture = this.device.createTexture({
+        size: { width: bitmap.width, height: bitmap.height },
+        format: 'rgba8unorm',
+        usage:
+          GPUTextureUsage.TEXTURE_BINDING |
+          GPUTextureUsage.COPY_DST |
+          GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+      this.scoreView = this.scoreTexture.createView();
+      this.scoreBindGroup = this.createScoreBindGroup(this.scoreView, this.bgHdrView);
+    }
+
     this.device.queue.copyExternalImageToTexture(
       { source: bitmap },
-      { texture: this.scoreTexture, premultipliedAlpha: false },
+      { texture: this.scoreTexture!, premultipliedAlpha: false },
       { width: bitmap.width, height: bitmap.height },
     );
-    this.scoreView = this.scoreTexture.createView();
     this.scoreImageSize = [bitmap.width, bitmap.height];
-    this.scoreBindGroup = this.createScoreBindGroup(this.scoreView, this.bgHdrView);
   }
 
   setBackgroundImageBitmap(bitmap: ImageBitmap | null): void {
@@ -633,16 +641,14 @@ export class WebGpuOffscreenRenderer {
     const uiScale = Math.min(W, H) / 1080;
 
     const pad = visual.layout.paddingPx * uiScale;
-    const gap = visual.layout.gapPx * uiScale;
     const innerW = Math.max(1, W - pad * 2);
     const innerH = Math.max(1, H - pad * 2);
 
-    // 1. Layout 3 zones with normalized ratios (decouple waterfall top from score vertical offset)
+    // 1. Layout 3 zones — waterfall enters from top edge smoothly behind transparent score
     const scoreH = visual.layout.score.visible ? innerH * visual.layout.score.heightRatio : 0;
     const kbdH = visual.layout.keyboard.visible ? innerH * visual.layout.keyboard.heightRatio : 0;
     const scoreTop = pad + visual.layout.score.offsetYRatio * innerH;
-    const waterfallTop =
-      pad + (scoreH > 0 ? scoreH + gap : 0) + visual.layout.waterfall.offsetYRatio * innerH;
+    const waterfallTop = pad + visual.layout.waterfall.offsetYRatio * innerH;
     const kbdTop = H - pad - kbdH + visual.layout.keyboard.offsetYRatio * innerH;
     const waterfallBottom = Math.max(waterfallTop + 10 * uiScale, kbdTop);
     const waterfallH = waterfallBottom - waterfallTop;
@@ -750,56 +756,32 @@ export class WebGpuOffscreenRenderer {
     this.scoreUniformF32[25] = visual.score.backplate.enabled
       ? visual.score.backplate.blurPx * uiScale
       : 0;
+
+    // Upload vector-only notehead highlight regions (max 16) in scoreTexture UV space
+    const activeBoxes =
+      visual.score.highlightEnabled && fadeAlpha > 0.01 && scoreFollowState
+        ? scoreFollowState.activeNoteBoxes
+        : [];
+    const hlCount = Math.min(16, activeBoxes.length);
+    this.scoreUniformU32[26] = hlCount;
+    this.scoreUniformU32[27] = visual.score.highlightEnabled && hlCount > 0 ? 1 : 0;
+    const scoreHlCol = parseHexToLinearRgba(visual.score.highlightColorHex, fadeAlpha);
+    this.scoreUniformF32.set(scoreHlCol, 28);
+    for (let i = 0; i < hlCount; i++) {
+      const box = activeBoxes[i]!;
+      const base = 32 + i * 4;
+      this.scoreUniformF32[base] = box.x + box.width * 0.5;
+      this.scoreUniformF32[base + 1] = box.y + box.height * 0.5;
+      this.scoreUniformF32[base + 2] = Math.max(0.004, box.width * 0.58);
+      this.scoreUniformF32[base + 3] = Math.max(0.012, box.height * 0.58);
+    }
+
     this.device.queue.writeBuffer(this.scoreUniformBuf, 0, this.scoreUniformData);
 
-    // 5. Pack rect instances: [scoreNoteHighlights..., waterfallNotes..., keyboardKeys...]
+    // 5. Pack rect instances: [waterfallNotes..., keyboardKeys...]
     let rectCount = 0;
 
-    // 5a. GPU score note highlights mapped into the fitted single-system box
-    const scoreHighlightStartIdx = rectCount;
-    if (
-      visual.layout.score.visible &&
-      scoreH > 12 * uiScale &&
-      visual.score.highlightEnabled &&
-      fadeAlpha > 0.01 &&
-      scoreFollowState &&
-      scoreFollowState.activeNoteBoxes.length > 0
-    ) {
-      const hlCol = parseHexToLinearRgba(visual.score.highlightColorHex, 0.55 * fadeAlpha);
-      const padX = 4 * uiScale;
-      const padY = 3 * uiScale;
-      for (const box of scoreFollowState.activeNoteBoxes) {
-        if (rectCount >= MAX_DYNAMIC_RECTS) break;
-        const hx = drawX + box.x * drawW - padX;
-        const hy = drawY + box.y * drawH - padY;
-        const hw = Math.max(8 * uiScale, box.width * drawW + padX * 2);
-        const hh = Math.max(8 * uiScale, box.height * drawH + padY * 2);
-        if (
-          hx + hw < panelX ||
-          hx > panelX + panelW ||
-          hy + hh < panelY ||
-          hy > panelY + panelH
-        ) {
-          continue;
-        }
-        this.writeRectInstance(
-          rectCount++,
-          hx,
-          hy,
-          hw,
-          hh,
-          hlCol,
-          hlCol,
-          4 * uiScale,
-          0.9 * fadeAlpha,
-          5.0 * uiScale,
-          0.8 * fadeAlpha,
-        );
-      }
-    }
-    const scoreHighlightCount = rectCount - scoreHighlightStartIdx;
-
-    // 5b. Track lookup + keyboard geometry + history-independent release glow
+    // 5a. Track lookup + keyboard geometry + history-independent release glow
     const trackColorMap = new Map<string, [number, number, number, number]>();
     const trackIndexMap = new Map<string, number>();
     const visibleTracks = new Set<string>();
@@ -1126,22 +1108,16 @@ export class WebGpuOffscreenRenderer {
       ],
     });
 
-    if (visual.layout.score.visible && scoreH > 12 * uiScale) {
-      scenePass.setPipeline(this.scorePipeline);
-      scenePass.setBindGroup(0, this.scoreBindGroup);
-      scenePass.draw(6);
-
-      if (scoreHighlightCount > 0) {
-        scenePass.setPipeline(this.rectPipeline);
-        scenePass.setBindGroup(0, this.sceneBindGroup);
-        scenePass.draw(6, scoreHighlightCount, 0, scoreHighlightStartIdx);
-      }
-    }
-
     if (noteInstanceCount > 0) {
       scenePass.setPipeline(this.rectPipeline);
       scenePass.setBindGroup(0, this.sceneBindGroup);
       scenePass.draw(6, noteInstanceCount, 0, noteStartIdx);
+    }
+
+    if (visual.layout.score.visible && scoreH > 12 * uiScale) {
+      scenePass.setPipeline(this.scorePipeline);
+      scenePass.setBindGroup(0, this.scoreBindGroup);
+      scenePass.draw(6);
     }
 
     if (visual.layout.waterfall.visible && visual.waterfall.hitLine.enabled) {

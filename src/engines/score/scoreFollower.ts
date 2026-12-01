@@ -17,12 +17,20 @@ export interface ScoreSvgCropRect {
   innerH: number;
 }
 
+export interface ScoreSystemSvgSlice {
+  startOffset: number;
+  endOffset: number;
+  pageFirstSysStart: number;
+  pageLastSysEnd: number;
+}
+
 export interface ScoreSystemLayout {
   index: number;
   pageIndex: number;
   id: string;
   box: NormalizedBox;
   svgCrop: ScoreSvgCropRect;
+  svgSlice?: ScoreSystemSvgSlice;
   startMs: number;
   endMs: number;
 }
@@ -138,16 +146,31 @@ export function computeSystemBitmapSize(
 }
 
 /**
- * Produces a clean single-system SVG by tightening the SVG viewBox to the target
- * system's `svgCrop` and hiding all sibling `<g class="system">` groups.
+ * Produces a lightweight single-system SVG by slicing out only the target
+ * `<g class="system">` subtree from the page SVG and tightening the viewBox to `svgCrop`.
  */
 export function buildSingleSystemSvg(pageSvg: string, system: ScoreSystemLayout): string {
-  const { svgCrop } = system;
+  const { svgCrop, svgSlice } = system;
   const cropViewBox = `${svgCrop.x.toFixed(2)} ${svgCrop.y.toFixed(2)} ${svgCrop.width.toFixed(2)} ${svgCrop.height.toFixed(2)}`;
   const outerViewBox = `0 0 ${svgCrop.width.toFixed(2)} ${svgCrop.height.toFixed(2)}`;
-  const hasDefScale = /<svg\b[^>]*class\s*=\s*["'][^"']*definition-scale/i.test(pageSvg);
 
   let out = pageSvg;
+  const hasValidSlice =
+    svgSlice &&
+    svgSlice.pageFirstSysStart >= 0 &&
+    svgSlice.startOffset >= svgSlice.pageFirstSysStart &&
+    svgSlice.endOffset > svgSlice.startOffset &&
+    svgSlice.pageLastSysEnd >= svgSlice.endOffset &&
+    svgSlice.pageLastSysEnd <= pageSvg.length;
+
+  if (hasValidSlice) {
+    out =
+      pageSvg.slice(0, svgSlice.pageFirstSysStart) +
+      pageSvg.slice(svgSlice.startOffset, svgSlice.endOffset) +
+      pageSvg.slice(svgSlice.pageLastSysEnd);
+  }
+
+  const hasDefScale = /<svg\b[^>]*class\s*=\s*["'][^"']*definition-scale/i.test(out);
 
   // Rewrite outer <svg> dimensions & viewBox
   out = out.replace(/<svg\b([^>]*)>/i, (_full, attrs: string) => {
@@ -177,17 +200,19 @@ export function buildSingleSystemSvg(pageSvg: string, system: ScoreSystemLayout)
     );
   }
 
-  // Hide sibling systems while isolating this system cleanly
-  const escapedId = system.id.replace(/[^a-zA-Z0-9_-]/g, '\\$&');
-  const isolateStyle = `<style id="fermata-single-system"><![CDATA[
+  // Keep CSS isolation fallback when a caller invokes buildSingleSystemSvg without slice bounds
+  if (!hasValidSlice) {
+    const escapedId = system.id.replace(/[^a-zA-Z0-9_-]/g, '\\$&');
+    const isolateStyle = `<style id="fermata-single-system"><![CDATA[
 g.system { display: none !important; }
 g.system#${escapedId} { display: inline !important; }
 ]]></style>`;
 
-  if (out.includes('</style>')) {
-    out = out.replace('</style>', `</style>\n${isolateStyle}`);
-  } else {
-    out = out.replace(/<\/svg>\s*$/i, `${isolateStyle}\n</svg>`);
+    if (out.includes('</style>')) {
+      out = out.replace('</style>', `</style>\n${isolateStyle}`);
+    } else {
+      out = out.replace(/<\/svg>\s*$/i, `${isolateStyle}\n</svg>`);
+    }
   }
 
   return out;
@@ -303,6 +328,8 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
     minY: number;
     maxX: number;
     maxY: number;
+    startOffset: number;
+    endOffset: number;
   }
 
   interface RawNoteEntry {
@@ -350,6 +377,7 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
           activeNote = null;
         }
         if (activeSystem && gDepth === activeSystem.depth) {
+          activeSystem.endOffset = match.index + token.length;
           const w = Math.max(0, activeSystem.maxX - activeSystem.minX);
           const h = Math.max(0, activeSystem.maxY - activeSystem.minY);
           if (w > 0 && h > 0) {
@@ -365,6 +393,8 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
               minY: activeSystem.minY,
               maxX: activeSystem.maxX,
               maxY: activeSystem.maxY,
+              startOffset: activeSystem.startOffset,
+              endOffset: activeSystem.endOffset,
             };
           }
           activeSystem = null;
@@ -396,6 +426,8 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
               minY: Number.POSITIVE_INFINITY,
               maxX: Number.NEGATIVE_INFINITY,
               maxY: Number.NEGATIVE_INFINITY,
+              startOffset: match.index,
+              endOffset: match.index,
             };
             rawSystems.push(entry);
             activeSystem = entry;
@@ -439,7 +471,21 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
     }
   }
 
-  // Tighten vertical & horizontal crop around each system so notation fills the score area sharply
+  // Compute per-page system SVG byte span so buildSingleSystemSvg trims sibling systems completely
+  const pageSpans = new Map<number, { first: number; last: number }>();
+  for (const raw of rawSystems) {
+    if (raw.endOffset > raw.startOffset) {
+      const prev = pageSpans.get(raw.pageIndex);
+      if (!prev) {
+        pageSpans.set(raw.pageIndex, { first: raw.startOffset, last: raw.endOffset });
+      } else {
+        prev.first = Math.min(prev.first, raw.startOffset);
+        prev.last = Math.max(prev.last, raw.endOffset);
+      }
+    }
+  }
+
+  // Tighten vertical & horizontal crop around each system (leaving room below bass for pedal markings)
   const validHeights = rawSystems
     .map((s) => (Number.isFinite(s.minY) ? Math.max(100, s.maxY - s.minY) : 0))
     .filter((h) => h > 0)
@@ -463,7 +509,7 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
       height: clamp01(rawH / raw.innerH),
     };
 
-    const padY = Math.max(120, Math.round(rawH * 0.06));
+    const padY = Math.max(180, Math.round(rawH * 0.08));
     const centerY = (minY + maxY) * 0.5 + raw.ty;
     const targetCropH = Math.min(raw.innerH, Math.max(rawH, medianSysH * 0.95) + padY * 2);
     const cropY = Math.max(0, Math.min(raw.innerH - targetCropH, centerY - targetCropH * 0.5));
@@ -478,6 +524,17 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
       Math.min(raw.innerW - targetCropW, minX + raw.tx - padXLeft - extraW * 0.5),
     );
 
+    const pSpan = pageSpans.get(raw.pageIndex);
+    const svgSlice: ScoreSystemSvgSlice | undefined =
+      pSpan && raw.endOffset > raw.startOffset
+        ? {
+            startOffset: raw.startOffset,
+            endOffset: raw.endOffset,
+            pageFirstSysStart: pSpan.first,
+            pageLastSysEnd: pSpan.last,
+          }
+        : undefined;
+
     return {
       index: raw.index,
       pageIndex: raw.pageIndex,
@@ -491,6 +548,7 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
         innerW: raw.innerW,
         innerH: raw.innerH,
       },
+      svgSlice,
       startMs: Number.POSITIVE_INFINITY,
       endMs: 0,
     };

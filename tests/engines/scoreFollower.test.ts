@@ -106,9 +106,11 @@ describe('Score follower & bounding-box index (SCO-05)', () => {
 
     expect(index.systems.length).toBe(8);
     const sys1 = index.systems[1]!;
-    const croppedSvg = buildSingleSystemSvg(vrv.svgs[sys1.pageIndex]!, sys1);
-    expect(croppedSvg).toContain('id="fermata-single-system"');
-    expect(croppedSvg).toContain(`g.system#${sys1.id}`);
+    const fullPageSvg = vrv.svgs[sys1.pageIndex]!;
+    const croppedSvg = buildSingleSystemSvg(fullPageSvg, sys1);
+    expect(croppedSvg.length).toBeLessThan(fullPageSvg.length * 0.45);
+    expect(croppedSvg).toContain(sys1.id);
+    expect(croppedSvg).not.toContain(index.systems[0]!.id);
 
     const bmpSize = computeSystemBitmapSize(sys1.svgCrop, 2048);
     expect(bmpSize.width).toBe(2048);

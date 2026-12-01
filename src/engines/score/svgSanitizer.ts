@@ -71,26 +71,34 @@ svg .staff,
 svg .layer {
   color: var(--fermata-score-ink) !important;
 }
-svg path,
+svg path:not([fill="none"]):not([fill="transparent"]),
 svg rect:not([fill="none"]):not([fill="transparent"]),
-svg polygon,
-svg polyline,
-svg circle,
-svg ellipse,
-svg use {
+svg polygon:not([fill="none"]):not([fill="transparent"]),
+svg polyline:not([fill="none"]):not([fill="transparent"]),
+svg circle:not([fill="none"]):not([fill="transparent"]),
+svg ellipse:not([fill="none"]):not([fill="transparent"]),
+svg use:not([fill="none"]):not([fill="transparent"]) {
   fill: currentColor;
+}
+svg [fill="none"] {
+  fill: none !important;
+}
+svg path[stroke],
+svg path[stroke-width],
+svg line,
+svg rect[stroke],
+svg rect[stroke-width],
+svg polyline,
+svg polygon[stroke],
+svg polygon[stroke-width],
+svg circle[stroke],
+svg ellipse[stroke] {
+  stroke: currentColor;
 }
 svg .bounding-box,
 svg .bounding-box rect {
   fill: transparent !important;
   stroke: none !important;
-}
-svg path[stroke],
-svg line,
-svg rect[stroke],
-svg polyline[stroke],
-svg polygon[stroke] {
-  stroke: currentColor;
 }
 svg text,
 svg tspan {

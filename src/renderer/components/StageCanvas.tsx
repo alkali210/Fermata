@@ -12,7 +12,7 @@ import {
 } from '@engines/score/scoreFollower';
 import { sharedAudioEngine, useProjectStore } from '../store/useProjectStore';
 
-const MAX_CACHED_SYSTEM_BITMAPS = 16;
+const MAX_CACHED_SYSTEM_BITMAPS = 24;
 
 export interface StageCanvasProps {
   onGpuReady?: (ctx: WebGpuDeviceContext) => void;
@@ -179,6 +179,9 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
     if (sysIdx + 1 < scoreLayoutIndex.systems.length) {
       requestSystemBitmap(sysIdx + 1, true);
     }
+    if (sysIdx + 2 < scoreLayoutIndex.systems.length) {
+      requestSystemBitmap(sysIdx + 2, true);
+    }
   }, [verovioResult, scoreLayoutIndex, scoreBitmapVersion, gpuReadyNonce]);
 
   // Upload background image texture when changed or once GPU initializes
@@ -252,6 +255,9 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
       }
       if (targetSysIdx + 1 < scoreLayoutIndex.systems.length) {
         requestSystemBitmap(targetSysIdx + 1, true);
+      }
+      if (targetSysIdx + 2 < scoreLayoutIndex.systems.length) {
+        requestSystemBitmap(targetSysIdx + 2, true);
       }
     }
 

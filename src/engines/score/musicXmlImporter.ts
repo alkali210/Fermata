@@ -738,7 +738,7 @@ export function parseMusicXmlToTimeline(
           const dirTypes = findChildren(inner, 'direction-type');
           for (const dt of dirTypes) {
             const pedalNode = findChild(childrenOf(dt, 'direction-type'), 'pedal');
-            if (pedalNode && partIdx === 0) {
+            if (pedalNode) {
               const pType = attrOf(pedalNode, 'type');
               const curBeat = stepStartBeat + cursorDivs / divisions;
               if (pType === 'start') {
@@ -885,7 +885,7 @@ export function parseMusicXmlToTimeline(
       }
     }
 
-    if (activePedalStartBeat !== null && partIdx === 0) {
+    if (activePedalStartBeat !== null) {
       const endBeat = stepEndBeats[stepEndBeats.length - 1] ?? activePedalStartBeat;
       if (endBeat > activePedalStartBeat) {
         pedalEvents.push({

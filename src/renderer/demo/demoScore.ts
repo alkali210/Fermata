@@ -25,7 +25,7 @@ export const DEMO_PIANO_MUSICXML = `<?xml version="1.0" encoding="UTF-8"?>
       </attributes>
       <direction placement="above"><metronome><beat-unit>quarter</beat-unit><per-minute>112</per-minute></metronome><sound tempo="112"/></direction>
       <direction placement="below"><direction-type><dynamics><mp/></dynamics></direction-type><sound dynamics="78"/></direction>
-      <direction placement="below"><direction-type><pedal type="start" line="yes"/></direction-type></direction>
+      <direction placement="below"><direction-type><pedal type="start" line="yes"/></direction-type><staff>2</staff></direction>
       <note><pitch><step>E</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>
       <note><pitch><step>G</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>
       <note><pitch><step>C</step><octave>6</octave></pitch><duration>4</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>
@@ -36,11 +36,13 @@ export const DEMO_PIANO_MUSICXML = `<?xml version="1.0" encoding="UTF-8"?>
       <note><pitch><step>E</step><octave>4</octave></pitch><duration>8</duration><voice>5</voice><type>half</type><staff>2</staff></note>
     </measure>
     <measure number="2">
-      <direction placement="below"><direction-type><pedal type="change" line="yes"/></direction-type></direction>
+      <direction placement="below"><direction-type><wedge type="crescendo"/></direction-type><staff>1</staff></direction>
+      <direction placement="below"><direction-type><pedal type="change" line="yes"/></direction-type><staff>2</staff></direction>
       <note><pitch><step>D</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>
       <note><pitch><step>F</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>
       <note><pitch><step>A</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>
       <note><pitch><step>F</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>
+      <direction placement="below"><direction-type><wedge type="stop"/></direction-type><staff>1</staff></direction>
       <backup><duration>16</duration></backup>
       <note><pitch><step>D</step><octave>3</octave></pitch><duration>4</duration><voice>5</voice><type>quarter</type><staff>2</staff></note>
       <note><pitch><step>A</step><octave>3</octave></pitch><duration>4</duration><voice>5</voice><type>quarter</type><staff>2</staff></note>

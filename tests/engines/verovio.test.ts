@@ -254,4 +254,67 @@ describe('Verovio WASM & MusicXML/MXL importer (P0 Risk #3)', () => {
       /maximum uncompressed size limit/i,
     );
   });
+
+  it('keeps fill="none" and stroke inheritance on Verovio hairpins and renders continuous pedals across systems', async () => {
+    const rawSample = '<svg viewBox="0 0 100 100"><g class="hairpin"><polyline fill="none" stroke-width="18" points="10,20 80,10 10,0"/></g></svg>';
+    const themed = sanitizeAndThemeScoreSvg(rawSample);
+    expect(themed).toContain('svg polyline:not([fill="none"])');
+    expect(themed).toContain('fill: none !important;');
+    expect(themed).toContain('svg polyline');
+    expect(themed).toContain('stroke: currentColor;');
+
+    let measures = '';
+    for (let m = 1; m <= 6; m++) {
+      const brk = m === 4 ? '<print new-system="yes"/>' : '';
+      const attrs =
+        m === 1
+          ? '<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes>'
+          : '';
+      const ped =
+        m === 1
+          ? '<direction placement="below"><direction-type><pedal type="start" line="yes" sign="no"/></direction-type><staff>2</staff></direction>'
+          : '<direction placement="below"><direction-type><pedal type="change" line="yes"/></direction-type><staff>2</staff></direction>';
+      const stop =
+        m === 6
+          ? '<direction placement="below"><direction-type><pedal type="stop" line="yes"/></direction-type><staff>2</staff></direction>'
+          : '';
+      measures += `<measure number="${m}">${brk}${attrs}<note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff></note><backup><duration>4</duration></backup>${ped}<note><pitch><step>C</step><octave>3</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>2</staff></note>${stop}</measure>`;
+    }
+    const xml = `<?xml version="1.0" encoding="UTF-8"?><score-partwise version="3.1"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">${measures}</part></score-partwise>`;
+
+    const vrv = await renderScoreWithVerovio(xml, { preferEncodedBreaks: true });
+    const svg = vrv.svgs[0]!;
+    const drawnPedals = svg.match(/<g\b[^>]*class="pedal">(?:\s|\n)*(?:<rect|<use|<g\b[^>]*class="pedal bounding-box")/g) ?? [];
+    expect(drawnPedals.length).toBeGreaterThanOrEqual(5);
+  });
+
+  it('renders pedals across both systems of DEMO_PIANO_MUSICXML (line brackets and sign-only)', async () => {
+    const demoSource = await readFile(resolve(process.cwd(), 'src/renderer/demo/demoScore.ts'), 'utf8');
+    const demoMatch = demoSource.match(/export const DEMO_PIANO_MUSICXML = `([\s\S]*?)`;/);
+    expect(demoMatch).not.toBeNull();
+    const demoXml = demoMatch![1]!;
+
+    const countNonEmptyPedalsPerSystem = (svg: string): number[] => {
+      const sysParts = svg.split(/class="system"/).slice(1);
+      return sysParts.map((sysSlice) => {
+        const pedalGroups = sysSlice.match(/<g[^>]*class="pedal"[^>]*>[\s\S]*?<\/g>/g) ?? [];
+        return pedalGroups.filter((g) => /<(?:rect|use|path)\b/.test(g)).length;
+      });
+    };
+
+    const demoVrv = await renderScoreWithVerovio(demoXml, { preferEncodedBreaks: true });
+    const demoCounts = countNonEmptyPedalsPerSystem(demoVrv.svgs[0]!);
+    expect(demoCounts.length).toBe(2);
+    expect(demoCounts[0]).toBeGreaterThanOrEqual(3);
+    expect(demoCounts[1]).toBeGreaterThanOrEqual(3);
+
+    const signOnlyXml = demoXml.replace(/\s+line="yes"/g, '');
+    const signVrv = await renderScoreWithVerovio(signOnlyXml, { preferEncodedBreaks: true });
+    const signSysParts = signVrv.svgs[0]!.split(/class="system"/).slice(1);
+    expect(signSysParts.length).toBe(2);
+    for (const sysSlice of signSysParts) {
+      const useCount = (sysSlice.match(/<g[^>]*class="pedal"[^>]*>[\s\S]*?<use\b/g) ?? []).length;
+      expect(useCount).toBeGreaterThanOrEqual(3);
+    }
+  });
 });

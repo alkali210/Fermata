@@ -32,12 +32,15 @@ export async function rasterizeSvgToImageBitmap(
   const url = URL.createObjectURL(blob);
   try {
     const img = new Image();
-    img.decoding = 'sync';
+    img.decoding = 'async';
     await new Promise<void>((resolveImg, rejectImg) => {
       img.onload = () => resolveImg();
       img.onerror = () => rejectImg(new Error('Failed to decode SVG score image'));
       img.src = url;
     });
+    if (typeof img.decode === 'function') {
+      await img.decode().catch(() => {});
+    }
 
     const canvas = new OffscreenCanvas(targetWidth, targetHeight);
     const ctx2d = canvas.getContext('2d');

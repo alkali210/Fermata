@@ -46,6 +46,64 @@ export function detectEncodedSystemBreaks(xml: string): boolean {
   return /<print\b[^>]*\bnew-system\s*=\s*(?:"yes"|'yes')/i.test(xml);
 }
 
+function normalizePartPedals(segment: string, maxStaves: number): string {
+  return segment.replace(
+    /<direction\b[^>]*>[\s\S]*?<\/direction>/gi,
+    (directionBlock) => {
+      if (!/<pedal\b/i.test(directionBlock)) {
+        return directionBlock;
+      }
+
+      // Attach grand-staff/multi-staff <pedal> directions without explicit <staff> to the bottom staff
+      // so Verovio doesn't default to staff 1 and break pedal stop/start chains across measures.
+      let normalized = directionBlock;
+      if (maxStaves > 1 && !/<staff\b[^>]*>/i.test(normalized)) {
+        normalized = normalized.replace(/<\/direction>/i, `<staff>${maxStaves}</staff></direction>`);
+      }
+
+      if (!/<pedal\b[^>]*\btype\s*=\s*(?:"change"|'change')/i.test(normalized)) {
+        return normalized;
+      }
+      const stopBlock = normalized.replace(
+        /<pedal\b([^>]*?)\btype\s*=\s*(?:"change"|'change')([^>]*?)(\s*\/?)>/gi,
+        '<pedal$1type="stop"$2$3>',
+      );
+      const startBlock = normalized.replace(
+        /<pedal\b([^>]*?)\btype\s*=\s*(?:"change"|'change')([^>]*?)(\s*\/?)>/gi,
+        (_m, before: string, after: string, slash: string) => {
+          const combined = `${before} ${after}`;
+          const hasLine = /\bline\s*=\s*(?:"yes"|'yes')/i.test(combined);
+          const hasSign = /\bsign\s*=/i.test(combined);
+          const extraSign = hasLine && !hasSign ? ' sign="no"' : '';
+          return `<pedal${before}type="start"${after}${extraSign}${slash}>`;
+        },
+      );
+      return `${stopBlock}\n${startBlock}`;
+    },
+  );
+}
+
+/**
+ * Normalizes MusicXML `<pedal>` directions for Verovio: assigns missing `<staff>`
+ * tags on multi-staff parts to the bottom staff and splits `<pedal type="change"/>`
+ * into stop+start pairs so brackets and symbols render cleanly across systems.
+ */
+export function normalizePedalsForVerovio(xml: string): string {
+  if (!/<part\b/i.test(xml)) {
+    return normalizePartPedals(xml, 1);
+  }
+  return xml.replace(/<part\b[^>]*>[\s\S]*?<\/part>/gi, (partBlock) => {
+    let maxStaves = 1;
+    for (const m of partBlock.matchAll(/<staves>\s*(\d+)\s*<\/staves>/gi)) {
+      const n = Number.parseInt(m[1]!, 10);
+      if (Number.isFinite(n) && n > maxStaves) {
+        maxStaves = n;
+      }
+    }
+    return normalizePartPedals(partBlock, maxStaves);
+  });
+}
+
 /**
  * Renders MusicXML through Verovio WASM with native vector transparency,
  * dark/custom SVG recoloring, system-break preservation/fallback (SCO-01..SCO-03),
@@ -77,11 +135,13 @@ export async function renderScoreWithVerovio(
       svgBoundingBoxes: true,
     };
 
+    const preparedXml = normalizePedalsForVerovio(musicXml);
+
     if (!toolkit.setOptions(vrvOptions)) {
       throw new Error(`Verovio failed to apply options: ${toolkit.getLog()}`);
     }
 
-    if (!toolkit.loadData(musicXml)) {
+    if (!toolkit.loadData(preparedXml)) {
       const log = toolkit.getLog().trim();
       throw new Error(`Verovio failed to load MusicXML${log ? `: ${log}` : ''}`);
     }
