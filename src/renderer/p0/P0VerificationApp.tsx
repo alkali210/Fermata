@@ -10,7 +10,7 @@ import { createTimelineIR, type PerformanceNoteEvent, type TimelineIR } from '@c
 import { createParticleSystemState } from '@core/model/visualState';
 import { asPerformanceMicros } from '@core/time/clock';
 import { createRational, FPS_60 } from '@core/time/rational';
-import { generateBuiltInPianoSf2 } from '@engines/audio/sf2Generator';
+import { createMinimalTestSf2 } from '../../../tests/helpers/minimalSf2';
 import {
   buildMidiBytesFromTimeline,
   detectAudioOnsetsMs,
@@ -331,7 +331,7 @@ export function P0VerificationApp() {
     };
     try {
       const onsetTimeline = createOnsetTestTimeline();
-      const sf2Buf = generateBuiltInPianoSf2();
+      const sf2Buf = createMinimalTestSf2();
       const offlinePcm = await renderTimelineOfflinePcm(onsetTimeline, {
         sampleRate: 48000,
         soundBankBuffer: sf2Buf,
@@ -426,6 +426,7 @@ export function P0VerificationApp() {
       // Pre-render 10s stereo PCM audio once for muxing benchmarks
       const benchAudio = await renderTimelineOfflinePcm(denseTimeline, {
         sampleRate: 48000,
+        soundBankBuffer: createMinimalTestSf2(),
         tailSeconds: 0.3,
       });
 

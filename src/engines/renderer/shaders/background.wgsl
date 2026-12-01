@@ -71,14 +71,6 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     let imgUv = (in.uv - vec2f(0.5, 0.5)) * scale + vec2f(0.5, 0.5);
     if (imgUv.x < 0.0 || imgUv.x > 1.0 || imgUv.y < 0.0 || imgUv.y > 1.0) {
       color = vec4f(0.0, 0.0, 0.0, 1.0);
-    } else if (uBg.blurRadius > 0.5) {
-      let texel = (1.0 / max(vec2f(1.0, 1.0), uBg.imageSize)) * uBg.blurRadius;
-      var acc = textureSampleLevel(bgTexture, bgSampler, imgUv, 0.0) * 0.25;
-      acc += textureSampleLevel(bgTexture, bgSampler, imgUv + vec2f(texel.x, texel.y), 0.0) * 0.1875;
-      acc += textureSampleLevel(bgTexture, bgSampler, imgUv + vec2f(-texel.x, texel.y), 0.0) * 0.1875;
-      acc += textureSampleLevel(bgTexture, bgSampler, imgUv + vec2f(texel.x, -texel.y), 0.0) * 0.1875;
-      acc += textureSampleLevel(bgTexture, bgSampler, imgUv + vec2f(-texel.x, -texel.y), 0.0) * 0.1875;
-      color = acc;
     } else {
       color = textureSampleLevel(bgTexture, bgSampler, imgUv, 0.0);
     }

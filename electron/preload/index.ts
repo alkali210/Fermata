@@ -47,6 +47,13 @@ export interface FermataBridge {
     finalize(streamId: string): Promise<{ targetPath: string; bytesWritten: number }>;
     abort(streamId: string): Promise<void>;
   };
+  windowControls: {
+    minimize(): Promise<void>;
+    toggleMaximize(): Promise<boolean>;
+    close(): Promise<void>;
+    isMaximized(): Promise<boolean>;
+    onMaximizedChange(cb: (maximized: boolean) => void): () => void;
+  };
   quitWithCode(exitCode: number): Promise<void>;
 }
 
@@ -75,6 +82,17 @@ const api: FermataBridge = {
       ipcRenderer.invoke('fermata:export-write', streamId, chunk, position),
     finalize: (streamId: string) => ipcRenderer.invoke('fermata:export-finalize', streamId),
     abort: (streamId: string) => ipcRenderer.invoke('fermata:export-abort', streamId),
+  },
+  windowControls: {
+    minimize: () => ipcRenderer.invoke('fermata:window-minimize'),
+    toggleMaximize: () => ipcRenderer.invoke('fermata:window-toggle-maximize'),
+    close: () => ipcRenderer.invoke('fermata:window-close'),
+    isMaximized: () => ipcRenderer.invoke('fermata:window-is-maximized'),
+    onMaximizedChange: (cb: (maximized: boolean) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, maximized: boolean) => cb(maximized);
+      ipcRenderer.on('fermata:window-maximized-changed', listener);
+      return () => ipcRenderer.removeListener('fermata:window-maximized-changed', listener);
+    },
   },
   quitWithCode: (exitCode: number) => ipcRenderer.invoke('fermata:quit-with-code', exitCode),
 };

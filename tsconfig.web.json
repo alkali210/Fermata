@@ -30,6 +30,7 @@
     "src/renderer/**/*.ts",
     "src/renderer/**/*.tsx",
     "electron/preload/**/*.d.ts",
-    "tests/renderer/**/*.ts"
+    "tests/renderer/**/*.ts",
+    "tests/helpers/**/*.ts"
   ]
 }

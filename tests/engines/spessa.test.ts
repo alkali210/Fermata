@@ -3,12 +3,12 @@ import { SoundBankLoader } from 'spessasynth_core';
 import { createTimelineIR, type TimelineIR } from '@core/model/timeline';
 import { asPerformanceMicros } from '@core/time/clock';
 import { createRational } from '@core/time/rational';
-import { generateBuiltInPianoSf2 } from '@engines/audio/sf2Generator';
 import {
   buildMidiBytesFromTimeline,
   detectAudioOnsetsMs,
   renderTimelineOfflinePcm,
 } from '@engines/audio/spessaEngine';
+import { createMinimalTestSf2 } from '../helpers/minimalSf2';
 
 function makeTestTimeline(opts?: { rhVisible?: boolean; rhMuted?: boolean }): TimelineIR {
   const rhVisible = opts?.rhVisible ?? true;
@@ -54,19 +54,32 @@ function makeTestTimeline(opts?: { rhVisible?: boolean; rhMuted?: boolean }): Ti
   });
 }
 
-describe('SpessaSynth offline engine & built-in SF2 (P0 Risk #4)', () => {
-  it('generates a valid RIFF/sfbk SoundFont 2 readable by SoundBankLoader', () => {
-    const sf2 = generateBuiltInPianoSf2();
-    expect(sf2.byteLength).toBeGreaterThan(10_000);
-    const bank = SoundBankLoader.fromArrayBuffer(sf2);
+describe('SpessaSynth offline engine (P0 Risk #4)', () => {
+  const testSf2 = createMinimalTestSf2();
+
+  it('produces a valid minimal RIFF/sfbk SoundFont 2 test fixture and rejects missing soundBankBuffer at runtime', async () => {
+    expect(testSf2.byteLength).toBeGreaterThan(2000);
+    const bank = SoundBankLoader.fromArrayBuffer(testSf2);
     expect(bank.presets.length).toBe(1);
-    expect(bank.samples.length).toBe(6);
+    expect(bank.samples.length).toBe(1);
+
+    await expect(
+      renderTimelineOfflinePcm(makeTestTimeline(), { sampleRate: 48000, tailSeconds: 0.1 }),
+    ).rejects.toThrow(/No SoundFont/i);
   });
 
   it('renders deterministic, bit-identical stereo PCM across independent runs', async () => {
     const timeline = makeTestTimeline();
-    const res1 = await renderTimelineOfflinePcm(timeline, { sampleRate: 48000, tailSeconds: 0.25 });
-    const res2 = await renderTimelineOfflinePcm(timeline, { sampleRate: 48000, tailSeconds: 0.25 });
+    const res1 = await renderTimelineOfflinePcm(timeline, {
+      sampleRate: 48000,
+      soundBankBuffer: testSf2,
+      tailSeconds: 0.25,
+    });
+    const res2 = await renderTimelineOfflinePcm(timeline, {
+      sampleRate: 48000,
+      soundBankBuffer: testSf2,
+      tailSeconds: 0.25,
+    });
 
     expect(res1.channels[0].length).toBe(res2.channels[0].length);
     let peak = 0;
@@ -84,7 +97,11 @@ describe('SpessaSynth offline engine & built-in SF2 (P0 Risk #4)', () => {
 
   it('places synthesized note onsets within 2 ms of scheduled performance timestamps', async () => {
     const timeline = makeTestTimeline();
-    const res = await renderTimelineOfflinePcm(timeline, { sampleRate: 48000, tailSeconds: 0.2 });
+    const res = await renderTimelineOfflinePcm(timeline, {
+      sampleRate: 48000,
+      soundBankBuffer: testSf2,
+      tailSeconds: 0.2,
+    });
     const onsets = detectAudioOnsetsMs(res.channels[0], res.sampleRate, 0.015, 200);
 
     expect(onsets.length).toBe(4);
@@ -97,11 +114,11 @@ describe('SpessaSynth offline engine & built-in SF2 (P0 Risk #4)', () => {
   it('keeps hidden tracks audible and mutes only muted tracks (MUS-04)', async () => {
     const hiddenAudible = await renderTimelineOfflinePcm(
       makeTestTimeline({ rhVisible: false, rhMuted: false }),
-      { sampleRate: 48000, tailSeconds: 0.1 },
+      { sampleRate: 48000, soundBankBuffer: testSf2, tailSeconds: 0.1 },
     );
     const mutedVisible = await renderTimelineOfflinePcm(
       makeTestTimeline({ rhVisible: true, rhMuted: true }),
-      { sampleRate: 48000, tailSeconds: 0.1 },
+      { sampleRate: 48000, soundBankBuffer: testSf2, tailSeconds: 0.1 },
     );
 
     const maxHidden = hiddenAudible.channels[0].reduce((m, v) => Math.max(m, Math.abs(v)), 0);
@@ -163,8 +180,8 @@ describe('SpessaSynth offline engine & built-in SF2 (P0 Risk #4)', () => {
     });
 
     const [rendered, soloRendered] = await Promise.all([
-      renderTimelineOfflinePcm(baseTimeline, { sampleRate: 48000, tailSeconds: 0.1 }),
-      renderTimelineOfflinePcm(soloTimeline, { sampleRate: 48000, tailSeconds: 0.1 }),
+      renderTimelineOfflinePcm(baseTimeline, { sampleRate: 48000, soundBankBuffer: testSf2, tailSeconds: 0.1 }),
+      renderTimelineOfflinePcm(soloTimeline, { sampleRate: 48000, soundBankBuffer: testSf2, tailSeconds: 0.1 }),
     ]);
 
     const rmsBetween = (buf: Float32Array, sr: number, startSec: number, endSec: number): number => {
@@ -192,6 +209,7 @@ describe('SpessaSynth offline engine & built-in SF2 (P0 Risk #4)', () => {
     await expect(
       renderTimelineOfflinePcm(longTimeline, {
         sampleRate: 48000,
+        soundBankBuffer: testSf2,
         tailSeconds: 0.2,
         signal: ac.signal,
       }),

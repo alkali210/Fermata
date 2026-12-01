@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import {
   Download,
   FileAudio,
@@ -19,11 +20,20 @@ interface TopBarProps {
 }
 
 export function TopBar({ onJumpToExportTab }: TopBarProps) {
+  const [isMaximized, setIsMaximized] = useState(false);
+
   const project = useProjectStore((s) => s.project);
   const timeline = useProjectStore((s) => s.timeline);
   const pastCount = useProjectStore((s) => s.past.length);
   const futureCount = useProjectStore((s) => s.future.length);
   const isExporting = useProjectStore((s) => s.isExporting);
+
+  useEffect(() => {
+    const wc = window.fermata?.windowControls;
+    if (!wc) return;
+    void wc.isMaximized().then(setIsMaximized).catch(() => {});
+    return wc.onMaximizedChange(setIsMaximized);
+  }, []);
 
   const loadScoreBytes = useProjectStore((s) => s.loadScoreBytes);
   const loadDemoScore = useProjectStore((s) => s.loadDemoScore);
@@ -96,22 +106,28 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
   };
 
   return (
-    <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#222838] bg-[#11141C] px-3 py-1.5 select-none">
-      <div className="flex items-center gap-3">
-        <div className="flex items-center gap-2">
+    <header
+      onDoubleClick={(e) => {
+        if ((e.target as HTMLElement).closest('.app-no-drag')) return;
+        void window.fermata?.windowControls?.toggleMaximize();
+      }}
+      className="app-drag-region flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[#1E2433] bg-[#10131B] pl-3 select-none"
+    >
+      <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex shrink-0 items-center gap-2">
           <span className="flex h-6 w-6 items-center justify-center rounded-md bg-[#5BC0EB]/15 text-[#5BC0EB]">
             <Music className="h-3.5 w-3.5" />
           </span>
           <span className="text-sm font-semibold tracking-tight text-[#ECEFF7]">Fermata</span>
         </div>
 
-        <div className="h-4 w-px bg-[#252B3B]" />
+        <div className="h-4 w-px shrink-0 bg-[#252B3B]" />
 
-        <span className="max-w-56 truncate text-xs text-[#9BA4B8]" title={project.title}>
+        <span className="max-w-48 truncate text-xs text-[#9BA4B8]" title={project.title}>
           {timeline ? project.title : 'No score loaded'}
         </span>
 
-        <div className="ml-1 flex items-center gap-1.5">
+        <div className="app-no-drag ml-1 flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             onClick={() => void handleOpenScore()}
@@ -131,106 +147,160 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
         </div>
       </div>
 
-      <div className="flex items-center gap-1.5">
-        <button
-          type="button"
-          onClick={() => void handleOpenProject()}
-          title="Open project JSON"
-          className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[#9BA4B8] transition hover:bg-[#1B202D] hover:text-[#ECEFF7]"
-        >
-          <FileAudio className="h-3.5 w-3.5" />
-          Open project
-        </button>
-        <button
-          type="button"
-          onClick={() => void handleSaveProject()}
-          title="Save project JSON"
-          className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[#9BA4B8] transition hover:bg-[#1B202D] hover:text-[#ECEFF7]"
-        >
-          <Save className="h-3.5 w-3.5" />
-          Save
-        </button>
-
-        <div className="mx-1 h-4 w-px bg-[#252B3B]" />
-
-        <button
-          type="button"
-          onClick={() => void handleLoadPreset()}
-          title="Import visual preset JSON"
-          className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[#9BA4B8] transition hover:bg-[#1B202D] hover:text-[#ECEFF7]"
-        >
-          <Sliders className="h-3.5 w-3.5" />
-          Load preset
-        </button>
-        <button
-          type="button"
-          onClick={() => void handleSavePreset()}
-          title="Export visual preset JSON"
-          className="rounded-md px-2 py-1 text-xs text-[#9BA4B8] transition hover:bg-[#1B202D] hover:text-[#ECEFF7]"
-        >
-          Save preset
-        </button>
-        <button
-          type="button"
-          onClick={resetVisualDefaults}
-          title="Restore visual defaults"
-          className="rounded-md p-1.5 text-[#9BA4B8] transition hover:bg-[#1B202D] hover:text-[#ECEFF7]"
-        >
-          <RotateCcw className="h-3.5 w-3.5" />
-        </button>
-
-        <div className="mx-1 h-4 w-px bg-[#252B3B]" />
-
-        <button
-          type="button"
-          onClick={undo}
-          disabled={pastCount === 0}
-          title="Undo (Ctrl+Z)"
-          className="rounded-md p-1.5 text-[#C8D0E0] transition hover:bg-[#1B202D] disabled:opacity-30"
-        >
-          <Undo2 className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={redo}
-          disabled={futureCount === 0}
-          title="Redo (Ctrl+Y)"
-          className="rounded-md p-1.5 text-[#C8D0E0] transition hover:bg-[#1B202D] disabled:opacity-30"
-        >
-          <Redo2 className="h-3.5 w-3.5" />
-        </button>
-
-        <div className="mx-1 h-4 w-px bg-[#252B3B]" />
-
-        <div className="flex overflow-hidden rounded-md border border-[#2A3142] bg-[#0F1219] text-xs">
+      <div className="flex shrink-0 items-center">
+        <div className="app-no-drag flex items-center gap-1 pr-2">
           <button
             type="button"
-            onClick={() => setAspectRatioPreset('16:9')}
-            className={`px-2 py-1 transition ${
-              !isPortrait ? 'bg-[#242B3D] font-medium text-[#ECEFF7]' : 'text-[#7F889C] hover:text-[#C8D0E0]'
-            }`}
+            onClick={() => void handleOpenProject()}
+            title="Open project JSON"
+            className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[#9BA4B8] transition hover:bg-[#1B202D] hover:text-[#ECEFF7]"
           >
-            16:9
+            <FileAudio className="h-3.5 w-3.5" />
+            Open project
           </button>
           <button
             type="button"
-            onClick={() => setAspectRatioPreset('9:16')}
-            className={`px-2 py-1 transition ${
-              isPortrait ? 'bg-[#242B3D] font-medium text-[#ECEFF7]' : 'text-[#7F889C] hover:text-[#C8D0E0]'
-            }`}
+            onClick={() => void handleSaveProject()}
+            title="Save project JSON"
+            className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[#9BA4B8] transition hover:bg-[#1B202D] hover:text-[#ECEFF7]"
           >
-            9:16
+            <Save className="h-3.5 w-3.5" />
+            Save
+          </button>
+
+          <div className="mx-1 h-4 w-px bg-[#252B3B]" />
+
+          <button
+            type="button"
+            onClick={() => void handleLoadPreset()}
+            title="Import visual preset JSON"
+            className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[#9BA4B8] transition hover:bg-[#1B202D] hover:text-[#ECEFF7]"
+          >
+            <Sliders className="h-3.5 w-3.5" />
+            Load preset
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleSavePreset()}
+            title="Export visual preset JSON"
+            className="rounded-md px-2 py-1 text-xs text-[#9BA4B8] transition hover:bg-[#1B202D] hover:text-[#ECEFF7]"
+          >
+            Save preset
+          </button>
+          <button
+            type="button"
+            onClick={resetVisualDefaults}
+            title="Restore visual defaults"
+            className="rounded-md p-1.5 text-[#9BA4B8] transition hover:bg-[#1B202D] hover:text-[#ECEFF7]"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+          </button>
+
+          <div className="mx-1 h-4 w-px bg-[#252B3B]" />
+
+          <button
+            type="button"
+            onClick={undo}
+            disabled={pastCount === 0}
+            title="Undo (Ctrl+Z)"
+            className="rounded-md p-1.5 text-[#C8D0E0] transition hover:bg-[#1B202D] disabled:opacity-30"
+          >
+            <Undo2 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={redo}
+            disabled={futureCount === 0}
+            title="Redo (Ctrl+Y)"
+            className="rounded-md p-1.5 text-[#C8D0E0] transition hover:bg-[#1B202D] disabled:opacity-30"
+          >
+            <Redo2 className="h-3.5 w-3.5" />
+          </button>
+
+          <div className="mx-1 h-4 w-px bg-[#252B3B]" />
+
+          <div className="flex overflow-hidden rounded-md border border-[#2A3142] bg-[#0F1219] text-xs">
+            <button
+              type="button"
+              onClick={() => setAspectRatioPreset('16:9')}
+              className={`px-2 py-1 transition ${
+                !isPortrait ? 'bg-[#242B3D] font-medium text-[#ECEFF7]' : 'text-[#7F889C] hover:text-[#C8D0E0]'
+              }`}
+            >
+              16:9
+            </button>
+            <button
+              type="button"
+              onClick={() => setAspectRatioPreset('9:16')}
+              className={`px-2 py-1 transition ${
+                isPortrait ? 'bg-[#242B3D] font-medium text-[#ECEFF7]' : 'text-[#7F889C] hover:text-[#C8D0E0]'
+              }`}
+            >
+              9:16
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={onJumpToExportTab}
+            className="ml-1 flex items-center gap-1.5 rounded-md bg-[#5BC0EB] px-3 py-1 text-xs font-semibold text-[#0B0D12] transition hover:bg-[#77CCE0]"
+          >
+            <Download className="h-3.5 w-3.5" />
+            {isExporting ? 'Exporting...' : 'Export'}
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={onJumpToExportTab}
-          className="ml-1 flex items-center gap-1.5 rounded-md bg-[#5BC0EB] px-3 py-1 text-xs font-semibold text-[#0B0D12] transition hover:bg-[#77CCE0]"
-        >
-          <Download className="h-3.5 w-3.5" />
-          {isExporting ? 'Exporting...' : 'Export'}
-        </button>
+        {/* Native-style Windows 11 caption buttons */}
+        <div className="app-no-drag ml-1 flex h-10 items-stretch border-l border-[#1E2433]">
+          <button
+            type="button"
+            aria-label="Minimize window"
+            title="Minimize"
+            onClick={() => void window.fermata?.windowControls?.minimize()}
+            className="flex h-10 w-[46px] items-center justify-center text-[#9BA4B8] transition-colors hover:bg-white/[0.08] hover:text-[#ECEFF7]"
+          >
+            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+              <line x1="0.5" y1="5" x2="9.5" y2="5" stroke="currentColor" strokeWidth="1" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            aria-label={isMaximized ? 'Restore window' : 'Maximize window'}
+            title={isMaximized ? 'Restore Down' : 'Maximize'}
+            onClick={() => void window.fermata?.windowControls?.toggleMaximize()}
+            className="flex h-10 w-[46px] items-center justify-center text-[#9BA4B8] transition-colors hover:bg-white/[0.08] hover:text-[#ECEFF7]"
+          >
+            {isMaximized ? (
+              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                <path
+                  d="M2.5 2.5V0.5H9.5V7.5H7.5M0.5 2.5H7.5V9.5H0.5V2.5Z"
+                  stroke="currentColor"
+                  strokeWidth="1"
+                />
+              </svg>
+            ) : (
+              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                <rect x="0.5" y="0.5" width="9" height="9" stroke="currentColor" strokeWidth="1" />
+              </svg>
+            )}
+          </button>
+          <button
+            type="button"
+            aria-label="Close window"
+            title="Close"
+            onClick={() => void window.fermata?.windowControls?.close()}
+            className="flex h-10 w-[46px] items-center justify-center text-[#9BA4B8] transition-colors hover:bg-[#C42B1C] hover:text-white"
+          >
+            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+              <path
+                d="M1 1L9 9M9 1L1 9"
+                stroke="currentColor"
+                strokeWidth="1.1"
+                strokeLinecap="square"
+              />
+            </svg>
+          </button>
+        </div>
       </div>
     </header>
   );

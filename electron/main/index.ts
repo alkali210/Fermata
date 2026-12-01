@@ -319,6 +319,33 @@ function registerIpcHandlers(
     await entry.handle.close().catch(() => {});
     await rm(entry.tempPath, { force: true });
   });
+
+  ipcMain.handle('fermata:window-minimize', (event) => {
+    assertAuthorizedSender(event);
+    BrowserWindow.fromWebContents(event.sender)?.minimize();
+  });
+
+  ipcMain.handle('fermata:window-toggle-maximize', (event) => {
+    assertAuthorizedSender(event);
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win) return false;
+    if (win.isMaximized()) {
+      win.unmaximize();
+    } else {
+      win.maximize();
+    }
+    return win.isMaximized();
+  });
+
+  ipcMain.handle('fermata:window-close', (event) => {
+    assertAuthorizedSender(event);
+    BrowserWindow.fromWebContents(event.sender)?.close();
+  });
+
+  ipcMain.handle('fermata:window-is-maximized', (event) => {
+    assertAuthorizedSender(event);
+    return BrowserWindow.fromWebContents(event.sender)?.isMaximized() ?? false;
+  });
 }
 
 function createMainWindow(): BrowserWindow {
@@ -334,6 +361,7 @@ function createMainWindow(): BrowserWindow {
     height,
     minWidth,
     minHeight,
+    titleBarStyle: 'hidden',
     backgroundColor: '#0B0D12',
     autoHideMenuBar: true,
     show: false,
@@ -347,6 +375,12 @@ function createMainWindow(): BrowserWindow {
   mainWindow.setMenuBarVisibility(false);
 
   activeMainWindow = mainWindow;
+  mainWindow.on('maximize', () => {
+    mainWindow.webContents.send('fermata:window-maximized-changed', true);
+  });
+  mainWindow.on('unmaximize', () => {
+    mainWindow.webContents.send('fermata:window-maximized-changed', false);
+  });
   mainWindow.on('closed', () => {
     if (activeMainWindow === mainWindow) {
       activeMainWindow = null;

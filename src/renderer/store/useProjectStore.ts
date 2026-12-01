@@ -44,7 +44,7 @@ export interface ProjectStoreState {
   previewSeekNonce: number;
 
   soundFontBuffer: ArrayBuffer | null;
-  soundFontName: string;
+  soundFontName: string | null;
   externalAudioName: string | null;
   backgroundImageBytes: Uint8Array | null;
   backgroundImageName: string | null;
@@ -80,6 +80,7 @@ export interface ProjectStoreState {
   setFpsPreset: (fps: 30 | 60) => void;
 
   loadSoundFontBytes: (bytes: Uint8Array, name: string, filePath?: string) => void;
+  clearSoundFont: () => void;
   loadExternalAudioBytes: (bytes: Uint8Array, name: string, filePath?: string) => Promise<void>;
   loadBackgroundImageBytes: (bytes: Uint8Array, name: string, filePath?: string) => void;
   resyncLiveAudio: () => Promise<void>;
@@ -142,7 +143,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
   previewSeekNonce: 0,
 
   soundFontBuffer: null,
-  soundFontName: 'Built-in CC0 Piano SF2',
+  soundFontName: null,
   externalAudioName: null,
   backgroundImageBytes: null,
   backgroundImageName: null,
@@ -336,7 +337,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       // Prepare referenced assets into locals without mutating live playback/store until commit
       const warnings: string[] = [];
       let nextSoundFontBuffer: ArrayBuffer | null = null;
-      let nextSoundFontName = 'Built-in CC0 Piano SF2';
+      let nextSoundFontName: string | null = null;
       let nextExternalAudioName: string | null = null;
       let preparedExternalAudio: Awaited<ReturnType<PlaybackAudioEngine['decodeAudioToPrepared']>> | null = null;
       let nextBgBytes: Uint8Array | null = null;
@@ -350,7 +351,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           nextSoundFontName = res.fileName;
         } else {
           warnings.push(
-            `SoundFont "${doc.audio.soundFontPath}" could not be reloaded (${res?.error ?? 'missing'}); reverted to built-in piano.`,
+            `SoundFont "${doc.audio.soundFontPath}" could not be reloaded (${res?.error ?? 'missing'}); synth requires a valid .sf2 file.`,
           );
         }
       }
@@ -546,6 +547,23 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     });
     get().updateProject((draft) => {
       draft.audio.soundFontPath = filePath ?? name;
+      draft.audio.source = 'synth';
+    });
+    void get().resyncLiveAudio();
+  },
+
+  clearSoundFont: () => {
+    sharedAudioEngine.invalidateSynthCache();
+    set({
+      soundFontBuffer: null,
+      soundFontName: null,
+      audioError: null,
+    });
+    get().updateProject((draft) => {
+      draft.audio.soundFontPath = undefined;
+      if (draft.audio.source === 'synth') {
+        draft.audio.source = get().externalAudioName ? 'external' : 'silent';
+      }
     });
     void get().resyncLiveAudio();
   },
@@ -597,7 +615,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         audioConfig: project.audio,
         timeline: effective,
         soundBankBuffer: soundFontBuffer ?? undefined,
-        synthCacheKey: computeSynthCacheKey(project, soundFontName),
+        synthCacheKey: computeSynthCacheKey(project, soundFontName ?? 'none'),
       });
     } catch (err) {
       if (reqSeq !== playActionSeq) return;
@@ -630,7 +648,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         audioConfig: project.audio,
         timeline: effective,
         soundBankBuffer: soundFontBuffer ?? undefined,
-        synthCacheKey: computeSynthCacheKey(project, soundFontName),
+        synthCacheKey: computeSynthCacheKey(project, soundFontName ?? 'none'),
       });
     } catch (err) {
       if (reqSeq !== playActionSeq) return;

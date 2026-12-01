@@ -10,6 +10,7 @@ import {
 import type { ScoreFollowState } from '@engines/score/scoreFollower';
 import type { WebGpuDeviceContext } from './webgpuContext';
 import backgroundWgsl from './shaders/background.wgsl?raw';
+import bgBlurWgsl from './shaders/bgBlur.wgsl?raw';
 import instancedRectWgsl from './shaders/instancedRect.wgsl?raw';
 import hitLineWgsl from './shaders/hitLine.wgsl?raw';
 import particleWgsl from './shaders/particle.wgsl?raw';
@@ -17,11 +18,11 @@ import scoreOverlayWgsl from './shaders/scoreOverlay.wgsl?raw';
 import bloomWgsl from './shaders/bloom.wgsl?raw';
 
 const MAX_RECT_INSTANCES = 4096;
-const RESERVED_FIXED_RECTS = 160; // Guaranteed capacity for 88 piano keys + pedal indicator
+const RESERVED_FIXED_RECTS = 320; // Reserved for 88 keys, cast shadows, felt rail, pedal bar, and hit-line flares
 const MAX_DYNAMIC_RECTS = MAX_RECT_INSTANCES - RESERVED_FIXED_RECTS;
-const RECT_FLOATS_PER_INSTANCE = 16; // 64 bytes
+const RECT_FLOATS_PER_INSTANCE = 20; // 80 bytes
 const MAX_PARTICLE_INSTANCES = 4096;
-const PARTICLE_FLOATS_PER_INSTANCE = 8; // 32 bytes
+const PARTICLE_FLOATS_PER_INSTANCE = 12; // 48 bytes
 
 const BLACK_KEY_SEMITONES = new Set([1, 3, 6, 8, 10]);
 
@@ -107,6 +108,8 @@ export class WebGpuOffscreenRenderer {
   // Render targets (recreated on resize)
   private bgHdrTexture!: GPUTexture;
   private bgHdrView!: GPUTextureView;
+  private bgBlurTexture!: GPUTexture;
+  private bgBlurView!: GPUTextureView;
   private hdrTexture!: GPUTexture;
   private hdrView!: GPUTextureView;
   private bloomTextures: GPUTexture[] = [];
@@ -128,7 +131,9 @@ export class WebGpuOffscreenRenderer {
 
   // Pipelines
   private readonly bgPipeline: GPURenderPipeline;
+  private readonly bgBlurPipeline: GPURenderPipeline;
   private readonly rectPipeline: GPURenderPipeline;
+  private readonly flarePipeline: GPURenderPipeline;
   private readonly hitLinePipeline: GPURenderPipeline;
   private readonly particlePipeline: GPURenderPipeline;
   private readonly scorePipeline: GPURenderPipeline;
@@ -139,6 +144,8 @@ export class WebGpuOffscreenRenderer {
 
   // Uniform & storage buffers (pre-allocated)
   private readonly bgUniformBuf: GPUBuffer;
+  private readonly bgBlurUniformBufH: GPUBuffer;
+  private readonly bgBlurUniformBufV: GPUBuffer;
   private readonly sceneUniformBuf: GPUBuffer;
   private readonly rectStorageBuf: GPUBuffer;
   private readonly hitLineUniformBuf: GPUBuffer;
@@ -149,6 +156,10 @@ export class WebGpuOffscreenRenderer {
   private readonly bgUniformData = new ArrayBuffer(80);
   private readonly bgUniformF32 = new Float32Array(this.bgUniformData);
   private readonly bgUniformU32 = new Uint32Array(this.bgUniformData);
+
+  private readonly bgBlurUniformData = new ArrayBuffer(32);
+  private readonly bgBlurUniformF32 = new Float32Array(this.bgBlurUniformData);
+  private readonly bgBlurUniformI32 = new Int32Array(this.bgBlurUniformData);
 
   private readonly sceneUniformData = new Float32Array(4);
   private readonly rectStaging = new Float32Array(MAX_RECT_INSTANCES * RECT_FLOATS_PER_INSTANCE);
@@ -167,6 +178,8 @@ export class WebGpuOffscreenRenderer {
   private readonly hitLineBindGroup: GPUBindGroup;
   private readonly particleBindGroup: GPUBindGroup;
   private bgBindGroup: GPUBindGroup;
+  private bgBlurBindGroupH!: GPUBindGroup;
+  private bgBlurBindGroupV!: GPUBindGroup;
   private scoreBindGroup!: GPUBindGroup;
   private bloomBindGroups: GPUBindGroup[] = [];
 
@@ -240,6 +253,14 @@ export class WebGpuOffscreenRenderer {
       size: 80,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
+    this.bgBlurUniformBufH = this.device.createBuffer({
+      size: 32,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.bgBlurUniformBufV = this.device.createBuffer({
+      size: 32,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
     this.sceneUniformBuf = this.device.createBuffer({
       size: 16,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -286,14 +307,43 @@ export class WebGpuOffscreenRenderer {
       primitive: { topology: 'triangle-list' },
     });
 
+    const bgBlurMod = this.device.createShaderModule({ code: bgBlurWgsl });
+    this.bgBlurPipeline = this.device.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module: bgBlurMod, entryPoint: 'vsMain' },
+      fragment: { module: bgBlurMod, entryPoint: 'fsGaussianBlur', targets: [{ format: this.hdrFormat }] },
+      primitive: { topology: 'triangle-list' },
+    });
+
+    const sceneBindGroupLayout = this.device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+      ],
+    });
+    const scenePipelineLayout = this.device.createPipelineLayout({
+      bindGroupLayouts: [sceneBindGroupLayout],
+    });
+
     const rectMod = this.device.createShaderModule({ code: instancedRectWgsl });
     this.rectPipeline = this.device.createRenderPipeline({
-      layout: 'auto',
+      layout: scenePipelineLayout,
       vertex: { module: rectMod, entryPoint: 'vsMain' },
       fragment: {
         module: rectMod,
         entryPoint: 'fsMain',
         targets: [{ format: this.hdrFormat, blend: alphaBlend }],
+      },
+      primitive: { topology: 'triangle-list' },
+    });
+
+    this.flarePipeline = this.device.createRenderPipeline({
+      layout: scenePipelineLayout,
+      vertex: { module: rectMod, entryPoint: 'vsMain' },
+      fragment: {
+        module: rectMod,
+        entryPoint: 'fsMain',
+        targets: [{ format: this.hdrFormat, blend: additiveBlend }],
       },
       primitive: { topology: 'triangle-list' },
     });
@@ -389,7 +439,7 @@ export class WebGpuOffscreenRenderer {
     });
 
     this.sceneBindGroup = this.device.createBindGroup({
-      layout: this.rectPipeline.getBindGroupLayout(0),
+      layout: sceneBindGroupLayout,
       entries: [
         { binding: 0, resource: { buffer: this.sceneUniformBuf } },
         { binding: 1, resource: { buffer: this.rectStorageBuf } },
@@ -413,6 +463,7 @@ export class WebGpuOffscreenRenderer {
 
   private allocateRenderTargets(width: number, height: number): void {
     this.bgHdrTexture?.destroy();
+    this.bgBlurTexture?.destroy();
     this.hdrTexture?.destroy();
     for (const tex of this.bloomTextures) tex.destroy();
 
@@ -425,6 +476,32 @@ export class WebGpuOffscreenRenderer {
         GPUTextureUsage.COPY_SRC,
     });
     this.bgHdrView = this.bgHdrTexture.createView();
+
+    const blurW = Math.max(1, Math.floor(width / 2));
+    const blurH = Math.max(1, Math.floor(height / 2));
+    this.bgBlurTexture = this.device.createTexture({
+      size: { width: blurW, height: blurH },
+      format: this.hdrFormat,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    this.bgBlurView = this.bgBlurTexture.createView();
+
+    this.bgBlurBindGroupH = this.device.createBindGroup({
+      layout: this.bgBlurPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: this.bgBlurUniformBufH } },
+        { binding: 1, resource: this.linearSampler },
+        { binding: 2, resource: this.bgHdrView },
+      ],
+    });
+    this.bgBlurBindGroupV = this.device.createBindGroup({
+      layout: this.bgBlurPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: this.bgBlurUniformBufV } },
+        { binding: 1, resource: this.linearSampler },
+        { binding: 2, resource: this.bgBlurView },
+      ],
+    });
 
     this.hdrTexture = this.device.createTexture({
       size: { width, height },
@@ -611,6 +688,10 @@ export class WebGpuOffscreenRenderer {
     emissiveBoost: number,
     glowSoftnessPx: number,
     borderHighlight: number,
+    styleKind = 0,
+    pressAmount = 0,
+    aux0 = 0,
+    aux1 = 0,
   ): void {
     if (index >= MAX_RECT_INSTANCES) return;
     const o = index * RECT_FLOATS_PER_INSTANCE;
@@ -631,6 +712,10 @@ export class WebGpuOffscreenRenderer {
     s[o + 13] = emissiveBoost;
     s[o + 14] = glowSoftnessPx;
     s[o + 15] = borderHighlight;
+    s[o + 16] = styleKind;
+    s[o + 17] = pressAmount;
+    s[o + 18] = aux0;
+    s[o + 19] = aux1;
   }
 
   renderFrame(params: RenderFrameParams): void {
@@ -884,12 +969,16 @@ export class WebGpuOffscreenRenderer {
         emissive,
         6.0 * uiScale,
         isStruck ? 1.0 : 0.45,
+        0,
+        isStruck ? 1 : 0,
+        hitPulse,
       );
     }
     const noteInstanceCount = rectCount - noteStartIdx;
 
-    // 5d. Keyboard instances + sustain pedal bar
+    // 5d. Sculpted 3D keyboard + black-key cast shadows + felt rail + sustain pedal bar
     const keyStartIdx = rectCount;
+    const flareTargets: Array<{ cx: number; w: number; col: [number, number, number, number]; intensity: number }> = [];
     if (visual.layout.keyboard.visible && kbdH > 2) {
       const whiteBase = parseHexToLinearRgba(visual.waterfall.keyboard.whiteKeyColorHex, 1);
       const blackBase = parseHexToLinearRgba(visual.waterfall.keyboard.blackKeyColorHex, 1);
@@ -897,54 +986,154 @@ export class WebGpuOffscreenRenderer {
         ? getPedalStateAt(timeline, compositionMicros) / 127
         : 0;
 
+      // Subtle dark fallboard felt rail at top edge of keyboard
+      const railH = Math.max(2, 4 * uiScale);
+      this.writeRectInstance(
+        rectCount++,
+        pad,
+        kbdTop - railH * 0.4,
+        innerW,
+        railH,
+        [0.03, 0.008, 0.012, 0.92],
+        [0.01, 0.01, 0.014, 0.96],
+        0,
+        0,
+        1.0,
+        0,
+        3,
+      );
+
       const keyPad = 1 * uiScale;
-      for (const passBlack of [false, true]) {
-        for (const k of this.cachedKeys) {
-          if (k.isBlack !== passBlack) continue;
-          const kx = pad + k.xNorm * innerW + (passBlack ? 0 : keyPad);
-          const kw = Math.max(2 * uiScale, k.wNorm * innerW - (passBlack ? 0 : keyPad * 2));
-          const kh = passBlack ? kbdH * 0.62 : kbdH;
-          const activeCol = activeByPitch.get(k.midiPitch);
-          const glow = this.releaseGlowByPitch[k.midiPitch] ?? 0;
+      // Pass 1: White keys (styleKind = 1)
+      for (const k of this.cachedKeys) {
+        if (k.isBlack) continue;
+        const kx = pad + k.xNorm * innerW + keyPad;
+        const kw = Math.max(2 * uiScale, k.wNorm * innerW - keyPad * 2);
+        const activeCol = activeByPitch.get(k.midiPitch);
+        const glow = this.releaseGlowByPitch[k.midiPitch] ?? 0;
+        const press = activeCol ? 1.0 : glow * 0.72;
+        const pressOffsetY = press * 2.0 * uiScale;
+        const kh = kbdH - pressOffsetY;
 
-          let topC = passBlack ? blackBase : whiteBase;
-          let botC = passBlack
-            ? blackBase
-            : ([whiteBase[0] * 0.85, whiteBase[1] * 0.85, whiteBase[2] * 0.85, 1] as [
-                number,
-                number,
-                number,
-                number,
-              ]);
+        let topC = whiteBase;
+        let botC: [number, number, number, number] = [
+          whiteBase[0] * 0.88,
+          whiteBase[1] * 0.88,
+          whiteBase[2] * 0.89,
+          1,
+        ];
+        let emissive = pedalVal * 0.04;
 
-          let emissive = pedalVal * 0.08;
-          if (activeCol || glow > 0.02) {
-            const blend = activeCol ? 1.0 : glow * 0.7;
-            const hitCol = activeCol ?? [0.22, 0.74, 0.97, 1];
-            topC = [
-              topC[0] * (1 - blend) + hitCol[0] * blend,
-              topC[1] * (1 - blend) + hitCol[1] * blend,
-              topC[2] * (1 - blend) + hitCol[2] * blend,
-              1,
-            ];
-            botC = topC;
-            emissive += blend * visual.waterfall.keyboard.activeKeyIntensity;
-          }
-
-          this.writeRectInstance(
-            rectCount++,
-            kx,
-            kbdTop,
-            kw,
-            kh,
-            topC,
-            botC,
-            (passBlack ? 3 : 4) * uiScale,
-            emissive,
-            4.0 * uiScale,
-            passBlack ? 0.35 : 0.25,
-          );
+        if (activeCol || glow > 0.02) {
+          const hitCol = activeCol ?? [0.22, 0.74, 0.97, 1];
+          topC = [
+            topC[0] * (1 - press * 0.88) + hitCol[0] * press * 0.88,
+            topC[1] * (1 - press * 0.88) + hitCol[1] * press * 0.88,
+            topC[2] * (1 - press * 0.88) + hitCol[2] * press * 0.88,
+            1,
+          ];
+          botC = [
+            botC[0] * (1 - press * 0.48) + hitCol[0] * press * 0.48,
+            botC[1] * (1 - press * 0.48) + hitCol[1] * press * 0.48,
+            botC[2] * (1 - press * 0.48) + hitCol[2] * press * 0.48,
+            1,
+          ];
+          emissive += press * visual.waterfall.keyboard.activeKeyIntensity * 0.95;
+          flareTargets.push({
+            cx: kx + kw * 0.5,
+            w: kw,
+            col: hitCol,
+            intensity: press * visual.waterfall.keyboard.activeKeyIntensity,
+          });
         }
+
+        this.writeRectInstance(
+          rectCount++,
+          kx,
+          kbdTop + pressOffsetY,
+          kw,
+          kh,
+          topC,
+          botC,
+          3.5 * uiScale,
+          emissive,
+          2.0 * uiScale,
+          0.25,
+          1,
+          press,
+        );
+      }
+
+      // Pass 2: Soft cast shadows under black keys (styleKind = 3)
+      for (const k of this.cachedKeys) {
+        if (!k.isBlack) continue;
+        const kx = pad + k.xNorm * innerW;
+        const kw = Math.max(2 * uiScale, k.wNorm * innerW);
+        const kh = kbdH * 0.62;
+        this.writeRectInstance(
+          rectCount++,
+          kx + 1.5 * uiScale,
+          kbdTop + 1 * uiScale,
+          kw + 2.5 * uiScale,
+          kh + 3.5 * uiScale,
+          [0, 0, 0, 0.36],
+          [0, 0, 0, 0.42],
+          3.5 * uiScale,
+          0,
+          3.0 * uiScale,
+          0,
+          3,
+        );
+      }
+
+      // Pass 3: Black keys (styleKind = 2)
+      for (const k of this.cachedKeys) {
+        if (!k.isBlack) continue;
+        const kx = pad + k.xNorm * innerW;
+        const kw = Math.max(2 * uiScale, k.wNorm * innerW);
+        const activeCol = activeByPitch.get(k.midiPitch);
+        const glow = this.releaseGlowByPitch[k.midiPitch] ?? 0;
+        const press = activeCol ? 1.0 : glow * 0.72;
+        const pressOffsetY = press * 1.5 * uiScale;
+        const kh = kbdH * 0.62;
+
+        let topC = blackBase;
+        let botC = blackBase;
+        let emissive = pedalVal * 0.04;
+
+        if (activeCol || glow > 0.02) {
+          const hitCol = activeCol ?? [0.22, 0.74, 0.97, 1];
+          topC = [
+            topC[0] * (1 - press) + hitCol[0] * press,
+            topC[1] * (1 - press) + hitCol[1] * press,
+            topC[2] * (1 - press) + hitCol[2] * press,
+            1,
+          ];
+          botC = topC;
+          emissive += press * visual.waterfall.keyboard.activeKeyIntensity;
+          flareTargets.push({
+            cx: kx + kw * 0.5,
+            w: kw,
+            col: hitCol,
+            intensity: press * visual.waterfall.keyboard.activeKeyIntensity * 1.1,
+          });
+        }
+
+        this.writeRectInstance(
+          rectCount++,
+          kx,
+          kbdTop + pressOffsetY,
+          kw,
+          kh,
+          topC,
+          botC,
+          2.8 * uiScale,
+          emissive,
+          3.0 * uiScale,
+          0.35,
+          2,
+          press,
+        );
       }
 
       if (pedalVal > 0.05) {
@@ -961,11 +1150,37 @@ export class WebGpuOffscreenRenderer {
           2 * uiScale,
           1.2 * pedalVal,
           5.0 * uiScale,
-          0.5,
+          0,
+          3,
         );
       }
     }
     const keyInstanceCount = rectCount - keyStartIdx;
+
+    // 5e. Per-key additive impact flares at hit line (styleKind = 4)
+    const flareStartIdx = rectCount;
+    if (visual.layout.waterfall.visible && flareTargets.length > 0) {
+      for (const ft of flareTargets) {
+        if (rectCount >= MAX_RECT_INSTANCES) break;
+        const flareW = Math.max(28 * uiScale, ft.w * 2.8);
+        const flareH = Math.max(18 * uiScale, ft.w * 1.6);
+        this.writeRectInstance(
+          rectCount++,
+          ft.cx - flareW * 0.5,
+          waterfallBottom - flareH * 0.5,
+          flareW,
+          flareH,
+          ft.col,
+          ft.col,
+          0,
+          ft.intensity,
+          1.0,
+          0,
+          4,
+        );
+      }
+    }
+    const flareInstanceCount = rectCount - flareStartIdx;
 
     if (rectCount > 0) {
       this.device.queue.writeBuffer(
@@ -977,7 +1192,7 @@ export class WebGpuOffscreenRenderer {
       );
     }
 
-    // 6. History-independent deterministic particles (only when waterfall + particles enabled)
+    // 6. History-independent deterministic SeeMusic-inspired particles (onset burst + held sustain shimmer)
     let particleCount = 0;
     if (visual.particles.enabled && visual.layout.waterfall.visible) {
       const maxLifeSec = Math.max(0.05, visual.particles.lifeSeconds[1]);
@@ -985,9 +1200,14 @@ export class WebGpuOffscreenRenderer {
       const triggerNotes = getNotesInWindow(timeline, lookbackStart, compositionMicros);
       const triggers: TimedParticleTrigger[] = [];
 
+      const paletteLinear = (
+        visual.particles.palette.length > 0 ? visual.particles.palette : ['#7ADAF5', '#B9A5FF']
+      ).map((hex) => parseHexToLinearRgba(hex, 1));
+
+      const sustainStepUs = 140_000;
       for (let i = 0; i < triggerNotes.length; i++) {
         const note = triggerNotes[i]!;
-        if (note.startMicros < lookbackStart || note.startMicros > compositionMicros) continue;
+        if (note.endMicros < lookbackStart || note.startMicros > compositionMicros) continue;
         if (!visibleTracks.has(note.trackId)) continue;
         const key = this.cachedKeyByPitch.get(note.midiPitch);
         if (!key) continue;
@@ -997,14 +1217,49 @@ export class WebGpuOffscreenRenderer {
           seedMix = (Math.imul(seedMix ^ note.id.charCodeAt(c), 16777619) >>> 0);
         }
 
-        triggers.push({
-          x: pad + (key.xNorm + key.wNorm * 0.5) * innerW,
-          y: waterfallBottom,
-          velocity: note.velocity,
-          colorIndex: trackIndexMap.get(note.trackId) ?? 0,
-          timeSec: note.startMicros / 1_000_000,
-          triggerSeed: seedMix,
-        });
+        const trackCol = trackColorMap.get(note.trackId);
+        const palCol = paletteLinear[(trackIndexMap.get(note.trackId) ?? 0) % paletteLinear.length]!;
+        const blendColor: [number, number, number] = trackCol
+          ? [
+              trackCol[0] * 0.7 + palCol[0] * 0.3,
+              trackCol[1] * 0.7 + palCol[1] * 0.3,
+              trackCol[2] * 0.7 + palCol[2] * 0.3,
+            ]
+          : [palCol[0], palCol[1], palCol[2]];
+
+        const keyCenterX = pad + (key.xNorm + key.wNorm * 0.5) * innerW;
+
+        // Primary onset burst
+        if (note.startMicros >= lookbackStart && note.startMicros <= compositionMicros) {
+          triggers.push({
+            x: keyCenterX,
+            y: waterfallBottom,
+            velocity: note.velocity,
+            colorIndex: trackIndexMap.get(note.trackId) ?? 0,
+            timeSec: note.startMicros / 1_000_000,
+            triggerSeed: seedMix,
+            customColor: blendColor,
+          });
+        }
+
+        // Gentle deterministic shimmer while note is sustained
+        const firstStepUs =
+          Math.max(note.startMicros + sustainStepUs, lookbackStart - (lookbackStart % sustainStepUs));
+        const maxHoldUs = Math.min(note.endMicros, compositionMicros);
+        for (let stepUs = firstStepUs; stepUs <= maxHoldUs; stepUs += sustainStepUs) {
+          if (stepUs <= note.startMicros) continue;
+          const jitterX = ((((seedMix ^ stepUs) & 0xff) / 255) - 0.5) * key.wNorm * innerW * 0.5;
+          triggers.push({
+            x: keyCenterX + jitterX,
+            y: waterfallBottom,
+            velocity: Math.round(note.velocity * 0.75),
+            colorIndex: trackIndexMap.get(note.trackId) ?? 0,
+            timeSec: stepUs / 1_000_000,
+            triggerSeed: (seedMix ^ stepUs) >>> 0,
+            densityScale: 0.22,
+            customColor: blendColor,
+          });
+        }
       }
 
       const scaledParticleConfig: ParticleSimConfig = {
@@ -1021,14 +1276,10 @@ export class WebGpuOffscreenRenderer {
         scaledParticleConfig,
       );
 
-      const paletteLinear = (
-        visual.particles.palette.length > 0 ? visual.particles.palette : ['#38bdf8', '#c084fc']
-      ).map((hex) => parseHexToLinearRgba(hex, 1));
-
       particleCount = Math.min(MAX_PARTICLE_INSTANCES, evaluatedParticles.length);
       for (let i = 0; i < particleCount; i++) {
         const p = evaluatedParticles[i]!;
-        const col = paletteLinear[p.colorIndex % paletteLinear.length]!;
+        const col = p.customColor ?? paletteLinear[p.colorIndex % paletteLinear.length]!;
         const o = i * PARTICLE_FLOATS_PER_INSTANCE;
         this.particleStaging[o] = p.x;
         this.particleStaging[o + 1] = p.y;
@@ -1037,7 +1288,11 @@ export class WebGpuOffscreenRenderer {
         this.particleStaging[o + 4] = col[0];
         this.particleStaging[o + 5] = col[1];
         this.particleStaging[o + 6] = col[2];
-        this.particleStaging[o + 7] = 1.6;
+        this.particleStaging[o + 7] = 1.35;
+        this.particleStaging[o + 8] = p.vx;
+        this.particleStaging[o + 9] = p.vy;
+        this.particleStaging[o + 10] = p.style ?? 0;
+        this.particleStaging[o + 11] = p.twinkle ?? 1;
       }
       if (particleCount > 0) {
         this.device.queue.writeBuffer(
@@ -1081,6 +1336,34 @@ export class WebGpuOffscreenRenderer {
     writeBloomBuf(6, this.bloomTextures[1]!.width, this.bloomTextures[1]!.height);
     writeBloomBuf(7, W, H);
 
+    const shouldGaussianBlurBg =
+      visual.background.kind === 'image' && this.bgView !== null && visual.background.blurPx > 0.25;
+    if (shouldGaussianBlurBg && visual.background.kind === 'image') {
+      const blurW = this.bgBlurTexture.width;
+      const blurH = this.bgBlurTexture.height;
+      const sigmaFull = visual.background.blurPx * uiScale * 0.55;
+      const sigmaHalf = Math.max(0.5, sigmaFull * 0.5);
+      const halfTaps = Math.min(32, Math.max(2, Math.ceil(sigmaHalf * 2.5)));
+      const stepPx = Math.max(1.0, (sigmaHalf * 2.5) / halfTaps);
+
+      // Horizontal separable Gaussian pass (bgHdrTexture -> bgBlurTexture)
+      this.bgBlurUniformF32[0] = 1 / Math.max(1, W);
+      this.bgBlurUniformF32[1] = 0;
+      this.bgBlurUniformF32[2] = sigmaFull;
+      this.bgBlurUniformF32[3] = stepPx * 2.0;
+      this.bgBlurUniformI32[4] = halfTaps;
+      this.device.queue.writeBuffer(this.bgBlurUniformBufH, 0, this.bgBlurUniformData);
+
+      // Vertical separable Gaussian pass (bgBlurTexture -> bgHdrTexture)
+      this.bgBlurUniformF32[0] = 0;
+      this.bgBlurUniformF32[1] = 1 / Math.max(1, blurH);
+      this.bgBlurUniformF32[2] = sigmaHalf;
+      this.bgBlurUniformF32[3] = stepPx;
+      this.bgBlurUniformI32[4] = halfTaps;
+      this.device.queue.writeBuffer(this.bgBlurUniformBufV, 0, this.bgBlurUniformData);
+      void blurW;
+    }
+
     // 9. Encode GPU command buffer
     const encoder = this.device.createCommandEncoder();
 
@@ -1098,6 +1381,38 @@ export class WebGpuOffscreenRenderer {
     bgPass.setBindGroup(0, this.bgBindGroup);
     bgPass.draw(3);
     bgPass.end();
+
+    if (shouldGaussianBlurBg) {
+      const blurHPass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: this.bgBlurView,
+            clearValue: { r: 0, g: 0, b: 0, a: 1 },
+            loadOp: 'clear',
+            storeOp: 'store',
+          },
+        ],
+      });
+      blurHPass.setPipeline(this.bgBlurPipeline);
+      blurHPass.setBindGroup(0, this.bgBlurBindGroupH);
+      blurHPass.draw(3);
+      blurHPass.end();
+
+      const blurVPass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: this.bgHdrView,
+            clearValue: { r: 0, g: 0, b: 0, a: 1 },
+            loadOp: 'clear',
+            storeOp: 'store',
+          },
+        ],
+      });
+      blurVPass.setPipeline(this.bgBlurPipeline);
+      blurVPass.setBindGroup(0, this.bgBlurBindGroupV);
+      blurVPass.draw(3);
+      blurVPass.end();
+    }
 
     encoder.copyTextureToTexture(
       { texture: this.bgHdrTexture },
@@ -1127,22 +1442,28 @@ export class WebGpuOffscreenRenderer {
       scenePass.draw(6);
     }
 
+    if (keyInstanceCount > 0) {
+      scenePass.setPipeline(this.rectPipeline);
+      scenePass.setBindGroup(0, this.sceneBindGroup);
+      scenePass.draw(6, keyInstanceCount, 0, keyStartIdx);
+    }
+
     if (visual.layout.waterfall.visible && visual.waterfall.hitLine.enabled) {
       scenePass.setPipeline(this.hitLinePipeline);
       scenePass.setBindGroup(0, this.hitLineBindGroup);
       scenePass.draw(6);
     }
 
+    if (flareInstanceCount > 0) {
+      scenePass.setPipeline(this.flarePipeline);
+      scenePass.setBindGroup(0, this.sceneBindGroup);
+      scenePass.draw(6, flareInstanceCount, 0, flareStartIdx);
+    }
+
     if (visual.particles.enabled && visual.layout.waterfall.visible && particleCount > 0) {
       scenePass.setPipeline(this.particlePipeline);
       scenePass.setBindGroup(0, this.particleBindGroup);
       scenePass.draw(6, particleCount, 0, 0);
-    }
-
-    if (keyInstanceCount > 0) {
-      scenePass.setPipeline(this.rectPipeline);
-      scenePass.setBindGroup(0, this.sceneBindGroup);
-      scenePass.draw(6, keyInstanceCount, 0, keyStartIdx);
     }
     scenePass.end();
 
@@ -1234,6 +1555,7 @@ export class WebGpuOffscreenRenderer {
 
   destroy(): void {
     this.bgHdrTexture.destroy();
+    this.bgBlurTexture.destroy();
     this.hdrTexture.destroy();
     for (const tex of this.bloomTextures) tex.destroy();
     this.dummyTex.destroy();
@@ -1241,6 +1563,8 @@ export class WebGpuOffscreenRenderer {
     this.scoreTexture?.destroy();
     this.bgTexture?.destroy();
     this.bgUniformBuf.destroy();
+    this.bgBlurUniformBufH.destroy();
+    this.bgBlurUniformBufV.destroy();
     this.sceneUniformBuf.destroy();
     this.rectStorageBuf.destroy();
     this.hitLineUniformBuf.destroy();

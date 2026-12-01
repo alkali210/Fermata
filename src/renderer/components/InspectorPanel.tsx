@@ -128,6 +128,7 @@ function ColorRow({
 export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) {
   const project = useProjectStore((s) => s.project);
   const timeline = useProjectStore((s) => s.timeline);
+  const soundFontBuffer = useProjectStore((s) => s.soundFontBuffer);
   const soundFontName = useProjectStore((s) => s.soundFontName);
   const externalAudioName = useProjectStore((s) => s.externalAudioName);
   const backgroundImageName = useProjectStore((s) => s.backgroundImageName);
@@ -145,6 +146,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
   const setAspectRatioPreset = useProjectStore((s) => s.setAspectRatioPreset);
   const setFpsPreset = useProjectStore((s) => s.setFpsPreset);
   const loadSoundFontBytes = useProjectStore((s) => s.loadSoundFontBytes);
+  const clearSoundFont = useProjectStore((s) => s.clearSoundFont);
   const loadExternalAudioBytes = useProjectStore((s) => s.loadExternalAudioBytes);
   const loadBackgroundImageBytes = useProjectStore((s) => s.loadBackgroundImageBytes);
   const resyncLiveAudio = useProjectStore((s) => s.resyncLiveAudio);
@@ -1156,20 +1158,36 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
 
             <Section title="SpessaSynth SoundFont (SF2)">
               <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="truncate text-[#8B94A8]" title={soundFontName}>
-                  {soundFontName}
+                <span className="truncate text-[#8B94A8]" title={soundFontName ?? ''}>
+                  {soundFontName ?? 'No .sf2 loaded'}
                 </span>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const file = await window.fermata.openFile('soundfont');
-                    if (file) loadSoundFontBytes(new Uint8Array(file.bytes), file.fileName, file.filePath);
-                  }}
-                  className="shrink-0 rounded border border-[#2B3346] bg-[#181C27] px-2.5 py-1 text-xs text-[#ECEFF7] hover:bg-[#222838]"
-                >
-                  Load .sf2
-                </button>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {soundFontName && (
+                    <button
+                      type="button"
+                      onClick={clearSoundFont}
+                      className="rounded border border-[#2B3346] bg-[#141824] px-2 py-1 text-xs text-[#9BA4B8] hover:bg-[#1E2436] hover:text-[#ECEFF7]"
+                    >
+                      Clear
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const file = await window.fermata.openFile('soundfont');
+                      if (file) loadSoundFontBytes(new Uint8Array(file.bytes), file.fileName, file.filePath);
+                    }}
+                    className="rounded border border-[#2B3346] bg-[#181C27] px-2.5 py-1 text-xs text-[#ECEFF7] hover:bg-[#222838]"
+                  >
+                    Load .sf2
+                  </button>
+                </div>
               </div>
+              {project.audio.source === 'synth' && !soundFontBuffer && (
+                <p className="text-[11px] leading-relaxed text-amber-400/90">
+                  Load a local .sf2 SoundFont to play or export synthesized piano audio.
+                </p>
+              )}
             </Section>
 
             <Section title="External recording alignment">

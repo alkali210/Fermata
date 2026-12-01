@@ -8,6 +8,35 @@ import { StageCanvas } from './StageCanvas';
 import { TopBar } from './TopBar';
 import { TransportBar } from './TransportBar';
 
+function buildSmokeWavBytes(durationSec = 1.5, sampleRate = 48000): Uint8Array {
+  const numFrames = Math.ceil(durationSec * sampleRate);
+  const dataBytes = numFrames * 4; // stereo 16-bit PCM
+  const buf = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buf);
+  const writeStr = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataBytes, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 2, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 4, true);
+  view.setUint16(32, 4, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataBytes, true);
+  for (let i = 0; i < numFrames; i++) {
+    const sample = Math.round(Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 6000);
+    view.setInt16(44 + i * 4, sample, true);
+    view.setInt16(44 + i * 4 + 2, sample, true);
+  }
+  return new Uint8Array(buf);
+}
+
 export function StudioWorkbench() {
   const [activeTab, setActiveTab] = useState<InspectorTabId>('waterfall');
   const smokeStartedRef = useRef(false);
@@ -90,6 +119,7 @@ export function StudioWorkbench() {
         );
 
         await store.loadDemoScore();
+        await store.loadExternalAudioBytes(buildSmokeWavBytes(1.5), 'smoke_audio.wav');
         await store.probeCodecs();
 
         // Exercise Undo/Redo + Project Persistence round-trip

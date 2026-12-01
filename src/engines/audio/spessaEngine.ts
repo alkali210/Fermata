@@ -1,6 +1,5 @@
 import { SoundBankLoader, SpessaSynthProcessor, type MIDIController } from 'spessasynth_core';
 import type { TimelineIR } from '@core/model/timeline';
-import { generateBuiltInPianoSf2 } from './sf2Generator';
 
 export interface OfflineAudioRenderOptions {
   sampleRate?: number;
@@ -122,7 +121,12 @@ export async function renderTimelineOfflinePcm(
   const tailSeconds = options.tailSeconds ?? 0.6;
   const masterGain = options.masterGain ?? 1.0;
 
-  const sf2Buffer = options.soundBankBuffer ?? generateBuiltInPianoSf2();
+  const sf2Buffer = options.soundBankBuffer;
+  if (!sf2Buffer || sf2Buffer.byteLength === 0) {
+    throw new Error(
+      'No SoundFont (.sf2) loaded. Load a local .sf2 file in Audio settings or switch audio source to External / Silent.',
+    );
+  }
   const soundBank = SoundBankLoader.fromArrayBuffer(sf2Buffer);
 
   const processor = new SpessaSynthProcessor(sampleRate, {

@@ -35,6 +35,9 @@ export interface ParticleInstance {
   size: number;
   colorIndex: number;
   alpha: number;
+  style?: number;
+  twinkle?: number;
+  customColor?: readonly [number, number, number];
 }
 
 export interface ParticleTrigger {
@@ -50,6 +53,10 @@ export interface TimedParticleTrigger extends ParticleTrigger {
   timeSec: number;
   /** Deterministic seed identifier unique to this note strike. */
   triggerSeed: number;
+  /** Optional quantity multiplier (e.g. smaller gentle stream along held notes). */
+  densityScale?: number;
+  /** Optional pre-resolved linear RGB accent from the note's track. */
+  customColor?: readonly [number, number, number];
 }
 
 export interface ParticleSimConfig {
@@ -166,13 +173,20 @@ export function evaluateDeterministicParticlesAt(
     const velocityScale = config.velocityResponsive
       ? Math.min(127, Math.max(0, trigger.velocity)) / 127
       : 1;
-    const count = Math.max(0, Math.round(config.particlesPerTrigger * velocityScale));
+    const density = trigger.densityScale ?? 1;
+    const count = Math.max(0, Math.round(config.particlesPerTrigger * velocityScale * density));
 
     for (let i = 0; i < count; i++) {
-      const angle = rng.nextRange(-Math.PI, 0);
+      const angle = rng.nextRange(-Math.PI * 0.9, -Math.PI * 0.1);
       const speed = rng.nextRange(...config.speed);
       const maxLife = rng.nextRange(...config.lifeSeconds);
       const size = rng.nextRange(...config.size);
+      const styleRoll = rng.nextFloat();
+      const style = styleRoll < 0.45 ? 0 : styleRoll < 0.8 ? 1 : 2;
+      const swayAmp = rng.nextRange(8, 28);
+      const swayFreq = rng.nextRange(2.5, 5.5);
+      const swayPhase = rng.nextRange(0, Math.PI * 2);
+      const twinkleFreq = rng.nextRange(4.0, 9.5);
 
       if (age >= maxLife) {
         continue;
@@ -201,7 +215,18 @@ export function evaluateDeterministicParticlesAt(
         y = trigger.y + vy0 * age + 0.5 * g * age * age;
       }
 
+      // Organic ember drift sideways while rising
+      const swayEnv = Math.min(1, age * 2.5);
+      const swayDeriv = swayAmp * swayFreq * Math.cos(age * swayFreq + swayPhase) * swayEnv;
+      x += Math.sin(age * swayFreq + swayPhase) * swayAmp * swayEnv;
+      vx += swayDeriv * 0.35;
+
       const life = maxLife - age;
+      const lifeRatio = Math.max(0, Math.min(1, life / Math.max(1e-5, maxLife)));
+      const fadeIn = Math.min(1, age / 0.035);
+      const fadeOut = lifeRatio * lifeRatio * (3 - 2 * lifeRatio);
+      const twinkle = style === 0 ? 1 : 0.65 + 0.35 * Math.sin(age * twinkleFreq + swayPhase);
+
       particles.push({
         x,
         y,
@@ -211,7 +236,10 @@ export function evaluateDeterministicParticlesAt(
         maxLife,
         size,
         colorIndex: trigger.colorIndex,
-        alpha: Math.max(0, Math.min(1, life / Math.max(1e-5, maxLife))),
+        alpha: Math.max(0, Math.min(1, fadeIn * fadeOut)),
+        style,
+        twinkle,
+        ...(trigger.customColor ? { customColor: trigger.customColor } : {}),
       });
     }
   }

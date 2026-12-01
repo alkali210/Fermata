@@ -7,6 +7,7 @@ import {
   prepareExportAudioPcm,
   sliceAndShiftStereoPcm,
 } from '@engines/audio/playbackEngine';
+import { createMinimalTestSf2 } from '../helpers/minimalSf2';
 
 describe('Audio mixer trim & millisecond offset alignment (MUS-05, AUD-02/03)', () => {
   it('applies positive and negative millisecond offsets and trim bounds accurately', () => {
@@ -83,6 +84,7 @@ describe('Audio mixer trim & millisecond offset alignment (MUS-05, AUD-02/03)', 
       audioConfig: { source: 'synth', volume: 0.8, muted: false, audioOffsetMs: 0 },
       trimStartMicros: 0,
       trimEndMicros: 500_000,
+      soundBankBuffer: createMinimalTestSf2(),
     });
     expect(synthRes).toBeDefined();
     expect(synthRes!.sampleRate).toBe(48000);
