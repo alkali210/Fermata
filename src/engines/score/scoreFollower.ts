@@ -30,6 +30,8 @@ export interface ScoreSystemLayout {
   id: string;
   box: NormalizedBox;
   svgCrop: ScoreSvgCropRect;
+  cursorVMin: number;
+  cursorVMax: number;
   svgSlice?: ScoreSystemSvgSlice;
   startMs: number;
   endMs: number;
@@ -68,6 +70,8 @@ export interface ScoreFollowState {
   pageIndex: number;
   currentSystemIndex: number;
   cursorNormalizedX: number;
+  cursorVMin: number;
+  cursorVMax: number;
   scrollOffsetNormY: number;
   visibleWindowNormHeight: number;
   systemFadeAlpha: number;
@@ -331,6 +335,8 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
     minY: number;
     maxX: number;
     maxY: number;
+    staffMinY: number;
+    staffMaxY: number;
     startOffset: number;
     endOffset: number;
   }
@@ -367,9 +373,16 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
       height: clamp01(h / innerH),
     });
 
-    const tokenRe = /<\/?g\b[^>]*>|<rect\b[^>]*\/?>/gi;
+    const tokenRe = /<\/?g\b[^>]*>|<rect\b[^>]*\/?>|<path\b[^>]*\/?>/gi;
     let gDepth = 0;
-    let activeSystem: (RawSystemEntry & { depth: number }) | null = null;
+    let activeSystem:
+      | (RawSystemEntry & {
+          depth: number;
+          rects: Array<{ x: number; y: number; w: number; h: number }>;
+        })
+      | null = null;
+    let activeStaffDepth: number | null = null;
+    let activeLayerDepth: number | null = null;
     let activeNote: { id: string; depth: number; captured: boolean } | null = null;
 
     let match: RegExpExecArray | null;
@@ -379,10 +392,45 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
         if (activeNote && gDepth === activeNote.depth) {
           activeNote = null;
         }
+        if (activeLayerDepth !== null && gDepth === activeLayerDepth) {
+          activeLayerDepth = null;
+        }
+        if (activeStaffDepth !== null && gDepth === activeStaffDepth) {
+          activeStaffDepth = null;
+        }
         if (activeSystem && gDepth === activeSystem.depth) {
           activeSystem.endOffset = match.index + token.length;
-          const w = Math.max(0, activeSystem.maxX - activeSystem.minX);
-          const h = Math.max(0, activeSystem.maxY - activeSystem.minY);
+          const hasStaffSpan =
+            Number.isFinite(activeSystem.staffMinY) &&
+            Number.isFinite(activeSystem.staffMaxY) &&
+            activeSystem.staffMaxY > activeSystem.staffMinY;
+          const staffSpan = hasStaffSpan
+            ? activeSystem.staffMaxY - activeSystem.staffMinY
+            : 0;
+          const maxAllowedYOffset = Math.max(700, staffSpan * 0.35);
+
+          let minX = Number.POSITIVE_INFINITY;
+          let minY = hasStaffSpan ? activeSystem.staffMinY : Number.POSITIVE_INFINITY;
+          let maxX = Number.NEGATIVE_INFINITY;
+          let maxY = hasStaffSpan ? activeSystem.staffMaxY : Number.NEGATIVE_INFINITY;
+
+          for (const r of activeSystem.rects) {
+            minX = Math.min(minX, r.x);
+            maxX = Math.max(maxX, r.x + r.w);
+            if (
+              hasStaffSpan &&
+              (r.y + r.h < activeSystem.staffMinY - maxAllowedYOffset ||
+                r.y > activeSystem.staffMaxY + maxAllowedYOffset)
+            ) {
+              // Filter out Verovio cross-system tie/slur continuation bounding-box outliers
+              continue;
+            }
+            minY = Math.min(minY, r.y);
+            maxY = Math.max(maxY, r.y + r.h);
+          }
+
+          const w = Math.max(0, maxX - minX);
+          const h = Math.max(0, maxY - minY);
           if (w > 0 && h > 0) {
             rawSystems[activeSystem.index] = {
               index: activeSystem.index,
@@ -392,10 +440,12 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
               innerH,
               tx,
               ty,
-              minX: activeSystem.minX,
-              minY: activeSystem.minY,
-              maxX: activeSystem.maxX,
-              maxY: activeSystem.maxY,
+              minX,
+              minY,
+              maxX,
+              maxY,
+              staffMinY: activeSystem.staffMinY,
+              staffMaxY: activeSystem.staffMaxY,
               startOffset: activeSystem.startOffset,
               endOffset: activeSystem.endOffset,
             };
@@ -429,13 +479,47 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
               minY: Number.POSITIVE_INFINITY,
               maxX: Number.NEGATIVE_INFINITY,
               maxY: Number.NEGATIVE_INFINITY,
+              staffMinY: Number.POSITIVE_INFINITY,
+              staffMaxY: Number.NEGATIVE_INFINITY,
+              rects: [],
               startOffset: match.index,
               endOffset: match.index,
             };
             rawSystems.push(entry);
             activeSystem = entry;
+          } else if (/\bstaff\b/.test(cls) && !/\bbounding-box\b/.test(cls)) {
+            activeStaffDepth = gDepth;
+          } else if (/\blayer\b/.test(cls) && !/\bbounding-box\b/.test(cls)) {
+            activeLayerDepth = gDepth;
           } else if (/\bnote\b/.test(cls) && !/\bbounding-box\b/.test(cls) && id) {
             activeNote = { id, depth: gDepth, captured: false };
+          }
+        }
+        continue;
+      }
+
+      if (token.startsWith('<path') || token.startsWith('<PATH')) {
+        if (activeSystem && activeStaffDepth !== null && activeLayerDepth === null) {
+          const d = parseAttr(token, 'd');
+          if (d) {
+            const m = /^M\s*([+-]?[\d.]+)[,\s]+([+-]?[\d.]+)\s+L\s*([+-]?[\d.]+)[,\s]+([+-]?[\d.]+)\s*$/i.exec(
+              d.trim(),
+            );
+            if (m) {
+              const x1 = Number.parseFloat(m[1]!);
+              const y1 = Number.parseFloat(m[2]!);
+              const x2 = Number.parseFloat(m[3]!);
+              const y2 = Number.parseFloat(m[4]!);
+              if (
+                Number.isFinite(y1) &&
+                Number.isFinite(y2) &&
+                Math.abs(y1 - y2) < 1 &&
+                Math.abs(x2 - x1) > 150
+              ) {
+                activeSystem.staffMinY = Math.min(activeSystem.staffMinY, y1);
+                activeSystem.staffMaxY = Math.max(activeSystem.staffMaxY, y1);
+              }
+            }
           }
         }
         continue;
@@ -452,10 +536,7 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
       if (w <= 0 && h <= 0) continue;
 
       if (activeSystem) {
-        activeSystem.minX = Math.min(activeSystem.minX, x);
-        activeSystem.minY = Math.min(activeSystem.minY, y);
-        activeSystem.maxX = Math.max(activeSystem.maxX, x + w);
-        activeSystem.maxY = Math.max(activeSystem.maxY, y + h);
+        activeSystem.rects.push({ x, y, w, h });
       }
 
       if (activeNote && !activeNote.captured) {
@@ -527,6 +608,20 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
       Math.min(raw.innerW - targetCropW, minX + raw.tx - padXLeft - extraW * 0.5),
     );
 
+    const hasStaffSpan =
+      Number.isFinite(raw.staffMinY) &&
+      Number.isFinite(raw.staffMaxY) &&
+      raw.staffMaxY > raw.staffMinY;
+    let cursorVMin = 0.06;
+    let cursorVMax = 0.94;
+    if (hasStaffSpan) {
+      const topV = clamp01((raw.staffMinY + raw.ty - cropY) / Math.max(1, targetCropH));
+      const botV = clamp01((raw.staffMaxY + raw.ty - cropY) / Math.max(1, targetCropH));
+      const overhang = Math.max(0.02, (botV - topV) * 0.07);
+      cursorVMin = clamp01(topV - overhang);
+      cursorVMax = clamp01(botV + overhang);
+    }
+
     const pSpan = pageSpans.get(raw.pageIndex);
     const svgSlice: ScoreSystemSvgSlice | undefined =
       pSpan && raw.endOffset > raw.startOffset
@@ -551,6 +646,8 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
         innerW: raw.innerW,
         innerH: raw.innerH,
       },
+      cursorVMin,
+      cursorVMax,
       svgSlice,
       startMs: Number.POSITIVE_INFINITY,
       endMs: 0,
@@ -764,6 +861,8 @@ export function evaluateScoreStateAt(
     pageIndex,
     currentSystemIndex,
     cursorNormalizedX,
+    cursorVMin: currentSys?.cursorVMin ?? 0.06,
+    cursorVMax: currentSys?.cursorVMax ?? 0.94,
     scrollOffsetNormY,
     visibleWindowNormHeight,
     systemFadeAlpha,

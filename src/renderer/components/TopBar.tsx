@@ -10,6 +10,7 @@ import {
   Sparkles,
   Undo2,
 } from 'lucide-react';
+import { buildDefaultExportFileName, sanitizeFileNameStem } from '@core/model/filename';
 import { parseProjectDocument, parseVisualPreset, serializeProjectDocument, serializeVisualPreset } from '@core/model/persistence';
 import { useProjectStore } from '../store/useProjectStore';
 
@@ -57,7 +58,12 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
   const handleSaveProject = async () => {
     try {
       const content = serializeProjectDocument(project);
-      const safeName = `${(project.title || 'fermata-project').replace(/[^a-z0-9_-]+/gi, '_')}.fermata.json`;
+      const safeName = buildDefaultExportFileName(
+        project.score?.fileName,
+        project.title,
+        'fermata.json',
+        'fermata-project',
+      );
       await window.fermata.saveTextFile({
         kind: 'project',
         defaultName: safeName,
@@ -81,7 +87,7 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
 
   const handleSavePreset = async () => {
     const content = serializeVisualPreset(project.visual);
-    const safeName = `${(project.visual.name || 'preset').replace(/[^a-z0-9_-]+/gi, '_')}.preset.json`;
+    const safeName = `${sanitizeFileNameStem(project.visual.name, 'preset')}.preset.json`;
     await window.fermata.saveTextFile({
       kind: 'preset',
       defaultName: safeName,

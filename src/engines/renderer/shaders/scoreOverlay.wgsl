@@ -1,5 +1,6 @@
 struct ScoreOverlayUniforms {
   viewportSize: vec2f,
+  cursorVRange: vec2f,   // minV, maxV in scoreTexture UV space
   panelRect: vec4f,      // x, y, w, h in canvas pixels
   backdropColor: vec4f,  // r, g, b, alpha
   cursorColor: vec4f,    // r, g, b, alpha
@@ -113,7 +114,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     }
   }
 
-  if (uScore.cursorEnabled != 0u && sampleUv.y >= 0.05 && sampleUv.y <= 0.95) {
+  if (uScore.cursorEnabled != 0u && sampleUv.y >= uScore.cursorVRange.x && sampleUv.y <= uScore.cursorVRange.y) {
     let worldX = in.uv.x * uScore.panelRect.zw.x + uScore.panelRect.x;
     let dx = abs(worldX - uScore.cursorXPx);
     let lineMask = exp(-dx * dx * 0.45) * uScore.cursorColor.a;

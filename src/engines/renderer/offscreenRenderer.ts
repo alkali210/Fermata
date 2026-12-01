@@ -714,13 +714,18 @@ export class WebGpuOffscreenRenderer {
     const drawY = scoreRectY + (scoreRectH - drawH) * 0.5;
 
     const useTightCard = visual.score.backplate.enabled;
-    const panelX = useTightCard ? scoreRectX : Math.max(0, Math.min(scoreRectX, drawX - 4 * uiScale));
-    const panelY = useTightCard ? scoreRectY : Math.max(0, Math.min(scoreRectY, drawY - 4 * uiScale));
+    const cardPad = 12 * uiScale;
+    const panelX = useTightCard
+      ? Math.max(0, drawX - cardPad)
+      : Math.max(0, Math.min(scoreRectX, drawX - 4 * uiScale));
+    const panelY = useTightCard
+      ? Math.max(0, drawY - cardPad)
+      : Math.max(0, Math.min(scoreRectY, drawY - 4 * uiScale));
     const panelR = useTightCard
-      ? scoreRectX + scoreRectW
+      ? Math.min(W, drawX + drawW + cardPad)
       : Math.min(W, Math.max(scoreRectX + scoreRectW, drawX + drawW + 4 * uiScale));
     const panelB = useTightCard
-      ? scoreRectY + scoreRectH
+      ? Math.min(H, drawY + drawH + cardPad)
       : Math.min(H, Math.max(scoreRectY + scoreRectH, drawY + drawH + 4 * uiScale));
     const panelW = Math.max(10, panelR - panelX);
     const panelH = Math.max(10, panelB - panelY);
@@ -734,6 +739,8 @@ export class WebGpuOffscreenRenderer {
 
     this.scoreUniformF32[0] = W;
     this.scoreUniformF32[1] = H;
+    this.scoreUniformF32[2] = scoreFollowState?.cursorVMin ?? 0.06;
+    this.scoreUniformF32[3] = scoreFollowState?.cursorVMax ?? 0.94;
     this.scoreUniformF32[4] = panelX;
     this.scoreUniformF32[5] = panelY;
     this.scoreUniformF32[6] = panelW;

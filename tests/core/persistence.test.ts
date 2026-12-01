@@ -4,6 +4,7 @@ import {
   createDefaultVisualPreset,
   SCHEMA_VERSION,
 } from '@core/model/project';
+import { buildDefaultExportFileName } from '@core/model/filename';
 import {
   parseProjectDocument,
   parseVisualPreset,
@@ -93,5 +94,22 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
         }),
       ),
     ).toThrow(/size/i);
+  });
+
+  it('derives default export filenames from the imported score filename and preserves Unicode', () => {
+    expect(buildDefaultExportFileName('空を見上げて.musicxml', '空を見上げて', 'mp4')).toBe(
+      '空を見上げて.mp4',
+    );
+    expect(buildDefaultExportFileName('梦中的婚礼.mxl', 'Ignored Title', 'mp4')).toBe(
+      '梦中的婚礼.mp4',
+    );
+    expect(buildDefaultExportFileName('bad:name*?.xml', 'Fallback', 'webm')).toBe(
+      'bad_name_.webm',
+    );
+    expect(buildDefaultExportFileName('CON.musicxml', 'Title', 'mp4')).toBe('CON_.mp4');
+    expect(buildDefaultExportFileName(undefined, 'Prelude in C', 'mp4')).toBe(
+      'Prelude in C.mp4',
+    );
+    expect(buildDefaultExportFileName(undefined, '///', 'mp4')).toBe('fermata-export.mp4');
   });
 });

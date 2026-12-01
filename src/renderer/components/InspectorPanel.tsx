@@ -10,6 +10,7 @@ import {
   VolumeX,
   Waves,
 } from 'lucide-react';
+import { buildDefaultExportFileName } from '@core/model/filename';
 import { probeExactExportConfig, type ExactExportProbeResult } from '@engines/export/codecProbe';
 import { sharedAudioEngine, useProjectStore } from '../store/useProjectStore';
 
@@ -219,7 +220,11 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
 
   const handleStartExport = async () => {
     if (!timeline) return;
-    const defaultName = `${(project.title || 'fermata-export').replace(/[^a-z0-9_-]+/gi, '_')}.${project.export.container}`;
+    const defaultName = buildDefaultExportFileName(
+      project.score?.fileName,
+      project.title,
+      project.export.container,
+    );
     const chosen = await window.fermata.chooseExportPath({
       container: project.export.container,
       defaultName,
@@ -258,18 +263,6 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 onChange={(val) =>
                   updateProject((d) => {
                     d.visual.layout.score.visible = val;
-                  })
-                }
-              />
-              <SliderRow
-                label="Score height"
-                value={v.layout.score.heightRatio}
-                min={0.12}
-                max={0.5}
-                step={0.01}
-                onChange={(val) =>
-                  updateProject((d) => {
-                    d.visual.layout.score.heightRatio = val;
                   })
                 }
               />
@@ -564,8 +557,8 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               <SliderRow
                 label="Zoom scale"
                 value={v.score.scale}
-                min={0.5}
-                max={2.5}
+                min={0.4}
+                max={2.8}
                 step={0.05}
                 onChange={(val) =>
                   updateProject((d) => {
@@ -582,18 +575,6 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 onChange={(val) =>
                   updateProject((d) => {
                     d.visual.layout.score.offsetYRatio = val;
-                  })
-                }
-              />
-              <SliderRow
-                label="Score zone height"
-                value={v.layout.score.heightRatio}
-                min={0.12}
-                max={0.55}
-                step={0.01}
-                onChange={(val) =>
-                  updateProject((d) => {
-                    d.visual.layout.score.heightRatio = val;
                   })
                 }
               />

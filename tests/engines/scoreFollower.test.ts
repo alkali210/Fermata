@@ -178,4 +178,37 @@ describe('Score follower & bounding-box index (SCO-05)', () => {
     expect(portraitState.currentSystemIndex).toBe(expectedPortraitState.currentSystemIndex);
     expect(portraitState.currentSystemIndex).toBeGreaterThan(landscapeState.currentSystemIndex);
   });
+
+  it('filters cross-system tie bounding-box outliers and clamps scanline V-bounds around staves', async () => {
+    const demoSource = await readFile(resolve(process.cwd(), 'src/renderer/demo/demoScore.ts'), 'utf8');
+    const demoXml = demoSource.match(/export const DEMO_PIANO_MUSICXML = `([\s\S]*?)`;/)![1]!;
+    const importer = new MusicXmlImporter();
+    const res = await importer.importFromBytes(new TextEncoder().encode(demoXml), 'demo.musicxml', {
+      includeVerovioTimemap: true,
+      preferEncodedBreaks: true,
+    });
+    const vrv = await renderScoreWithVerovio(demoXml, {
+      preferEncodedBreaks: true,
+      pageWidth: 1850,
+      scale: 48,
+    });
+    const index = buildScoreLayoutIndex(vrv);
+
+    expect(index.systems.length).toBe(2);
+    const sys0 = index.systems[0]!;
+    const sys1 = index.systems[1]!;
+
+    // Cross-system tie box (~y=4164, total height ~4870 unfiltered) must NOT inflate system 0 crop height
+    expect(sys0.svgCrop.height).toBeLessThan(4300);
+    expect(Math.abs(sys0.svgCrop.height - sys1.svgCrop.height)).toBeLessThan(300);
+
+    // Cursor vertical bounds must hug the staff lines symmetrically without extending far above/below
+    expect(sys0.cursorVMin).toBeGreaterThan(0.05);
+    expect(sys0.cursorVMax).toBeLessThan(0.9);
+    expect(sys0.cursorVMax - sys0.cursorVMin).toBeLessThan(0.85);
+
+    const state = evaluateScoreStateAt(index, res.timelineIR, 0, false);
+    expect(state.cursorVMin).toBe(sys0.cursorVMin);
+    expect(state.cursorVMax).toBe(sys0.cursorVMax);
+  });
 });
