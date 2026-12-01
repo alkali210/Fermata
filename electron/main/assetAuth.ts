@@ -29,7 +29,7 @@ const ALLOWED_EXTENSIONS: Record<ProjectAssetKind, readonly string[]> = {
   score: ['.musicxml', '.xml', '.mxl'],
   audio: ['.wav', '.mp3', '.flac', '.ogg', '.m4a'],
   image: ['.png', '.jpg', '.jpeg', '.webp'],
-  soundfont: ['.sf2'],
+  soundfont: ['.sf2', '.sf3'],
 };
 
 export function normalizePathKey(filePath: string): string {
@@ -64,10 +64,10 @@ export function extractProjectAssetRefs(rawJson: string): ProjectAssetReference[
   const audio = obj['audio'];
   if (audio && typeof audio === 'object' && !Array.isArray(audio)) {
     const audioObj = audio as Record<string, unknown>;
-    if (hasNonEmptyString(audioObj['soundFontPath'])) {
+    if (hasNonEmptyString(audioObj['soundFontPath']) && !audioObj['embeddedSoundFont']) {
       refs.push({ rawRef: audioObj['soundFontPath'], kind: 'soundfont' });
     }
-    if (hasNonEmptyString(audioObj['externalAudioPath'])) {
+    if (hasNonEmptyString(audioObj['externalAudioPath']) && !audioObj['embeddedAudio']) {
       refs.push({ rawRef: audioObj['externalAudioPath'], kind: 'audio' });
     }
   }

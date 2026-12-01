@@ -121,13 +121,13 @@ export async function renderTimelineOfflinePcm(
   const tailSeconds = options.tailSeconds ?? 0.6;
   const masterGain = options.masterGain ?? 1.0;
 
-  const sf2Buffer = options.soundBankBuffer;
-  if (!sf2Buffer || sf2Buffer.byteLength === 0) {
+  const soundBankBuffer = options.soundBankBuffer;
+  if (!soundBankBuffer || soundBankBuffer.byteLength === 0) {
     throw new Error(
-      'No SoundFont (.sf2) loaded. Load a local .sf2 file in Audio settings or switch audio source to External / Silent.',
+      'No SoundFont loaded. Load an .sf2 or .sf3 file in Audio settings or switch audio source to External / Silent.',
     );
   }
-  const soundBank = SoundBankLoader.fromArrayBuffer(sf2Buffer);
+  const soundBank = SoundBankLoader.fromArrayBuffer(soundBankBuffer);
 
   const processor = new SpessaSynthProcessor(sampleRate, {
     maxBufferSize: QUANTUM_SIZE,

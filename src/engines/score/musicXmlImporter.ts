@@ -325,6 +325,19 @@ function pitchToMidi(step: string, alter: number, octave: number): number {
   return (octave + 1) * 12 + semi + Math.round(alter);
 }
 
+const DYNAMIC_VELOCITIES: ReadonlyMap<string, number> = new Map([
+  ['pppppp', 4], ['ppppp', 8], ['pppp', 12], ['ppp', 16], ['pp', 33], ['p', 49],
+  ['mp', 64], ['mf', 80], ['f', 96], ['ff', 112], ['fff', 120], ['ffff', 124],
+  ['fffff', 126], ['ffffff', 127],
+]);
+
+function soundVelocity(sound: OrderedXmlNode | undefined): number | undefined {
+  const dynamics = sound ? Number.parseFloat(attrOf(sound, 'dynamics') ?? '') : NaN;
+  return Number.isFinite(dynamics)
+    ? Math.max(1, Math.min(127, Math.round((dynamics / 100) * 90)))
+    : undefined;
+}
+
 interface MeasureExpansionStep {
   sourceMeasureIndex: number;
   occurrenceIndex: number;
@@ -717,6 +730,10 @@ export function parseMusicXmlToTimeline(
 
     let divisions = 1;
     let currentDynamics = 80;
+    const staffDynamics = new Map<number, number>();
+    const dynamicsMarks: Array<{ micros: number; staff: number; velocity: number }> = [];
+    let transpose = 0;
+    const staffTranspose = new Map<number, number>();
     let activePedalStartBeat: number | null = null;
 
     // Active ties keyed by `${partId}:${voice}:${midiPitch}`
@@ -744,6 +761,8 @@ export function parseMusicXmlToTimeline(
       const measureChildren = childrenOf(measureNode, 'measure');
       let cursorDivs = 0;
       let noteIdxInMeasure = 0;
+      const firstNewNote = performanceNotes.length;
+      dynamicsMarks.length = 0;
 
       for (const item of measureChildren) {
         const tag = tagNameOf(item);
@@ -758,37 +777,47 @@ export function parseMusicXmlToTimeline(
               divisions = parsedDiv;
             }
           }
+          for (const node of findChildren(inner, 'transpose')) {
+            const values = childrenOf(node, 'transpose');
+            const semitones = Number(textOf(values, 'chromatic') ?? '0')
+              + 12 * Number(textOf(values, 'octave-change') ?? '0');
+            if (!Number.isFinite(semitones)) continue;
+            const staff = Number(attrOf(node, 'number') ?? '0');
+            if (staff > 0) {
+              staffTranspose.set(staff, semitones);
+            } else {
+              transpose = semitones;
+              staffTranspose.clear();
+            }
+          }
           const stavesText = textOf(inner, 'staves');
           const staveCount = stavesText ? Number.parseInt(stavesText, 10) : 1;
           for (let s = 1; s <= Math.max(1, staveCount); s++) {
             ensureTrack(partId, partIdx, s);
           }
         } else if (tag === 'sound') {
-          const dynAttr = attrOf(item, 'dynamics');
-          if (dynAttr) {
-            const dyn = Number.parseFloat(dynAttr);
-            if (Number.isFinite(dyn)) {
-              currentDynamics = Math.max(1, Math.min(127, Math.round((dyn / 100) * 90)));
-            }
+          const velocity = soundVelocity(item);
+          if (velocity !== undefined) {
+            dynamicsMarks.push({ micros: beatToMicros(stepStartBeat + cursorDivs / divisions), staff: 0, velocity });
           }
         } else if (tag === 'direction') {
-          const soundNode = findChild(inner, 'sound');
-          if (soundNode) {
-            const dynAttr = attrOf(soundNode, 'dynamics');
-            if (dynAttr) {
-              const dyn = Number.parseFloat(dynAttr);
-              if (Number.isFinite(dyn)) {
-                currentDynamics = Math.max(1, Math.min(127, Math.round((dyn / 100) * 90)));
-              }
-            }
-          }
-
+          const offsetDivs = Number(textOf(inner, 'offset') ?? '0') || 0;
+          const curBeat = stepStartBeat + Math.max(0, cursorDivs + offsetDivs) / divisions;
+          let velocity = soundVelocity(findChild(inner, 'sound'));
           const dirTypes = findChildren(inner, 'direction-type');
           for (const dt of dirTypes) {
-            const pedalNode = findChild(childrenOf(dt, 'direction-type'), 'pedal');
+            const values = childrenOf(dt, 'direction-type');
+            if (velocity === undefined) {
+              const dynamics = findChild(values, 'dynamics');
+              for (const marking of dynamics ? childrenOf(dynamics, 'dynamics') : []) {
+                const name = tagNameOf(marking);
+                if (name) velocity = DYNAMIC_VELOCITIES.get(name);
+                if (velocity !== undefined) break;
+              }
+            }
+            const pedalNode = findChild(values, 'pedal');
             if (pedalNode) {
               const pType = attrOf(pedalNode, 'type');
-              const curBeat = stepStartBeat + cursorDivs / divisions;
               if (pType === 'start') {
                 if (activePedalStartBeat === null) {
                   activePedalStartBeat = curBeat;
@@ -815,6 +844,10 @@ export function parseMusicXmlToTimeline(
                 activePedalStartBeat = curBeat;
               }
             }
+          }
+          if (velocity !== undefined) {
+            const staff = Number.parseInt(textOf(inner, 'staff') ?? '0', 10) || 0;
+            dynamicsMarks.push({ micros: beatToMicros(curBeat), staff, velocity });
           }
         } else if (tag === 'backup') {
           const durVal = Number.parseFloat(textOf(inner, 'duration') ?? '0');
@@ -858,7 +891,7 @@ export function parseMusicXmlToTimeline(
             stepChar,
             alterText ? Number.parseFloat(alterText) : 0,
             Number.parseInt(octText, 10),
-          );
+          ) + (staffTranspose.get(staff) ?? transpose);
 
           const noteStartMicros = beatToMicros(noteStartBeat);
           const noteEndMicros = beatToMicros(noteEndBeat);
@@ -915,7 +948,7 @@ export function parseMusicXmlToTimeline(
             const perfEvent: PerformanceNoteEvent = {
               id: `perf-${performanceNotes.length}`,
               midiPitch,
-              velocity: currentDynamics,
+              velocity: staffDynamics.get(staff) ?? currentDynamics,
               startMicros: asPerformanceMicros(noteStartMicros),
               endMicros: asPerformanceMicros(Math.max(noteStartMicros + 10_000, noteEndMicros)),
               trackId: track.id,
@@ -930,6 +963,28 @@ export function parseMusicXmlToTimeline(
             }
           }
         }
+      }
+
+      if (dynamicsMarks.length > 0) {
+        dynamicsMarks.sort((a, b) => a.micros - b.micros);
+        // Voices and staves can be written out of time order after <backup>.
+        const notes = performanceNotes.slice(firstNewNote).sort((a, b) => a.startMicros - b.startMicros);
+        const setDynamics = (mark: (typeof dynamicsMarks)[number]) => {
+          if (mark.staff) {
+            staffDynamics.set(mark.staff, mark.velocity);
+          } else {
+            currentDynamics = mark.velocity;
+            staffDynamics.clear();
+          }
+        };
+        let next = 0;
+        for (const note of notes) {
+          while (next < dynamicsMarks.length && dynamicsMarks[next]!.micros <= note.startMicros) {
+            setDynamics(dynamicsMarks[next++]!);
+          }
+          note.velocity = staffDynamics.get(note.staff) ?? currentDynamics;
+        }
+        while (next < dynamicsMarks.length) setDynamics(dynamicsMarks[next++]!);
       }
     }
 

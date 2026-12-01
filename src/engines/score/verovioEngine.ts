@@ -1,3 +1,4 @@
+import type { ProjectDocument } from '@core/model/project';
 import createVerovioModule from 'verovio/wasm';
 import { VerovioToolkit } from 'verovio/esm';
 import type {
@@ -189,4 +190,16 @@ export async function renderScoreWithVerovio(
   } finally {
     toolkit.destroy();
   }
+}
+
+export function renderProjectScore(musicXml: string, project: ProjectDocument): Promise<VerovioRenderResult> {
+  return renderScoreWithVerovio(musicXml, {
+    preferEncodedBreaks: project.score?.format !== 'mscz' && project.visual.score.preferEncodedSystemBreaks,
+    pageWidth: project.export.height > project.export.width ? 1200 : 1850,
+    scale: 48,
+    theme: {
+      inkColor: project.visual.score.inverted ? project.visual.score.colorHex : '#111827',
+      highlightColor: project.visual.score.highlightColorHex,
+    },
+  });
 }

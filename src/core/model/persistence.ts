@@ -629,6 +629,15 @@ function validateTracks(raw: unknown, path: string): TrackInfo[] {
   });
 }
 
+function validateEmbeddedAudioAsset(raw: unknown, path: string): AudioConfig['embeddedAudio'] {
+  if (raw === undefined) return undefined;
+  const obj = assertObject(raw, path);
+  return {
+    fileName: expectString(obj['fileName'], `${path}.fileName`),
+    bytesBase64: expectString(obj['bytesBase64'], `${path}.bytesBase64`),
+  };
+}
+
 function validateAudioConfig(raw: unknown, fallback: AudioConfig, path: string): AudioConfig {
   const obj = assertObject(raw, path);
   const source = readOptionalField(
@@ -653,6 +662,8 @@ function validateAudioConfig(raw: unknown, fallback: AudioConfig, path: string):
       expectOptionalString,
       path,
     ),
+    embeddedSoundFont: validateEmbeddedAudioAsset(obj['embeddedSoundFont'], `${path}.embeddedSoundFont`),
+    embeddedAudio: validateEmbeddedAudioAsset(obj['embeddedAudio'], `${path}.embeddedAudio`),
     volume: readOptionalField(
       obj,
       'volume',
@@ -783,8 +794,16 @@ function validateExportConfig(raw: unknown, fallback: ExportConfig, path: string
 function validateProjectScore(raw: unknown, path: string): NonNullable<ProjectDocument['score']> {
   const obj = assertObject(raw, path);
   const format = obj['format'];
+  if (format === 'mscz') {
+    return {
+      format,
+      fileName: expectString(obj['fileName'], `${path}.fileName`),
+      rawXml: expectString(obj['rawXml'], `${path}.rawXml`),
+      midiBase64: expectOptionalString(obj['midiBase64'], `${path}.midiBase64`),
+    };
+  }
   if (format !== 'musicxml' && format !== 'xml' && format !== 'mxl') {
-    throw new Error(`Invalid field "${path}.format": expected musicxml | xml | mxl`);
+    throw new Error(`Invalid field "${path}.format": expected musicxml | xml | mxl | mscz`);
   }
   const fileName = expectString(obj['fileName'], `${path}.fileName`);
 

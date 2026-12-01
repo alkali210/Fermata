@@ -1,4 +1,3 @@
-import type { ScoreAsset } from '../interfaces/scoreImporter';
 import { asCompositionMicros, type CompositionTimeMicros } from '../time/clock';
 import { FPS_60, type RationalFps } from '../time/rational';
 import type { TrackInfo } from './timeline';
@@ -103,10 +102,17 @@ export interface BloomConfig {
   radiusPx: number;
 }
 
+interface EmbeddedAudioAsset {
+  fileName: string;
+  bytesBase64: string;
+}
+
 export interface AudioConfig {
   source: 'synth' | 'external' | 'silent';
   soundFontPath?: string;
   externalAudioPath?: string;
+  embeddedSoundFont?: EmbeddedAudioAsset;
+  embeddedAudio?: EmbeddedAudioAsset;
   volume: number;
   muted: boolean;
   audioOffsetMs: number;
@@ -136,11 +142,17 @@ export interface VisualPreset {
   bloom: BloomConfig;
 }
 
-type ProjectScore = Pick<ScoreAsset, 'format' | 'fileName'> & (
-  | { sourcePath: string }
-  | { rawXml: string }
-  | { bytesBase64: string }
-);
+type ProjectScore =
+  | {
+      format: 'mscz';
+      fileName: string;
+      rawXml: string;
+      midiBase64?: string;
+    }
+  | ({
+      format: 'musicxml' | 'xml' | 'mxl';
+      fileName: string;
+    } & ({ sourcePath: string } | { rawXml: string } | { bytesBase64: string }));
 
 export interface ProjectTimingConfig {
   /** Automatically calculate lead-in so the first note enters from the top of the page at t = 0. */

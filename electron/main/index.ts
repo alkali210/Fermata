@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { randomUUID } from 'node:crypto';
 import { WindowsPlatformAdapter } from './platform/windowsAdapter';
 import { ProjectAssetAuthorizer } from './assetAuth';
+import { convertMuseScore } from './museScoreImport';
 import type { OpenFileKind } from '../preload/index';
 
 interface ActiveExportStream {
@@ -47,10 +48,10 @@ function assertAuthorizedSender(event: IpcMainInvokeEvent): void {
 }
 
 const FILE_FILTERS: Record<OpenFileKind, FileFilter[]> = {
-  score: [{ name: 'MusicXML Scores', extensions: ['musicxml', 'xml', 'mxl'] }],
+  score: [{ name: 'Score Files', extensions: ['musicxml', 'xml', 'mxl', 'mscz'] }],
   audio: [{ name: 'Audio Files', extensions: ['wav', 'mp3', 'flac', 'ogg', 'm4a'] }],
   image: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
-  soundfont: [{ name: 'SoundFont 2', extensions: ['sf2'] }],
+  soundfont: [{ name: 'SoundFonts', extensions: ['sf2', 'sf3'] }],
   project: [{ name: 'Fermata Project', extensions: ['fermata.json', 'json'] }],
   preset: [{ name: 'Fermata Visual Preset', extensions: ['preset.json', 'json'] }],
 };
@@ -154,6 +155,12 @@ function registerIpcHandlers(
       fileName: basename(filePath),
       bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
     };
+  });
+
+  ipcMain.handle('fermata:convert-musescore', async (event, bytes: Uint8Array) => {
+    assertAuthorizedSender(event);
+    if (!(bytes instanceof Uint8Array)) throw new Error('Invalid MuseScore file data');
+    return convertMuseScore(bytes);
   });
 
   ipcMain.handle('fermata:read-authorized-file', async (event, requestedPath: string) => {

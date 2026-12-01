@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseProjectDocument, serializeProjectDocument } from '@core/model/persistence';
 import { createDefaultProjectDocument } from '@core/model/project';
 import { BoundedBitmapCache } from '@engines/export/exportCoordinator';
+import { createMinimalTestSf2 } from '../helpers/minimalSf2';
+import { DEMO_PIANO_MUSICXML } from '../../src/renderer/demo/demoScore';
 import { sharedAudioEngine, useProjectStore } from '../../src/renderer/store/useProjectStore';
 
 function createDeferred<T = void>() {
@@ -116,6 +118,74 @@ describe('Project store concurrency, playback request isolation & bitmap cache',
     const state = useProjectStore.getState();
     expect(state.project.title).toBe('Project B');
     expect(state.backgroundImageBytes).toEqual(bgB);
+  });
+
+  it('restores imported MSCZ audio and SoundFont without MuseScore and clears both on a new bare score', async () => {
+    const soundFont = createMinimalTestSf2();
+    const convertMuseScore = vi.fn(async () => ({
+      musicXml: DEMO_PIANO_MUSICXML,
+      soundFont: { fileName: 'Bundled.sf2', bytes: new Uint8Array(soundFont) },
+      audio: { fileName: 'Bundled.ogg', bytes: Uint8Array.of(79, 103, 103, 83) },
+      warnings: [],
+    }));
+    globalThis.window = { fermata: { convertMuseScore } } as unknown as Window & typeof globalThis;
+    const preparedPcm = {
+      sampleRate: 48000,
+      channels: [Float32Array.of(0.25), Float32Array.of(-0.25)] as [Float32Array, Float32Array],
+    };
+    vi.spyOn(sharedAudioEngine, 'decodeAudioToPrepared').mockResolvedValue({
+      buffer: {} as AudioBuffer,
+      pcm: preparedPcm,
+      durationSeconds: 1 / preparedPcm.sampleRate,
+    });
+
+    const store = useProjectStore.getState();
+    await store.loadScoreBytes(Uint8Array.of(), 'My Piece.MSCZ');
+    const imported = useProjectStore.getState();
+    expect(imported.scoreError).toBeNull();
+    expect(imported.scoreAsset?.hasEncodedSystemBreaks).toBe(true);
+    expect(imported.project.score?.format).toBe('mscz');
+    expect(imported.verovioResult?.breaksModeUsed).toBe('auto');
+    expect(imported.project.audio.source).toBe('external');
+    expect(imported.externalAudioName).toBe('Bundled.ogg');
+    expect(imported.soundFontBuffer).toEqual(soundFont);
+
+    const saved = parseProjectDocument(serializeProjectDocument(imported.project));
+    await store.setProjectDocument(createDefaultProjectDocument('Empty'));
+    expect(sharedAudioEngine.getExternalPcm()).toBeUndefined();
+    globalThis.window = {} as unknown as Window & typeof globalThis;
+    await store.setProjectDocument(saved);
+    const reopened = useProjectStore.getState();
+    expect(reopened.scoreError).toBeNull();
+    expect(reopened.timeline?.performanceNotes).toEqual(imported.timeline?.performanceNotes);
+    expect(reopened.externalAudioName).toBe('Bundled.ogg');
+    expect(reopened.soundFontName).toBe('Bundled.sf2');
+    expect(sharedAudioEngine.getExternalPcm()).toBe(preparedPcm);
+
+    await store.loadDemoScore();
+    const demo = useProjectStore.getState();
+    expect(demo.project.audio.source).toBe('silent');
+    expect(demo.externalAudioName).toBeNull();
+    expect(demo.soundFontName).toBeNull();
+    expect(sharedAudioEngine.getExternalPcm()).toBeUndefined();
+  });
+
+  it('keeps the current score and clears import progress when MuseScore conversion fails', async () => {
+    const store = useProjectStore.getState();
+    await store.loadDemoScore();
+    const previous = useProjectStore.getState().timeline;
+    const conversion = createDeferred<never>();
+    globalThis.window = {
+      fermata: { convertMuseScore: () => conversion.promise },
+    } as unknown as Window & typeof globalThis;
+    const loading = store.loadScoreBytes(Uint8Array.of(), 'broken.mscz');
+    expect(useProjectStore.getState().isLoadingScore).toBe(true);
+    conversion.reject(new Error('Invalid MuseScore file'));
+    await loading;
+    const after = useProjectStore.getState();
+    expect(after.scoreError).toBe('Invalid MuseScore file');
+    expect(after.isLoadingScore).toBe(false);
+    expect(after.timeline).toBe(previous);
   });
 
   it('persists dragged background images without disk path via base64 and preserves path when available', async () => {

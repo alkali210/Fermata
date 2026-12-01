@@ -1,8 +1,8 @@
 const WINDOWS_RESERVED_NAMES = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
-const SCORE_EXTENSION_RE = /\.(?:musicxml|xml|mxl)$/i;
+const SCORE_EXTENSION_RE = /\.(?:musicxml|xml|mxl|mscz)$/i;
 
 /**
- * Strips known MusicXML / MXL score extensions from an imported filename.
+ * Strips known score extensions from an imported filename.
  */
 export function stripScoreExtension(fileName: string): string {
   return fileName.trim().replace(SCORE_EXTENSION_RE, '');

@@ -7,6 +7,7 @@ import { clampTrimRange } from '@core/time/clock';
 import { prepareExportAudioPcm, type StereoPcmData } from '@engines/audio/playbackEngine';
 import { WebGpuOffscreenRenderer } from '@engines/renderer/offscreenRenderer';
 import { initializeWebGpuContext } from '@engines/renderer/webgpuContext';
+import { syncMuseScoreTimemap } from '@engines/score/museScorePerformance';
 import {
   buildScoreLayoutIndex,
   buildSingleSystemSvg,
@@ -14,7 +15,7 @@ import {
   evaluateScoreStateAt,
   type ScoreLayoutIndex,
 } from '@engines/score/scoreFollower';
-import { renderScoreWithVerovio, type VerovioRenderResult } from '@engines/score/verovioEngine';
+import { renderProjectScore, type VerovioRenderResult } from '@engines/score/verovioEngine';
 import { probeExactExportConfig } from './codecProbe';
 import { WebCodecsMediabunnyExporter } from './webcodecsExporter';
 
@@ -217,19 +218,9 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
     throwIfExportAborted(params.signal);
 
     if (params.rawScoreXml && snapshotProject.visual.layout.score.visible) {
-      const pageWidthVrv = height > width ? 1200 : 1850;
-      vrvResult = await renderScoreWithVerovio(params.rawScoreXml, {
-        preferEncodedBreaks: snapshotProject.visual.score.preferEncodedSystemBreaks,
-        pageWidth: pageWidthVrv,
-        scale: 48,
-        theme: {
-          inkColor: snapshotProject.visual.score.inverted
-            ? snapshotProject.visual.score.colorHex
-            : '#111827',
-          highlightColor: snapshotProject.visual.score.highlightColorHex,
-        },
-      });
+      vrvResult = await renderProjectScore(params.rawScoreXml, snapshotProject);
       throwIfExportAborted(params.signal);
+      if (snapshotProject.score?.format === 'mscz') syncMuseScoreTimemap(snapshotTimeline, vrvResult);
       scoreLayoutIndex = buildScoreLayoutIndex(vrvResult);
       const firstSysBmp = await ensureExportSystemBitmap(0);
       throwIfExportAborted(params.signal);

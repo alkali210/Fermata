@@ -43,6 +43,7 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
   const scoreError = useProjectStore((s) => s.scoreError);
   const audioError = useProjectStore((s) => s.audioError);
   const assetWarnings = useProjectStore((s) => s.assetWarnings);
+  const isLoadingScore = useProjectStore((s) => s.isLoadingScore);
   const isPlaying = useProjectStore((s) => s.isPlaying);
   const currentMicros = useProjectStore((s) => s.currentMicros);
   const previewSeekNonce = useProjectStore((s) => s.previewSeekNonce);
@@ -325,17 +326,17 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
     const file = e.dataTransfer.files[0];
     if (!file) return;
     const droppedPath = window.fermata?.getPathForFile?.(file) || undefined;
-    const buf = new Uint8Array(await file.arrayBuffer());
     const lower = file.name.toLowerCase();
-    if (lower.endsWith('.musicxml') || lower.endsWith('.xml') || lower.endsWith('.mxl')) {
-      await loadScoreBytes(buf, file.name, droppedPath);
+    if (/\.(?:musicxml|xml|mxl|mscz)$/.test(lower)) {
+      if (isLoadingScore) return;
+      await loadScoreBytes(new Uint8Array(await file.arrayBuffer()), file.name, droppedPath);
     } else if (
       lower.endsWith('.png') ||
       lower.endsWith('.jpg') ||
       lower.endsWith('.jpeg') ||
       lower.endsWith('.webp')
     ) {
-      loadBackgroundImageBytes(buf, file.name, droppedPath);
+      loadBackgroundImageBytes(new Uint8Array(await file.arrayBuffer()), file.name, droppedPath);
     }
   };
 
@@ -380,24 +381,25 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
               <FileMusic className="h-6 w-6" />
             </div>
             <h2 className="mt-4 text-base font-semibold text-[#ECEFF7]">
-              Drop a MusicXML score to begin
+              Drop a score to begin
             </h2>
             <p className="mt-1.5 max-w-md text-xs leading-relaxed text-[#8B94A8]">
               Supports uncompressed <code className="text-[#C8D0E0]">.musicxml</code> /{' '}
               <code className="text-[#C8D0E0]">.xml</code>, compressed{' '}
-              <code className="text-[#C8D0E0]">.mxl</code>, and drag-and-drop PNG/JPG/WebP stage
-              backgrounds.
+              <code className="text-[#C8D0E0]">.mxl</code>, and MuseScore{' '}
+              <code className="text-[#C8D0E0]">.mscz</code> (requires MuseScore Studio).
             </p>
             <div className="mt-5 flex items-center gap-2.5">
               <button
                 type="button"
+                disabled={isLoadingScore}
                 onClick={async () => {
                   const file = await window.fermata.openFile('score');
-                  if (file) await loadScoreBytes(new Uint8Array(file.bytes), file.fileName, file.filePath);
+                  if (file) await loadScoreBytes(file.bytes, file.fileName, file.filePath);
                 }}
                 className="rounded-md bg-[#5BC0EB] px-3.5 py-1.5 text-xs font-semibold text-[#0B0D12] transition hover:bg-[#77CCE0]"
               >
-                Choose MusicXML file
+                Choose score file
               </button>
               <button
                 type="button"
@@ -415,8 +417,14 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
           <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center border-2 border-dashed border-[#5BC0EB] bg-[#0B0D12]/80">
             <ImagePlus className="h-8 w-8 text-[#5BC0EB]" />
             <p className="mt-2 text-sm font-medium text-[#ECEFF7]">
-              Drop MusicXML score or background image
+              Drop a score or background image
             </p>
+          </div>
+        )}
+
+        {isLoadingScore && (
+          <div role="status" className="absolute left-3 top-3 rounded-md bg-[#141824] px-3 py-2 text-xs text-[#ECEFF7]">
+            Importing score…
           </div>
         )}
 

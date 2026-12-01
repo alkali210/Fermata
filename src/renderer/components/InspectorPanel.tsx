@@ -604,16 +604,20 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   })
                 }
               />
-              <ToggleRow
-                label="Preserve encoded system breaks"
-                checked={v.score.preferEncodedSystemBreaks}
-                onChange={(val) => {
-                  updateProject((d) => {
-                    d.visual.score.preferEncodedSystemBreaks = val;
-                  });
-                  void rerenderVerovioScore();
-                }}
-              />
+              {project.score?.format === 'mscz' ? (
+                <p className="text-[11px] text-[#8B94A8]">MuseScore scores are broken into systems automatically.</p>
+              ) : (
+                <ToggleRow
+                  label="Preserve encoded system breaks"
+                  checked={v.score.preferEncodedSystemBreaks}
+                  onChange={(val) => {
+                    updateProject((d) => {
+                      d.visual.score.preferEncodedSystemBreaks = val;
+                    });
+                    void rerenderVerovioScore();
+                  }}
+                />
+              )}
             </Section>
 
             <Section title="Synchronized playback & backplate">
@@ -1291,10 +1295,10 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               />
             </Section>
 
-            <Section title="SpessaSynth SoundFont (SF2)">
+            <Section title="SpessaSynth SoundFont (SF2/SF3)">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="truncate text-[#8B94A8]" title={soundFontName ?? ''}>
-                  {soundFontName ?? 'No .sf2 loaded'}
+                  {soundFontName ?? 'No SoundFont loaded'}
                 </span>
                 <div className="flex shrink-0 items-center gap-1.5">
                   {soundFontName && (
@@ -1314,18 +1318,18 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                     }}
                     className="rounded border border-[#2B3346] bg-[#181C27] px-2.5 py-1 text-xs text-[#ECEFF7] hover:bg-[#222838]"
                   >
-                    Load .sf2
+                    Load SoundFont
                   </button>
                 </div>
               </div>
               {project.audio.source === 'synth' && !soundFontBuffer && (
                 <p className="text-[11px] leading-relaxed text-amber-400/90">
-                  Load a local .sf2 SoundFont to play or export synthesized piano audio.
+                  Load a local .sf2 or .sf3 SoundFont to play or export synthesized piano audio.
                 </p>
               )}
             </Section>
 
-            <Section title="External recording alignment">
+            <Section title="Recording alignment">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="truncate text-[#8B94A8]" title={externalAudioName ?? ''}>
                   {externalAudioName ?? 'No external audio loaded'}

@@ -27,6 +27,7 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
   const pastCount = useProjectStore((s) => s.past.length);
   const futureCount = useProjectStore((s) => s.future.length);
   const isExporting = useProjectStore((s) => s.isExporting);
+  const isLoadingScore = useProjectStore((s) => s.isLoadingScore);
 
   useEffect(() => {
     const wc = window.fermata?.windowControls;
@@ -49,7 +50,7 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
   const handleOpenScore = async () => {
     const file = await window.fermata.openFile('score');
     if (file) {
-      await loadScoreBytes(new Uint8Array(file.bytes), file.fileName, file.filePath);
+      await loadScoreBytes(file.bytes, file.fileName, file.filePath);
     }
   };
 
@@ -130,6 +131,7 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
         <div className="app-no-drag ml-1 flex shrink-0 items-center gap-1.5">
           <button
             type="button"
+            disabled={isLoadingScore}
             onClick={() => void handleOpenScore()}
             className="flex items-center gap-1.5 rounded-md border border-[#2A3142] bg-[#181C27] px-2.5 py-1 text-xs font-medium text-[#E8ECF4] transition hover:border-[#3A4358] hover:bg-[#1F2534]"
           >

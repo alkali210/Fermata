@@ -11,7 +11,7 @@ describe('Project-scoped asset read authorization (PRJ-01 / security)', () => {
       const projectPath = join(projectDir, 'song.fermata.json');
       const json = JSON.stringify({
         schemaVersion: 1,
-        audio: { soundFontPath: 'assets/piano.sf2', externalAudioPath: './audio/take.wav' },
+        audio: { soundFontPath: 'assets/piano.sf3', externalAudioPath: './audio/take.wav' },
         visual: { background: { kind: 'image', sourcePath: 'images/bg.png' } },
       });
 
@@ -23,9 +23,9 @@ describe('Project-scoped asset read authorization (PRJ-01 / security)', () => {
       expect(confirmExternal).not.toHaveBeenCalled();
 
       // Reading relative paths from renderer resolves against projectDir even though cwd is repo root
-      const sfAuth = await authorizer.resolveAuthorizedRead('assets/piano.sf2');
+      const sfAuth = await authorizer.resolveAuthorizedRead('assets/piano.sf3');
       expect(sfAuth.ok).toBe(true);
-      expect(sfAuth.resolvedPath).toBe(resolve(projectDir, 'assets/piano.sf2'));
+      expect(sfAuth.resolvedPath).toBe(resolve(projectDir, 'assets/piano.sf3'));
 
       const absBgAuth = await authorizer.resolveAuthorizedRead(resolve(projectDir, 'images/bg.png'));
       expect(absBgAuth.ok).toBe(true);

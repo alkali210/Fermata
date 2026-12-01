@@ -52,6 +52,26 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     expect(restoredPreset.score.backplate.enabled).toBe(true);
   });
 
+  it('requires converted notation for MuseScore projects and retains their imported playback assets', () => {
+    const doc = createDefaultProjectDocument('MuseScore piece');
+    doc.score = {
+      format: 'mscz',
+      fileName: 'piece.mscz',
+      rawXml: '<score-partwise/>',
+      midiBase64: 'TVRoZA==',
+    };
+    doc.audio.source = 'external';
+    doc.audio.embeddedAudio = { fileName: 'recording.ogg', bytesBase64: 'T2dnUw==' };
+    doc.audio.embeddedSoundFont = { fileName: 'piano.sf3', bytesBase64: 'UklGRg==' };
+    const restored = parseProjectDocument(serializeProjectDocument(doc));
+    expect(restored.score).toEqual(doc.score);
+    expect(restored.audio).toEqual(doc.audio);
+    expect(() => parseProjectDocument(JSON.stringify({
+      ...doc,
+      score: { format: 'mscz', fileName: 'piece.mscz', sourcePath: 'piece.mscz' },
+    }))).toThrow(/score\.rawXml/);
+  });
+
   it('merges partial presets with defaults and rejects invalid or future versions', () => {
     const partial = JSON.stringify({
       schemaVersion: 1,
@@ -164,6 +184,7 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     expect(buildDefaultExportFileName('梦中的婚礼.mxl', 'Ignored Title', 'mp4')).toBe(
       '梦中的婚礼.mp4',
     );
+    expect(buildDefaultExportFileName('夜曲.MSCZ', 'Ignored Title', 'mp4')).toBe('夜曲.mp4');
     expect(buildDefaultExportFileName('bad:name*?.xml', 'Fallback', 'webm')).toBe(
       'bad_name_.webm',
     );

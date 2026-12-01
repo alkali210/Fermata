@@ -14,6 +14,19 @@ export interface OpenedFileResult {
   bytes: Uint8Array;
 }
 
+export interface MuseScoreMediaAsset {
+  fileName: string;
+  bytes: Uint8Array;
+}
+
+export interface MuseScoreConversion {
+  musicXml: string;
+  midi?: Uint8Array;
+  audio?: MuseScoreMediaAsset;
+  soundFont?: MuseScoreMediaAsset;
+  warnings: string[];
+}
+
 export type AuthorizedReadResult =
   | { ok: true; filePath: string; fileName: string; bytes: Uint8Array }
   | { ok: false; filePath: string; missing: boolean; error: string };
@@ -30,6 +43,7 @@ export interface FermataBridge {
   readProjectFile(relativePath: string): Promise<Uint8Array>;
   writeJsonFile(targetPath: string, data: unknown): Promise<void>;
   openFile(kind: OpenFileKind): Promise<OpenedFileResult | null>;
+  convertMuseScore(bytes: Uint8Array): Promise<MuseScoreConversion>;
   getPathForFile(file: File): string;
   readAuthorizedFile(filePath: string): Promise<AuthorizedReadResult>;
   saveTextFile(params: {
@@ -65,6 +79,7 @@ const api: FermataBridge = {
   writeJsonFile: (targetPath: string, data: unknown) =>
     ipcRenderer.invoke('fermata:write-json-file', targetPath, data),
   openFile: (kind: OpenFileKind) => ipcRenderer.invoke('fermata:open-file', kind),
+  convertMuseScore: (bytes) => ipcRenderer.invoke('fermata:convert-musescore', bytes),
   getPathForFile: (file: File) => {
     try {
       return webUtils.getPathForFile(file) || '';
