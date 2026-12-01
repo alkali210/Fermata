@@ -28,6 +28,7 @@
     "src/core/**/*.ts",
     "src/engines/score/**/*.ts",
     "src/engines/audio/**/*.ts",
+    "src/engines/renderer/backgroundVideo.ts",
     "tests/**/*.ts",
     "vitest.config.ts"
   ],

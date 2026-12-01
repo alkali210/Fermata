@@ -638,32 +638,42 @@ export class WebGpuOffscreenRenderer {
   }
 
   setBackgroundImageBitmap(bitmap: ImageBitmap | null): void {
-    this.bgTexture?.destroy();
-    this.bgTexture = null;
-    this.bgView = null;
-    this.bgImageSize = [1, 1];
+    this.setBackgroundTexture(bitmap);
+  }
 
-    if (!bitmap) {
+  setBackgroundVideoFrame(frame: HTMLCanvasElement | OffscreenCanvas): void {
+    this.setBackgroundTexture(frame);
+  }
+
+  private setBackgroundTexture(source: ImageBitmap | HTMLCanvasElement | OffscreenCanvas | null): void {
+    let texture = this.bgTexture;
+    if (!source) {
+      if (!texture) return;
+      texture.destroy();
+      this.bgTexture = null;
+      this.bgView = null;
+      this.bgImageSize = [1, 1];
       this.bgBindGroup = this.createBgBindGroup(this.dummyView);
       return;
     }
 
-    this.bgTexture = this.device.createTexture({
-      size: { width: bitmap.width, height: bitmap.height },
-      format: 'rgba8unorm',
-      usage:
-        GPUTextureUsage.TEXTURE_BINDING |
-        GPUTextureUsage.COPY_DST |
-        GPUTextureUsage.RENDER_ATTACHMENT,
-    });
-    this.device.queue.copyExternalImageToTexture(
-      { source: bitmap },
-      { texture: this.bgTexture },
-      { width: bitmap.width, height: bitmap.height },
-    );
-    this.bgView = this.bgTexture.createView();
-    this.bgImageSize = [bitmap.width, bitmap.height];
-    this.bgBindGroup = this.createBgBindGroup(this.bgView);
+    const { width, height } = source;
+    if (!texture || texture.width !== width || texture.height !== height) {
+      texture?.destroy();
+      texture = this.device.createTexture({
+        size: { width, height },
+        format: 'rgba8unorm',
+        usage:
+          GPUTextureUsage.TEXTURE_BINDING |
+          GPUTextureUsage.COPY_DST |
+          GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+      this.bgTexture = texture;
+      this.bgView = texture.createView();
+      this.bgImageSize = [width, height];
+      this.bgBindGroup = this.createBgBindGroup(this.bgView);
+    }
+    this.device.queue.copyExternalImageToTexture({ source }, { texture }, { width, height });
   }
 
   private ensureKeyGeometry(minMidi: number, maxMidi: number): void {
@@ -1373,11 +1383,10 @@ export class WebGpuOffscreenRenderer {
     writeBloomBuf(7, W, H);
 
     const shouldGaussianBlurBg =
-      visual.background.kind === 'image' && this.bgView !== null && visual.background.blurPx > 0.25;
-    if (shouldGaussianBlurBg && visual.background.kind === 'image') {
-      const blurW = this.bgBlurTexture.width;
+      (bg.kind === 'image' || bg.kind === 'video') && this.bgView !== null && bg.blurPx > 0.25;
+    if (shouldGaussianBlurBg) {
       const blurH = this.bgBlurTexture.height;
-      const sigmaFull = visual.background.blurPx * uiScale * 0.55;
+      const sigmaFull = bg.blurPx * uiScale * 0.55;
       const sigmaHalf = Math.max(0.5, sigmaFull * 0.5);
       const halfTaps = Math.min(32, Math.max(2, Math.ceil(sigmaHalf * 2.5)));
       const stepPx = Math.max(1.0, (sigmaHalf * 2.5) / halfTaps);
@@ -1397,7 +1406,6 @@ export class WebGpuOffscreenRenderer {
       this.bgBlurUniformF32[3] = stepPx;
       this.bgBlurUniformI32[4] = halfTaps;
       this.device.queue.writeBuffer(this.bgBlurUniformBufV, 0, this.bgBlurUniformData);
-      void blurW;
     }
 
     // 9. Encode GPU command buffer

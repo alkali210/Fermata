@@ -169,20 +169,22 @@ function validateBackground(raw: unknown, path: string): BackgroundConfig {
       stops,
     };
   }
-  if (kind === 'image') {
+  if (kind === 'image' || kind === 'video') {
     const fit = obj['fit'];
     if (fit !== 'cover' && fit !== 'contain') {
       throw new Error(`Invalid field "${path}.fit": expected "cover" or "contain"`);
     }
-    const bytesBase64 = expectOptionalString(obj['bytesBase64'], `${path}.bytesBase64`);
-    return {
-      kind: 'image',
+    const background = {
+      kind,
       sourcePath: expectString(obj['sourcePath'], `${path}.sourcePath`),
-      ...(bytesBase64 !== undefined ? { bytesBase64 } : {}),
       fit,
       dimOpacity: expectNumber(obj['dimOpacity'] ?? 0.3, `${path}.dimOpacity`, { min: 0, max: 1 }),
       blurPx: expectNumber(obj['blurPx'] ?? 0, `${path}.blurPx`, { min: 0, max: 64 }),
-    };
+    } satisfies BackgroundConfig;
+    if (kind === 'video') return { ...background, kind };
+
+    const bytesBase64 = expectOptionalString(obj['bytesBase64'], `${path}.bytesBase64`);
+    return { ...background, kind, ...(bytesBase64 !== undefined ? { bytesBase64 } : {}) };
   }
 
   throw new Error(`Invalid field "${path}.kind": unsupported background kind "${kind}"`);

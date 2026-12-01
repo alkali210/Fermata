@@ -155,6 +155,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
   const startExport = useProjectStore((s) => s.startExport);
   const cancelExport = useProjectStore((s) => s.cancelExport);
 
+  const [videoPickerError, setVideoPickerError] = useState<string | null>(null);
   const [codecMatrix, setCodecMatrix] = useState<
     Record<'mp4:h264' | 'mp4:h265' | 'webm:vp9', ExactExportProbeResult | undefined>
   >({
@@ -338,12 +339,15 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
             </Section>
 
             <Section title="Background">
-              <div className="grid grid-cols-4 gap-1 rounded-md bg-[#0B0D12] p-1 text-[11px]">
-                {(['solid', 'linear-gradient', 'radial-gradient', 'image'] as const).map((kind) => (
+              <div className="grid grid-cols-5 gap-1 rounded-md bg-[#0B0D12] p-1 text-[11px]">
+                {(['solid', 'linear-gradient', 'radial-gradient', 'image', 'video'] as const).map((kind) => (
                   <button
                     key={kind}
                     type="button"
-                    onClick={() =>
+                    aria-pressed={v.background.kind === kind}
+                    onClick={() => {
+                      if (kind === v.background.kind) return;
+                      setVideoPickerError(null);
                       updateProject((d) => {
                         if (kind === 'solid') {
                           d.visual.background = { kind: 'solid', colorHex: '#101521' };
@@ -366,15 +370,15 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                           };
                         } else {
                           d.visual.background = {
-                            kind: 'image',
-                            sourcePath: backgroundImageName ?? '',
+                            kind,
+                            sourcePath: kind === 'image' ? backgroundImageName ?? '' : '',
                             fit: 'cover',
                             dimOpacity: 0.35,
                             blurPx: 0,
                           };
                         }
-                      })
-                    }
+                      });
+                    }}
                     className={`rounded py-1 capitalize transition ${
                       v.background.kind === kind
                         ? 'bg-[#252D40] font-medium text-[#ECEFF7]'
@@ -456,30 +460,47 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 </>
               )}
 
-              {v.background.kind === 'image' && (
+              {(v.background.kind === 'image' || v.background.kind === 'video') && (
                 <>
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate text-xs text-[#8B94A8]">
-                      {backgroundImageName ?? 'No image selected'}
+                      {v.background.kind === 'image'
+                        ? backgroundImageName ?? 'No image selected'
+                        : v.background.sourcePath.split(/[/\\]/).pop() || 'No video selected'}
                     </span>
                     <button
                       type="button"
                       onClick={async () => {
-                        const file = await window.fermata.openFile('image');
-                        if (file)
-                          loadBackgroundImageBytes(
-                            new Uint8Array(file.bytes),
-                            file.fileName,
-                            file.filePath,
-                          );
+                        if (v.background.kind === 'video') {
+                          setVideoPickerError(null);
+                          try {
+                            const filePath = await window.fermata.chooseBackgroundVideo();
+                            if (filePath) updateProject((draft) => {
+                              if (draft.visual.background.kind === 'video') {
+                                draft.visual.background.sourcePath = filePath;
+                              }
+                            });
+                          } catch (err) {
+                            setVideoPickerError((err as Error).message);
+                          }
+                        } else {
+                          const file = await window.fermata.openFile('image');
+                          if (file) loadBackgroundImageBytes(file.bytes, file.fileName, file.filePath);
+                        }
                       }}
                       className="shrink-0 rounded border border-[#2B3346] bg-[#181C27] px-2.5 py-1 text-xs text-[#ECEFF7] hover:bg-[#222838]"
                     >
-                      Choose image
+                      Choose {v.background.kind}
                     </button>
                   </div>
+                  {v.background.kind === 'video' && (
+                    <p className="text-[11px] text-[#8B94A8]">Loops with the timeline. Video audio is not used.</p>
+                  )}
+                  {v.background.kind === 'video' && videoPickerError && (
+                    <p role="alert" className="text-[11px] text-rose-300">{videoPickerError}</p>
+                  )}
                   <div className="flex items-center justify-between text-xs">
-                    <span className="text-[#959FB3]">Image fit</span>
+                    <span className="text-[#959FB3]">Media fit</span>
                     <div className="flex overflow-hidden rounded border border-[#2B3346] bg-[#0B0D12]">
                       {(['cover', 'contain'] as const).map((fit) => (
                         <button
@@ -487,11 +508,13 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                           type="button"
                           onClick={() =>
                             updateProject((d) => {
-                              if (d.visual.background.kind === 'image') d.visual.background.fit = fit;
+                              const bg = d.visual.background;
+                              if (bg.kind === 'image' || bg.kind === 'video') bg.fit = fit;
                             })
                           }
                           className={`px-2.5 py-0.5 capitalize ${
-                            v.background.kind === 'image' && v.background.fit === fit
+                            (v.background.kind === 'image' || v.background.kind === 'video') &&
+                            v.background.fit === fit
                               ? 'bg-[#252D40] text-[#ECEFF7]'
                               : 'text-[#7F889C]'
                           }`}
@@ -509,7 +532,8 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                     step={0.02}
                     onChange={(val) =>
                       updateProject((d) => {
-                        if (d.visual.background.kind === 'image') d.visual.background.dimOpacity = val;
+                        const bg = d.visual.background;
+                        if (bg.kind === 'image' || bg.kind === 'video') bg.dimOpacity = val;
                       })
                     }
                   />
@@ -522,7 +546,8 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                     suffix=" px"
                     onChange={(val) =>
                       updateProject((d) => {
-                        if (d.visual.background.kind === 'image') d.visual.background.blurPx = val;
+                        const bg = d.visual.background;
+                        if (bg.kind === 'image' || bg.kind === 'video') bg.blurPx = val;
                       })
                     }
                   />

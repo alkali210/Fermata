@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, FileMusic, ImagePlus, Sparkles } from 'lucide-react';
 import { createParticleSystemState, type ParticleSystemState } from '@core/model/visualState';
 import { resolveCompositionTiming } from '@core/model/timing';
-import { asCompositionMicros } from '@core/time/clock';
+import type { TimelineIR } from '@core/model/timeline';
+import { asCompositionMicros, asPerformanceMicros } from '@core/time/clock';
 import { rasterizeImageBytesToBitmap, rasterizeSvgToImageBitmap } from '@engines/export/exportCoordinator';
+import { openBackgroundVideo, type BackgroundVideo } from '@engines/renderer/backgroundVideo';
 import { WebGpuOffscreenRenderer } from '@engines/renderer/offscreenRenderer';
 import { initializeWebGpuContext, type WebGpuDeviceContext } from '@engines/renderer/webgpuContext';
 import {
@@ -14,6 +16,23 @@ import {
 import { sharedAudioEngine, useProjectStore } from '../store/useProjectStore';
 
 const MAX_CACHED_SYSTEM_BITMAPS = 24;
+
+const EMPTY_TIMELINE: TimelineIR = {
+  title: '',
+  durationMicros: asPerformanceMicros(0),
+  tracks: [],
+  scoreNotes: [],
+  performanceNotes: [],
+  tempoMap: [],
+  pedalEvents: [],
+  repeatOccurrences: [],
+};
+
+interface PreviewBackgroundVideo {
+  video: BackgroundVideo;
+  pending: boolean;
+  requestedMicros: number;
+}
 
 export interface StageCanvasProps {
   onGpuReady?: (ctx: WebGpuDeviceContext) => void;
@@ -30,8 +49,10 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
   const systemBitmapCacheRef = useRef<Map<number, ImageBitmap>>(new Map());
   const pendingSystemLoadsRef = useRef<Set<number>>(new Set());
   const scoreEpochRef = useRef<number>(0);
+  const backgroundVideoRef = useRef<PreviewBackgroundVideo | null>(null);
 
   const [gpuError, setGpuError] = useState<string | null>(null);
+  const [backgroundError, setBackgroundError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [gpuReadyNonce, setGpuReadyNonce] = useState(0);
   const [textureReadyNonce, setTextureReadyNonce] = useState(0);
@@ -57,6 +78,8 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
   const syncPlaybackMicros = useProjectStore((s) => s.syncPlaybackMicros);
   const pausePlayback = useProjectStore((s) => s.pausePlayback);
 
+  const backgroundKind = project.visual.background.kind;
+  const backgroundVideoPath = backgroundKind === 'video' ? project.visual.background.sourcePath : '';
   const isPortrait = project.export.height > project.export.width;
   const previewW = isPortrait ? 1080 : 1920;
   const previewH = isPortrait ? 1920 : 1080;
@@ -188,37 +211,80 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
     }
   }, [verovioResult, scoreLayoutIndex, scoreBitmapVersion, gpuReadyNonce]);
 
-  // Upload background image texture when changed or once GPU initializes
   useEffect(() => {
-    let cancelled = false;
     const renderer = rendererRef.current;
     if (!renderer) return;
-    if (!backgroundImageBytes) {
-      renderer.setBackgroundImageBitmap(null);
-      setTextureReadyNonce((n) => n + 1);
-      return;
+    let cancelled = false;
+    renderer.setBackgroundImageBitmap(null);
+    setBackgroundError(null);
+
+    if (backgroundVideoPath) {
+      void openBackgroundVideo(backgroundVideoPath, window.fermata)
+        .then((video) => {
+          if (cancelled) {
+            video.dispose();
+            return;
+          }
+          backgroundVideoRef.current = { video, pending: false, requestedMicros: -1 };
+          setTextureReadyNonce((n) => n + 1);
+        })
+        .catch((err) => {
+          if (!cancelled) setBackgroundError((err as Error).message);
+        });
+    } else if (backgroundKind === 'image' && backgroundImageBytes) {
+      void rasterizeImageBytesToBitmap(backgroundImageBytes)
+        .then((bmp) => {
+          if (!cancelled) {
+            renderer.setBackgroundImageBitmap(bmp);
+            setTextureReadyNonce((n) => n + 1);
+          }
+          bmp.close();
+        })
+        .catch((err) => {
+          if (!cancelled) setBackgroundError(`Could not open background image: ${(err as Error).message}`);
+        });
     }
-    void rasterizeImageBytesToBitmap(backgroundImageBytes).then((bmp) => {
-      if (cancelled) {
-        bmp.close();
-        return;
-      }
-      renderer.setBackgroundImageBitmap(bmp);
-      bmp.close();
-      setTextureReadyNonce((n) => n + 1);
-    });
     return () => {
       cancelled = true;
+      backgroundVideoRef.current?.video.dispose();
+      backgroundVideoRef.current = null;
     };
-  }, [backgroundImageBytes, backgroundBitmapVersion, gpuReadyNonce]);
+  }, [backgroundKind, backgroundVideoPath, backgroundImageBytes, backgroundBitmapVersion, gpuReadyNonce]);
+
+  const requestVideoFrame = (renderer: WebGpuOffscreenRenderer, compMicros: number) => {
+    const playback = backgroundVideoRef.current;
+    if (!playback || playback.pending || playback.requestedMicros === compMicros) return;
+    playback.pending = true;
+    playback.requestedMicros = compMicros;
+    void playback.video.frameAt(compMicros)
+      .then((frame) => {
+        if (backgroundVideoRef.current !== playback) return;
+        playback.pending = false;
+        if (frame) renderer.setBackgroundVideoFrame(frame);
+        else renderer.setBackgroundImageBitmap(null);
+        if (!useProjectStore.getState().isPlaying) setTextureReadyNonce((n) => n + 1);
+      })
+      .catch((err) => {
+        if (backgroundVideoRef.current !== playback) return;
+        playback.video.dispose();
+        backgroundVideoRef.current = null;
+        renderer.setBackgroundImageBitmap(null);
+        setBackgroundError((err as Error).message);
+        setTextureReadyNonce((n) => n + 1);
+      });
+  };
 
   // Render helper shared for paused updates and rAF playback loop
   const drawFrameAt = (compMicros: number, dtSeconds: number) => {
     const renderer = rendererRef.current;
-    if (!renderer || !timeline) return;
+    if (!renderer) return;
+    requestVideoFrame(renderer, compMicros);
 
-    const effectiveTimeline =
-      project.tracks.length > 0 ? { ...timeline, tracks: project.tracks } : timeline;
+    const effectiveTimeline = !timeline
+      ? EMPTY_TIMELINE
+      : project.tracks.length > 0
+        ? { ...timeline, tracks: project.tracks }
+        : timeline;
 
     if (lastSeedRef.current !== project.visual.particles.seed) {
       lastSeedRef.current = project.visual.particles.seed;
@@ -266,12 +332,21 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
       }
     }
 
+    const visual = project.visual;
     renderer.renderFrame({
       timeline: effectiveTimeline,
       compositionMicros: compMicros,
       leadInMicros: timing.leadInMicros,
       dtSeconds,
-      visual: project.visual,
+      visual: timeline ? visual : {
+        ...visual,
+        layout: {
+          ...visual.layout,
+          score: { ...visual.layout.score, visible: false },
+          waterfall: { ...visual.layout.waterfall, visible: false },
+          keyboard: { ...visual.layout.keyboard, visible: false },
+        },
+      },
       particleState: particleStateRef.current,
       scoreFollowState: followState,
     });
@@ -279,7 +354,7 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
 
   // Single-frame render on paused scrub, texture uploads, or GPU init completion
   useEffect(() => {
-    if (!isPlaying && timeline) {
+    if (!isPlaying) {
       drawFrameAt(currentMicros, 0);
     }
   }, [
@@ -376,7 +451,7 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
         <canvas ref={canvasRef} className="h-full w-full block" />
 
         {!timeline && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#0B0D12]/90 px-6 text-center">
+          <div className={`absolute inset-0 flex flex-col items-center justify-center px-6 text-center ${backgroundVideoPath ? 'bg-[#0B0D12]/30' : 'bg-[#0B0D12]/90'}`}>
             <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-[#252D40] bg-[#141824] text-[#5BC0EB]">
               <FileMusic className="h-6 w-6" />
             </div>
@@ -428,7 +503,7 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
           </div>
         )}
 
-        {(scoreError || audioError || assetWarnings.length > 0) && (
+        {(scoreError || audioError || backgroundError || assetWarnings.length > 0) && (
           <div className="absolute bottom-3 left-3 right-3 flex flex-col gap-1.5">
             {scoreError && (
               <div className="rounded-md border border-rose-500/40 bg-rose-950/90 px-3 py-2 text-xs text-rose-200">
@@ -438,6 +513,11 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
             {audioError && (
               <div className="rounded-md border border-rose-500/40 bg-rose-950/90 px-3 py-2 text-xs text-rose-200">
                 {audioError}
+              </div>
+            )}
+            {backgroundError && (
+              <div role="alert" className="rounded-md border border-rose-500/40 bg-rose-950/90 px-3 py-2 text-xs text-rose-200">
+                {backgroundError}
               </div>
             )}
             {assetWarnings.length > 0 && (

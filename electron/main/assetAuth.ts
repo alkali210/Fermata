@@ -1,7 +1,7 @@
 import { realpath } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, relative, resolve } from 'node:path';
 
-export type ProjectAssetKind = 'score' | 'audio' | 'image' | 'soundfont';
+export type ProjectAssetKind = 'score' | 'audio' | 'image' | 'video' | 'soundfont';
 
 export interface ProjectAssetReference {
   rawRef: string;
@@ -25,12 +25,19 @@ interface ActiveProjectScope {
   assets: Map<string, ProjectAuthorizedEntry>;
 }
 
+export const BACKGROUND_VIDEO_EXTENSIONS: readonly string[] = ['.mp4', '.mov', '.webm'];
+
 const ALLOWED_EXTENSIONS: Record<ProjectAssetKind, readonly string[]> = {
   score: ['.musicxml', '.xml', '.mxl'],
   audio: ['.wav', '.mp3', '.flac', '.ogg', '.m4a'],
   image: ['.png', '.jpg', '.jpeg', '.webp'],
+  video: BACKGROUND_VIDEO_EXTENSIONS,
   soundfont: ['.sf2', '.sf3'],
 };
+
+export function isBackgroundVideoPath(filePath: string): boolean {
+  return BACKGROUND_VIDEO_EXTENSIONS.includes(extname(filePath).toLowerCase());
+}
 
 export function normalizePathKey(filePath: string): string {
   const resolved = resolve(filePath);
@@ -83,6 +90,9 @@ export function extractProjectAssetRefs(rawJson: string): ProjectAssetReference[
         !hasNonEmptyString(bgObj['bytesBase64'])
       ) {
         refs.push({ rawRef: bgObj['sourcePath'], kind: 'image' });
+      }
+      if (bgObj['kind'] === 'video' && hasNonEmptyString(bgObj['sourcePath'])) {
+        refs.push({ rawRef: bgObj['sourcePath'], kind: 'video' });
       }
     }
   }

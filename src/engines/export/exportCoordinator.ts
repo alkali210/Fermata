@@ -5,6 +5,7 @@ import { resolveCompositionTiming } from '@core/model/timing';
 import { createParticleSystemState } from '@core/model/visualState';
 import { clampTrimRange } from '@core/time/clock';
 import { prepareExportAudioPcm, type StereoPcmData } from '@engines/audio/playbackEngine';
+import { openBackgroundVideo, type BackgroundVideo } from '@engines/renderer/backgroundVideo';
 import { WebGpuOffscreenRenderer } from '@engines/renderer/offscreenRenderer';
 import { initializeWebGpuContext } from '@engines/renderer/webgpuContext';
 import { syncMuseScoreTimemap } from '@engines/score/museScorePerformance';
@@ -194,6 +195,8 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
 
   let vrvResult: VerovioRenderResult | null = null;
   let bgBitmap: ImageBitmap | null = null;
+  let backgroundVideo: BackgroundVideo | null = null;
+  const disposeBackgroundVideo = () => backgroundVideo?.dispose();
   let scoreLayoutIndex: ScoreLayoutIndex | null = null;
   const systemBitmaps = new BoundedBitmapCache<number, ImageBitmap>(4, 48 * 1024 * 1024);
   const systemBitmapMaxWidth = Math.max(1280, Math.min(4096, width));
@@ -217,6 +220,13 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
   try {
     throwIfExportAborted(params.signal);
 
+    const background = snapshotProject.visual.background;
+    if (background.kind === 'video' && background.sourcePath) {
+      backgroundVideo = await openBackgroundVideo(background.sourcePath, window.fermata);
+      throwIfExportAborted(params.signal);
+      params.signal?.addEventListener('abort', disposeBackgroundVideo, { once: true });
+    }
+
     if (params.rawScoreXml && snapshotProject.visual.layout.score.visible) {
       vrvResult = await renderProjectScore(params.rawScoreXml, snapshotProject);
       throwIfExportAborted(params.signal);
@@ -229,7 +239,7 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
       }
     }
 
-    if (snapshotProject.visual.background.kind === 'image' && params.backgroundImageBytes) {
+    if (background.kind === 'image' && params.backgroundImageBytes) {
       bgBitmap = await rasterizeImageBytesToBitmap(params.backgroundImageBytes);
       throwIfExportAborted(params.signal);
       renderer.setBackgroundImageBitmap(bgBitmap);
@@ -274,6 +284,13 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
           }
         }
 
+        if (backgroundVideo) {
+          const frame = await backgroundVideo.frameAt(compositionMicros);
+          throwIfExportAborted(params.signal);
+          if (frame) renderer.setBackgroundVideoFrame(frame);
+          else renderer.setBackgroundImageBitmap(null);
+        }
+
         renderer.renderFrame({
           timeline: snapshotTimeline,
           compositionMicros,
@@ -286,6 +303,8 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
       },
     });
   } finally {
+    params.signal?.removeEventListener('abort', disposeBackgroundVideo);
+    disposeBackgroundVideo();
     systemBitmaps.clear();
     bgBitmap?.close();
     renderer.destroy();

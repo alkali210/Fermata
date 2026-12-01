@@ -3,7 +3,8 @@ import { type FileHandle, mkdir, open, readFile, rename, rm, writeFile } from 'n
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { WindowsPlatformAdapter } from './platform/windowsAdapter';
-import { ProjectAssetAuthorizer } from './assetAuth';
+import { BACKGROUND_VIDEO_EXTENSIONS, isBackgroundVideoPath, ProjectAssetAuthorizer } from './assetAuth';
+import { getBackgroundVideoInfo, readBackgroundVideoRange } from './backgroundVideoFile';
 import { convertMuseScore } from './museScoreImport';
 import type { OpenFileKind } from '../preload/index';
 
@@ -55,6 +56,19 @@ const FILE_FILTERS: Record<OpenFileKind, FileFilter[]> = {
   project: [{ name: 'Fermata Project', extensions: ['fermata.json', 'json'] }],
   preset: [{ name: 'Fermata Visual Preset', extensions: ['preset.json', 'json'] }],
 };
+
+const BACKGROUND_VIDEO_FILTERS: FileFilter[] = [{
+  name: 'Video Files',
+  extensions: BACKGROUND_VIDEO_EXTENSIONS.map((extension) => extension.slice(1)),
+}];
+
+async function chooseOpenFile(event: IpcMainInvokeEvent, filters: FileFilter[]): Promise<string | null> {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const options: Electron.OpenDialogOptions = { properties: ['openFile'], filters };
+  const res = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+  const selectedPath = res.filePaths[0];
+  return res.canceled || !selectedPath ? null : resolve(selectedPath);
+}
 
 function getAppRoot(): string {
   return resolve(app.getAppPath());
@@ -136,15 +150,11 @@ function registerIpcHandlers(
 
   ipcMain.handle('fermata:open-file', async (event, kind: OpenFileKind) => {
     assertAuthorizedSender(event);
-    const win = BrowserWindow.fromWebContents(event.sender) ?? undefined;
-    const filters = FILE_FILTERS[kind] ?? [];
-    const res = win
-      ? await dialog.showOpenDialog(win, { properties: ['openFile'], filters })
-      : await dialog.showOpenDialog({ properties: ['openFile'], filters });
-    if (res.canceled || res.filePaths.length === 0) {
-      return null;
+    const filePath = await chooseOpenFile(event, FILE_FILTERS[kind] ?? []);
+    if (filePath === null) return null;
+    if (isBackgroundVideoPath(filePath)) {
+      throw new Error('Use the background video picker to open video files');
     }
-    const filePath = resolve(res.filePaths[0]!);
     const buf = await readFile(filePath);
     assetAuthorizer.authorizeUserPickedPath(filePath);
     if (kind === 'project') {
@@ -155,6 +165,27 @@ function registerIpcHandlers(
       fileName: basename(filePath),
       bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
     };
+  });
+
+  ipcMain.handle('fermata:choose-background-video', async (event) => {
+    assertAuthorizedSender(event);
+    const filePath = await chooseOpenFile(event, BACKGROUND_VIDEO_FILTERS);
+    if (filePath === null) return null;
+    if (!isBackgroundVideoPath(filePath)) {
+      throw new Error('Background videos must be MP4, MOV, or WebM files');
+    }
+    assetAuthorizer.authorizeUserPickedPath(filePath);
+    return filePath;
+  });
+
+  ipcMain.handle('fermata:get-background-video-info', (event, filePath: string) => {
+    assertAuthorizedSender(event);
+    return getBackgroundVideoInfo(assetAuthorizer, filePath);
+  });
+
+  ipcMain.handle('fermata:read-background-video-range', (event, filePath: string, start: number, end: number) => {
+    assertAuthorizedSender(event);
+    return readBackgroundVideoRange(assetAuthorizer, filePath, start, end);
   });
 
   ipcMain.handle('fermata:convert-musescore', async (event, bytes: Uint8Array) => {
@@ -175,6 +206,14 @@ function registerIpcHandlers(
         filePath: auth.resolvedPath,
         missing: false,
         error: auth.error,
+      };
+    }
+    if (isBackgroundVideoPath(auth.resolvedPath)) {
+      return {
+        ok: false,
+        filePath: auth.resolvedPath,
+        missing: false,
+        error: 'Background videos can only be read in byte ranges',
       };
     }
     try {

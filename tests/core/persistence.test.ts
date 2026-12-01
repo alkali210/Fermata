@@ -52,6 +52,20 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     expect(restoredPreset.score.backplate.enabled).toBe(true);
   });
 
+  it('round-trips video backgrounds as linked assets in projects and presets', () => {
+    const doc = createDefaultProjectDocument('Video backdrop');
+    const background = {
+      kind: 'video' as const,
+      sourcePath: '素材/背景.webm',
+      fit: 'contain' as const,
+      dimOpacity: 0.22,
+      blurPx: 4,
+    };
+    doc.visual.background = background;
+    expect(parseProjectDocument(serializeProjectDocument(doc)).visual.background).toEqual(background);
+    expect(parseVisualPreset(serializeVisualPreset(doc.visual)).background).toEqual(background);
+  });
+
   it('requires converted notation for MuseScore projects and retains their imported playback assets', () => {
     const doc = createDefaultProjectDocument('MuseScore piece');
     doc.score = {

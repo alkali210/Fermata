@@ -9,7 +9,8 @@
 - Drag the empty area of the top bar to reposition the window, double-click it to maximize/restore, or use the top-right window controls (`Minimize`, `Maximize`, `Close`).
 
 ## 2. Styling the Stage & Score
-- **Stage tab:** Toggle visibility of the Score, Waterfall, and Keyboard zones, adjust keyboard height and zone gaps/padding, and select a **Solid**, **Linear**, **Radial**, or **Image** background. You can drag and drop `.png`/`.jpg`/`.webp` images onto the preview and smooth them cleanly with the **Background blur** slider.
+- **Stage tab:** Toggle Score, Waterfall, and Keyboard zones and adjust their layout. Under **Background**, select **Solid**, **Linear**, **Radial**, **Image**, or **Video**. Images and videos support **Cover / Contain**, **Dim overlay**, and **Background blur**. You can also drop `.png`/`.jpg`/`.webp` images onto the preview.
+  - Choose a local `.mp4`, `.mov`, or `.webm` video. It loops from the beginning of the project timeline and stays synchronized when you scrub or export a trimmed section. Its audio is not used. Fermata saves a link to the video in the project, so keep the video file available.
 - **Score tab:** Toggle dark-mode ink inversion, customize notation color, **Zoom scale**, **Vertical position**, active-note highlight color (highlights only vector notehead strokes), staff-clamped playback cursor line, **Fade on line change**, and an optional frosted-glass translucent backplate.
 - **Notes tab:** Toggle individual staff visibility (`Eye`) independently from audio muting (`Speaker`), customize per-hand colors, fall speed, rounded corners, emissive glow, key-strike pulse, hit-line beam, and sustain pedal bar.
 - **FX tab:** Configure deterministic, seek-consistent key-strike particles (spark streaks, bokeh orbs, diamond glints; count, velocity sensitivity, size, speed, gravity, damping, dual-tone palette) and HDR Bloom (threshold, intensity, radius).

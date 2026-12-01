@@ -153,9 +153,10 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
         <div className="app-no-drag flex items-center gap-1 pr-2">
           <button
             type="button"
+            disabled={isExporting}
             onClick={() => void handleOpenProject()}
             title="Open project JSON"
-            className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[#9BA4B8] transition hover:bg-[#1B202D] hover:text-[#ECEFF7]"
+            className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[#9BA4B8] transition hover:bg-[#1B202D] hover:text-[#ECEFF7] disabled:opacity-50"
           >
             <FileAudio className="h-3.5 w-3.5" />
             Open project

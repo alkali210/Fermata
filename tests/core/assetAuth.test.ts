@@ -1,8 +1,9 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { ProjectAssetAuthorizer } from '../../electron/main/assetAuth';
+import { getBackgroundVideoInfo, readBackgroundVideoRange } from '../../electron/main/backgroundVideoFile';
 
 describe('Project-scoped asset read authorization (PRJ-01 / security)', () => {
   it('resolves relative asset paths strictly against the project directory rather than process.cwd()', async () => {
@@ -109,5 +110,73 @@ describe('Project-scoped asset read authorization (PRJ-01 / security)', () => {
       await rm(projectDir, { recursive: true, force: true });
       await rm(outsideDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Background video file access', () => {
+  it('requires approval for external project videos and rechecks authorization on each read', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'fermata-video-auth-'));
+    try {
+      const videoPath = join(dir, 'external.mp4');
+      const projectPath = join(dir, 'project', 'song.fermata.json');
+      await writeFile(videoPath, Uint8Array.of(10, 20));
+      const json = JSON.stringify({
+        visual: { background: { kind: 'video', sourcePath: videoPath } },
+      });
+      let approved = false;
+      const confirmExternalAssets = vi.fn(async () => approved);
+      const authorizer = new ProjectAssetAuthorizer({ confirmExternalAssets });
+
+      await authorizer.activateProject(projectPath, json);
+      expect(confirmExternalAssets).toHaveBeenLastCalledWith(projectPath, [
+        { rawRef: videoPath, resolvedPath: videoPath, kind: 'video' },
+      ]);
+      await expect(getBackgroundVideoInfo(authorizer, videoPath)).rejects.toThrow('not authorized');
+      await expect(readBackgroundVideoRange(authorizer, videoPath, 0, 1)).rejects.toThrow('not authorized');
+
+      approved = true;
+      await authorizer.activateProject(projectPath, json);
+      await expect(getBackgroundVideoInfo(authorizer, videoPath)).resolves.toEqual({ filePath: videoPath, size: 2 });
+
+      await authorizer.activateProject(join(dir, 'other.fermata.json'), '{}');
+      await expect(readBackgroundVideoRange(authorizer, videoPath, 0, 1)).rejects.toThrow('not authorized');
+      authorizer.authorizeUserPickedPath(videoPath);
+      await expect(readBackgroundVideoRange(authorizer, videoPath, 0, 1)).resolves.toEqual(Uint8Array.of(10));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reads exact bounded byte ranges from project-relative videos', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'fermata-video-range-'));
+    try {
+      const videoName = 'backdrop.WEBM';
+      const authorizer = new ProjectAssetAuthorizer();
+      await authorizer.activateProject(join(dir, 'song.fermata.json'), JSON.stringify({
+        visual: { background: { kind: 'video', sourcePath: videoName } },
+      }));
+      await expect(getBackgroundVideoInfo(authorizer, videoName)).rejects.toThrow(`Missing background video: ${videoName}`);
+
+      await writeFile(join(dir, videoName), Uint8Array.of(0, 10, 20, 30, 40));
+      await expect(getBackgroundVideoInfo(authorizer, videoName)).resolves.toEqual({ filePath: join(dir, videoName), size: 5 });
+      await expect(readBackgroundVideoRange(authorizer, videoName, 1, 4)).resolves.toEqual(Uint8Array.of(10, 20, 30));
+      await expect(readBackgroundVideoRange(authorizer, videoName, 4, 5)).resolves.toEqual(Uint8Array.of(40));
+      await expect(readBackgroundVideoRange(authorizer, videoName, 5, 5)).resolves.toEqual(new Uint8Array());
+      await expect(readBackgroundVideoRange(authorizer, videoName, 4, 6)).rejects.toThrow('exceeds file size');
+      await expect(readBackgroundVideoRange(authorizer, videoName, 0, 8 * 1024 * 1024 + 1)).rejects.toThrow('8 MiB');
+      for (const [start, end] of [[-1, 1], [0.5, 1], [2, 1], [0, NaN], [0, Number.MAX_SAFE_INTEGER + 1]]) {
+        await expect(readBackgroundVideoRange(authorizer, videoName, start!, end!)).rejects.toThrow('Invalid');
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects unsupported formats even if the path was granted by another picker', async () => {
+    const filePath = resolve('not-a-video.txt');
+    const authorizer = new ProjectAssetAuthorizer();
+    authorizer.authorizeUserPickedPath(filePath);
+    await expect(getBackgroundVideoInfo(authorizer, filePath)).rejects.toThrow('MP4, MOV, or WebM');
+    await expect(readBackgroundVideoRange(authorizer, filePath, 0, 1)).rejects.toThrow('MP4, MOV, or WebM');
   });
 });

@@ -24,18 +24,19 @@ interface GradientStop {
   colorHex: string;
 }
 
+interface MediaBackground {
+  sourcePath: string;
+  fit: 'cover' | 'contain';
+  dimOpacity: number;
+  blurPx: number;
+}
+
 export type BackgroundConfig =
   | { kind: 'solid'; colorHex: string }
   | { kind: 'linear-gradient'; angleDegrees: number; stops: GradientStop[] }
   | { kind: 'radial-gradient'; stops: GradientStop[] }
-  | {
-      kind: 'image';
-      sourcePath: string;
-      bytesBase64?: string;
-      fit: 'cover' | 'contain';
-      dimOpacity: number;
-      blurPx: number;
-    };
+  | (MediaBackground & { kind: 'image'; bytesBase64?: string })
+  | (MediaBackground & { kind: 'video' });
 
 export interface ScoreVisualConfig {
   colorHex: string;

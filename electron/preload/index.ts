@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
+import type { BackgroundVideoFileAccess } from '../../src/core/interfaces/backgroundVideoFileAccess';
 
 export interface ExportStreamOpenResult {
   streamId: string;
@@ -31,7 +32,7 @@ export type AuthorizedReadResult =
   | { ok: true; filePath: string; fileName: string; bytes: Uint8Array }
   | { ok: false; filePath: string; missing: boolean; error: string };
 
-export interface FermataBridge {
+export interface FermataBridge extends BackgroundVideoFileAccess {
   readonly platform: string;
   getP0Config(): Promise<{
     verifyReportPath: string | null;
@@ -43,6 +44,7 @@ export interface FermataBridge {
   readProjectFile(relativePath: string): Promise<Uint8Array>;
   writeJsonFile(targetPath: string, data: unknown): Promise<void>;
   openFile(kind: OpenFileKind): Promise<OpenedFileResult | null>;
+  chooseBackgroundVideo(): Promise<string | null>;
   convertMuseScore(bytes: Uint8Array): Promise<MuseScoreConversion>;
   getPathForFile(file: File): string;
   readAuthorizedFile(filePath: string): Promise<AuthorizedReadResult>;
@@ -79,6 +81,10 @@ const api: FermataBridge = {
   writeJsonFile: (targetPath: string, data: unknown) =>
     ipcRenderer.invoke('fermata:write-json-file', targetPath, data),
   openFile: (kind: OpenFileKind) => ipcRenderer.invoke('fermata:open-file', kind),
+  chooseBackgroundVideo: () => ipcRenderer.invoke('fermata:choose-background-video'),
+  getBackgroundVideoInfo: (filePath) => ipcRenderer.invoke('fermata:get-background-video-info', filePath),
+  readBackgroundVideoRange: (filePath, start, end) =>
+    ipcRenderer.invoke('fermata:read-background-video-range', filePath, start, end),
   convertMuseScore: (bytes) => ipcRenderer.invoke('fermata:convert-musescore', bytes),
   getPathForFile: (file: File) => {
     try {
