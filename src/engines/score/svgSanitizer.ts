@@ -69,16 +69,21 @@ svg .system,
 svg .measure,
 svg .staff,
 svg .layer {
-  color: var(--fermata-score-ink);
+  color: var(--fermata-score-ink) !important;
 }
 svg path,
-svg rect:not([fill="none"]),
+svg rect:not([fill="none"]):not([fill="transparent"]),
 svg polygon,
 svg polyline,
 svg circle,
 svg ellipse,
 svg use {
   fill: currentColor;
+}
+svg .bounding-box,
+svg .bounding-box rect {
+  fill: transparent !important;
+  stroke: none !important;
 }
 svg path[stroke],
 svg line,
