@@ -13,6 +13,7 @@ import type {
   ExportResult,
   VideoExporter,
 } from '@core/interfaces/videoExporter';
+import { resolveCompositionTiming } from '@core/model/timing';
 import { clampTrimRange, computeExportFrameCount, frameIndexToMicros } from '@core/time/clock';
 import { rationalToNumber } from '@core/time/rational';
 import { ensureAacEncoderReady, selectHardwareAcceleration } from './codecProbe';
@@ -52,10 +53,11 @@ export class WebCodecsMediabunnyExporter implements VideoExporter {
     const fpsNumber = rationalToNumber(expCfg.fps);
     const frameDurationSec = 1 / fpsNumber;
 
+    const timing = resolveCompositionTiming(project, timeline);
     const trim = clampTrimRange(
       project.trim.startMicros,
-      project.trim.endMicros ?? timeline.durationMicros,
-      timeline.durationMicros,
+      project.trim.endMicros ?? timing.totalDurationMicros,
+      timing.totalDurationMicros,
     );
     const totalFrames =
       this.options.overrideFrameCount ??

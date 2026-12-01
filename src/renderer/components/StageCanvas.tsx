@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, FileMusic, ImagePlus, Sparkles } from 'lucide-react';
 import { createParticleSystemState, type ParticleSystemState } from '@core/model/visualState';
+import { resolveCompositionTiming } from '@core/model/timing';
 import { asCompositionMicros } from '@core/time/clock';
 import { rasterizeImageBytesToBitmap, rasterizeSvgToImageBitmap } from '@engines/export/exportCoordinator';
 import { WebGpuOffscreenRenderer } from '@engines/renderer/offscreenRenderer';
@@ -167,11 +168,13 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
       return;
     }
 
+    const latestState = useProjectStore.getState();
+    const initialTiming = resolveCompositionTiming(latestState.project, timeline);
     const initialState = evaluateScoreStateAt(
       scoreLayoutIndex,
       timeline,
-      asCompositionMicros(useProjectStore.getState().currentMicros),
-      useProjectStore.getState().project.visual.score.smoothScroll,
+      asCompositionMicros(latestState.currentMicros - initialTiming.leadInMicros),
+      latestState.project.visual.score.smoothScroll,
     );
     const sysIdx = initialState.currentSystemIndex;
     activeSystemIdxRef.current = sysIdx;
@@ -227,11 +230,12 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
       particleStateRef.current = createParticleSystemState(project.visual.particles.seed);
     }
 
+    const timing = resolveCompositionTiming(project, effectiveTimeline);
     const followState = scoreLayoutIndex
       ? evaluateScoreStateAt(
           scoreLayoutIndex,
           effectiveTimeline,
-          asCompositionMicros(compMicros),
+          asCompositionMicros(compMicros - timing.leadInMicros),
           project.visual.score.smoothScroll,
         )
       : undefined;
@@ -264,6 +268,7 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
     renderer.renderFrame({
       timeline: effectiveTimeline,
       compositionMicros: compMicros,
+      leadInMicros: timing.leadInMicros,
       dtSeconds,
       visual: project.visual,
       particleState: particleStateRef.current,
@@ -294,6 +299,7 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
     if (!isPlaying || !timeline) return;
     let rafId = 0;
     let lastWallMs = performance.now();
+    const totalDurationMicros = resolveCompositionTiming(project, timeline).totalDurationMicros;
 
     const tick = (nowMs: number) => {
       const dtSec = Math.min(0.05, Math.max(0.001, (nowMs - lastWallMs) / 1000));
@@ -302,7 +308,7 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
       syncPlaybackMicros(compMicros);
       drawFrameAt(compMicros, dtSec);
 
-      if (compMicros >= timeline.durationMicros) {
+      if (compMicros >= totalDurationMicros) {
         pausePlayback();
         return;
       }

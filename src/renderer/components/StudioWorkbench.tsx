@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { strToU8, zipSync } from 'fflate';
 import { parseProjectDocument, serializeProjectDocument } from '@core/model/persistence';
+import { resolveCompositionTiming } from '@core/model/timing';
 import { asCompositionMicros } from '@core/time/clock';
 import { useProjectStore } from '../store/useProjectStore';
 import { InspectorPanel, type InspectorTabId } from './InspectorPanel';
@@ -78,7 +79,9 @@ export function StudioWorkbench() {
         redo();
       } else if (e.code === 'Home') {
         e.preventDefault();
-        seekToMicros(useProjectStore.getState().project.trim.startMicros);
+        const st = useProjectStore.getState();
+        const maxUs = resolveCompositionTiming(st.project, st.timeline).totalDurationMicros;
+        seekToMicros(Math.min(st.project.trim.startMicros, maxUs));
       }
     };
 

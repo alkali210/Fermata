@@ -77,6 +77,8 @@ export async function prepareExportAudioPcm(params: {
   audioConfig: AudioConfig;
   trimStartMicros: number;
   trimEndMicros: number;
+  leadInMicros?: number;
+  tailSeconds?: number;
   soundBankBuffer?: ArrayBuffer;
   externalPcm?: StereoPcmData;
   signal?: AbortSignal;
@@ -90,6 +92,8 @@ export async function prepareExportAudioPcm(params: {
     externalPcm,
     signal,
   } = params;
+  const leadInMs = (params.leadInMicros ?? 0) / 1000;
+  const synthTailSec = Math.max(0.6, Math.min(5, params.tailSeconds ?? 0.6));
 
   if (signal?.aborted) {
     const err = new Error('Export audio preparation aborted');
@@ -120,7 +124,7 @@ export async function prepareExportAudioPcm(params: {
       sampleRate: targetSampleRate,
       trimStartMicros,
       trimEndMicros,
-      offsetMs: audioConfig.audioOffsetMs,
+      offsetMs: audioConfig.audioOffsetMs + leadInMs,
       gain: audioConfig.volume,
     });
   }
@@ -128,7 +132,7 @@ export async function prepareExportAudioPcm(params: {
   const synthResult = await renderTimelineOfflinePcm(timeline, {
     sampleRate: targetSampleRate,
     soundBankBuffer,
-    tailSeconds: 0.6,
+    tailSeconds: synthTailSec,
     masterGain: 1.0,
     signal,
   });
@@ -144,7 +148,7 @@ export async function prepareExportAudioPcm(params: {
     sampleRate: synthResult.sampleRate,
     trimStartMicros,
     trimEndMicros,
-    offsetMs: 0,
+    offsetMs: leadInMs,
     gain: audioConfig.volume,
   });
 }
@@ -252,6 +256,7 @@ export class PlaybackAudioEngine {
     timeline: TimelineIR,
     soundBankBuffer?: ArrayBuffer,
     cacheKey = 'default',
+    tailSeconds = 0.6,
   ): Promise<AudioBuffer> {
     if (this.synthBuffer && this.synthCacheKey === cacheKey) {
       return this.synthBuffer;
@@ -261,7 +266,7 @@ export class PlaybackAudioEngine {
     const rendered = await this.renderOfflineFn(timeline, {
       sampleRate: ctx.sampleRate,
       soundBankBuffer,
-      tailSeconds: 0.6,
+      tailSeconds: Math.max(0.6, Math.min(5, tailSeconds)),
     });
     const buf = ctx.createBuffer(2, rendered.channels[0].length, rendered.sampleRate);
     buf.getChannelData(0).set(rendered.channels[0]);
@@ -279,11 +284,14 @@ export class PlaybackAudioEngine {
     timeline: TimelineIR;
     soundBankBuffer?: ArrayBuffer;
     synthCacheKey: string;
+    leadInMicros?: number;
+    tailSeconds?: number;
   }): Promise<void> {
     const requestId = ++this.playRequestId;
     this.stopSourceOnly();
 
     const { startCompMicros, audioConfig, timeline, soundBankBuffer, synthCacheKey } = params;
+    const leadInMs = (params.leadInMicros ?? 0) / 1000;
     this.playOriginCompMicros = startCompMicros;
     this.playOriginPerfMs = performance.now();
 
@@ -310,10 +318,15 @@ export class PlaybackAudioEngine {
 
       if (audioConfig.source === 'external') {
         bufferToPlay = this.externalBuffer;
-        offsetMs = audioConfig.audioOffsetMs;
+        offsetMs = audioConfig.audioOffsetMs + leadInMs;
       } else {
-        bufferToPlay = await this.ensureSynthBuffer(timeline, soundBankBuffer, synthCacheKey);
-        offsetMs = 0;
+        bufferToPlay = await this.ensureSynthBuffer(
+          timeline,
+          soundBankBuffer,
+          synthCacheKey,
+          params.tailSeconds ?? 0.6,
+        );
+        offsetMs = leadInMs;
       }
     } catch (err) {
       if (requestId !== this.playRequestId) {

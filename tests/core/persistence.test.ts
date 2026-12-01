@@ -17,6 +17,11 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     const doc = createDefaultProjectDocument('Nocturne Op.9');
     doc.audio.audioOffsetMs = -42;
     doc.visual.bloom.intensity = 1.15;
+    doc.visual.waterfall.noteStyle = 'glossy';
+    doc.visual.waterfall.keyboard.whiteKeyColorHex = '#DCE6F8';
+    doc.visual.waterfall.keyboard.blackKeyColorHex = '#241B35';
+    doc.visual.waterfall.keyboard.opacity = 0.65;
+    doc.timing = { autoLeadIn: false, leadInSeconds: 1.5, tailSeconds: 2.5 };
     doc.visual.background = {
       kind: 'linear-gradient',
       angleDegrees: 135,
@@ -32,6 +37,11 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     expect(restored.title).toBe('Nocturne Op.9');
     expect(restored.audio.audioOffsetMs).toBe(-42);
     expect(restored.visual.bloom.intensity).toBe(1.15);
+    expect(restored.visual.waterfall.noteStyle).toBe('glossy');
+    expect(restored.visual.waterfall.keyboard.whiteKeyColorHex).toBe('#DCE6F8');
+    expect(restored.visual.waterfall.keyboard.blackKeyColorHex).toBe('#241B35');
+    expect(restored.visual.waterfall.keyboard.opacity).toBe(0.65);
+    expect(restored.timing).toEqual({ autoLeadIn: false, leadInSeconds: 1.5, tailSeconds: 2.5 });
     expect(restored.visual.background.kind).toBe('linear-gradient');
 
     const preset = createDefaultVisualPreset();
@@ -52,6 +62,12 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     expect(merged.name).toBe('Minimal');
     expect(merged.bloom.intensity).toBe(0.35);
     expect(merged.bloom.threshold).toBe(createDefaultVisualPreset().bloom.threshold);
+    expect(merged.waterfall.noteStyle).toBe('flat');
+    expect(merged.waterfall.keyboard.opacity).toBe(1);
+
+    const legacyProject = parseProjectDocument(JSON.stringify({ schemaVersion: 1, title: 'Legacy' }));
+    expect(legacyProject.timing).toEqual({ autoLeadIn: true, leadInSeconds: 2.0, tailSeconds: 2.0 });
+    expect(legacyProject.visual.waterfall.noteStyle).toBe('flat');
 
     expect(() => parseProjectDocument('{not-json')).toThrow(/Invalid project JSON/i);
     expect(() =>
@@ -76,6 +92,51 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
         }),
       ),
     ).toThrow(/minMidiPitch/i);
+
+    expect(() =>
+      parseVisualPreset(
+        JSON.stringify({
+          schemaVersion: 1,
+          waterfall: { keyboard: { opacity: 1.5 } },
+        }),
+      ),
+    ).toThrow(/opacity/i);
+
+    expect(() =>
+      parseVisualPreset(
+        JSON.stringify({
+          schemaVersion: 1,
+          waterfall: { keyboard: { opacity: -0.1 } },
+        }),
+      ),
+    ).toThrow(/opacity/i);
+
+    expect(() =>
+      parseVisualPreset(
+        JSON.stringify({
+          schemaVersion: 1,
+          waterfall: { noteStyle: 'beveled' },
+        }),
+      ),
+    ).toThrow(/noteStyle/i);
+
+    expect(() =>
+      parseProjectDocument(
+        JSON.stringify({
+          schemaVersion: 1,
+          timing: { tailSeconds: -0.5 },
+        }),
+      ),
+    ).toThrow(/tailSeconds/i);
+
+    expect(() =>
+      parseProjectDocument(
+        JSON.stringify({
+          schemaVersion: 1,
+          timing: { leadInSeconds: 31 },
+        }),
+      ),
+    ).toThrow(/leadInSeconds/i);
 
     expect(() =>
       parseProjectDocument(

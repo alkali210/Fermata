@@ -1,4 +1,5 @@
 import { Pause, Play, RotateCcw } from 'lucide-react';
+import { resolveCompositionTiming } from '@core/model/timing';
 import { asCompositionMicros } from '@core/time/clock';
 import { useProjectStore } from '../store/useProjectStore';
 
@@ -18,9 +19,10 @@ export function TransportBar() {
   const seekToMicros = useProjectStore((s) => s.seekToMicros);
   const updateProject = useProjectStore((s) => s.updateProject);
 
-  const durationUs = timeline?.durationMicros ?? 0;
-  const trimStartUs = project.trim.startMicros;
-  const trimEndUs = project.trim.endMicros ?? durationUs;
+  const timing = resolveCompositionTiming(project, timeline);
+  const durationUs = timing.totalDurationMicros;
+  const trimStartUs = Math.min(project.trim.startMicros, durationUs);
+  const trimEndUs = Math.min(project.trim.endMicros ?? durationUs, durationUs);
 
   return (
     <footer className="flex min-h-[70px] shrink-0 flex-wrap items-center gap-3 border-t border-[#222838] bg-[#11141C] px-3 py-1.5 select-none">
@@ -99,7 +101,7 @@ export function TransportBar() {
               onChange={(e) => {
                 const v = Number(e.target.value);
                 updateProject((d) => {
-                  d.trim.endMicros = asCompositionMicros(v);
+                  d.trim.endMicros = v >= durationUs - 10_000 ? null : asCompositionMicros(v);
                 }, false);
               }}
               className="h-1 w-16 xl:w-24 cursor-pointer accent-[#E8B86D]"

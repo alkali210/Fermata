@@ -1,6 +1,11 @@
 @import "tailwindcss";
 
 @layer base {
+  :root,
+  html {
+    color-scheme: dark;
+  }
+
   html,
   body,
   #root {
@@ -10,6 +15,35 @@
     background-color: #09090b;
     color: #f4f4f5;
     font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.24) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: rgba(148, 163, 184, 0.22);
+    border-radius: 9999px;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(148, 163, 184, 0.44);
+  }
+
+  *::-webkit-scrollbar-button,
+  *::-webkit-scrollbar-corner {
+    display: none;
+    background: transparent;
   }
 }
 

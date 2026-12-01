@@ -8,6 +8,7 @@ import {
   type VisualPreset,
 } from '@core/model/project';
 import type { TimelineIR } from '@core/model/timeline';
+import { resolveCompositionTiming } from '@core/model/timing';
 import { asCompositionMicros } from '@core/time/clock';
 import { FPS_30, FPS_60 } from '@core/time/rational';
 import { PlaybackAudioEngine } from '@engines/audio/playbackEngine';
@@ -122,7 +123,8 @@ function getEffectiveTimeline(timeline: TimelineIR | null, project: ProjectDocum
 
 function computeSynthCacheKey(project: ProjectDocument, sfName: string): string {
   const muteKey = project.tracks.map((t) => `${t.id}:${t.muted ? 1 : 0}`).join(',');
-  return `${project.title}|${sfName}|${muteKey}`;
+  const tailTenths = Math.round(Math.max(0.6, Math.min(5, project.timing.tailSeconds)) * 10);
+  return `${project.title}|${sfName}|${muteKey}|t${tailTenths}`;
 }
 
 export const useProjectStore = create<ProjectStoreState>((set, get) => ({
@@ -188,7 +190,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         tracks: structuredClone(imported.timelineIR.tracks),
         trim: {
           startMicros: asCompositionMicros(0),
-          endMicros: asCompositionMicros(imported.timelineIR.durationMicros),
+          endMicros: null,
         },
       };
 
@@ -436,7 +438,10 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         isPlaying: false,
         past: [],
         future: [],
-        currentMicros: doc.trim.startMicros,
+        currentMicros: Math.min(
+          doc.trim.startMicros,
+          imported ? resolveCompositionTiming(nextDoc, imported.timelineIR).totalDurationMicros : 0,
+        ),
         scoreBitmapVersion: s.scoreBitmapVersion + 1,
         backgroundBitmapVersion: s.backgroundBitmapVersion + 1,
         previewSeekNonce: s.previewSeekNonce + 1,
@@ -530,6 +535,9 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     if (isNowPortrait !== wasPortrait) {
       void get().rerenderVerovioScore();
     }
+    if (get().isPlaying && get().project.timing.autoLeadIn) {
+      void get().resyncLiveAudio();
+    }
   },
 
   setFpsPreset: (fps) => {
@@ -608,6 +616,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
 
     const reqSeq = ++playActionSeq;
     const currentPos = sharedAudioEngine.pause();
+    const timing = resolveCompositionTiming(project, effective);
     set({ currentMicros: currentPos, audioError: null });
     try {
       await sharedAudioEngine.play({
@@ -616,6 +625,8 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         timeline: effective,
         soundBankBuffer: soundFontBuffer ?? undefined,
         synthCacheKey: computeSynthCacheKey(project, soundFontName ?? 'none'),
+        leadInMicros: timing.leadInMicros,
+        tailSeconds: timing.tailMicros / 1_000_000,
       });
     } catch (err) {
       if (reqSeq !== playActionSeq) return;
@@ -640,7 +651,8 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     }
 
     const reqSeq = ++playActionSeq;
-    const startUs = currentMicros >= effective.durationMicros ? 0 : currentMicros;
+    const timing = resolveCompositionTiming(project, effective);
+    const startUs = currentMicros >= timing.totalDurationMicros ? 0 : currentMicros;
     set({ isPlaying: true, currentMicros: startUs, audioError: null });
     try {
       await sharedAudioEngine.play({
@@ -649,6 +661,8 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         timeline: effective,
         soundBankBuffer: soundFontBuffer ?? undefined,
         synthCacheKey: computeSynthCacheKey(project, soundFontName ?? 'none'),
+        leadInMicros: timing.leadInMicros,
+        tailSeconds: timing.tailMicros / 1_000_000,
       });
     } catch (err) {
       if (reqSeq !== playActionSeq) return;
@@ -670,7 +684,8 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
 
   seekToMicros: (micros) => {
     const { isPlaying, timeline, project } = get();
-    const clamped = Math.max(0, Math.min(timeline?.durationMicros ?? 0, Math.round(micros)));
+    const maxUs = resolveCompositionTiming(project, timeline).totalDurationMicros;
+    const clamped = Math.max(0, Math.min(maxUs, Math.round(micros)));
     if (isPlaying) {
       playActionSeq++;
       sharedAudioEngine.pause();
@@ -686,7 +701,6 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         previewSeekNonce: s.previewSeekNonce + 1,
       }));
     }
-    void project;
   },
 
   syncPlaybackMicros: (micros) => {

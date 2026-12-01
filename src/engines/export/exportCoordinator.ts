@@ -1,6 +1,7 @@
 import type { ExportProgress, ExportResult } from '@core/interfaces/videoExporter';
 import type { ProjectDocument } from '@core/model/project';
 import type { TimelineIR } from '@core/model/timeline';
+import { resolveCompositionTiming } from '@core/model/timing';
 import { createParticleSystemState } from '@core/model/visualState';
 import { clampTrimRange } from '@core/time/clock';
 import { prepareExportAudioPcm, type StereoPcmData } from '@engines/audio/playbackEngine';
@@ -161,10 +162,11 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
   };
 
   const { width, height } = snapshotProject.export;
+  const timing = resolveCompositionTiming(snapshotProject, snapshotTimeline);
   const trim = clampTrimRange(
     snapshotProject.trim.startMicros,
-    snapshotProject.trim.endMicros ?? snapshotTimeline.durationMicros,
-    snapshotTimeline.durationMicros,
+    snapshotProject.trim.endMicros ?? timing.totalDurationMicros,
+    timing.totalDurationMicros,
   );
 
   const codecCheck = await probeExactExportConfig(snapshotProject.export);
@@ -178,6 +180,8 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
     audioConfig: snapshotProject.audio,
     trimStartMicros: trim.startMicros,
     trimEndMicros: trim.endMicros,
+    leadInMicros: timing.leadInMicros,
+    tailSeconds: timing.tailMicros / 1_000_000,
     soundBankBuffer: params.soundBankBuffer,
     externalPcm: params.externalPcm,
     signal: params.signal,
@@ -261,11 +265,12 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
       renderFrame: async (compositionMicros, _frameIdx, dtSeconds) => {
         // Keep score follower and all GPU layers locked to compositionMicros;
         // audioOffsetMs shifts only the external audio track in prepareExportAudioPcm.
+        const perfMicros = compositionMicros - timing.leadInMicros;
         const followState = scoreLayoutIndex
           ? evaluateScoreStateAt(
               scoreLayoutIndex,
               snapshotTimeline,
-              compositionMicros,
+              perfMicros,
               snapshotProject.visual.score.smoothScroll,
             )
           : undefined;
@@ -281,6 +286,7 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
         renderer.renderFrame({
           timeline: snapshotTimeline,
           compositionMicros,
+          leadInMicros: timing.leadInMicros,
           dtSeconds,
           visual: snapshotProject.visual,
           particleState,

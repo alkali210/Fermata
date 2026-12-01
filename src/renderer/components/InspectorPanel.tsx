@@ -11,6 +11,7 @@ import {
   Waves,
 } from 'lucide-react';
 import { buildDefaultExportFileName } from '@core/model/filename';
+import { resolveCompositionTiming } from '@core/model/timing';
 import { probeExactExportConfig, type ExactExportProbeResult } from '@engines/export/codecProbe';
 import { sharedAudioEngine, useProjectStore } from '../store/useProjectStore';
 
@@ -163,6 +164,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
   });
 
   const v = project.visual;
+  const timing = resolveCompositionTiming(project, timeline);
   const isPortrait = project.export.height > project.export.width;
 
   useEffect(() => {
@@ -280,11 +282,14 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               <ToggleRow
                 label="Show keyboard zone"
                 checked={v.layout.keyboard.visible}
-                onChange={(val) =>
+                onChange={(val) => {
                   updateProject((d) => {
                     d.visual.layout.keyboard.visible = val;
-                  })
-                }
+                  });
+                  if (project.timing.autoLeadIn) {
+                    void resyncLiveAudio();
+                  }
+                }}
               />
               <SliderRow
                 label="Keyboard height"
@@ -292,11 +297,14 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 min={0.08}
                 max={0.28}
                 step={0.01}
-                onChange={(val) =>
+                onChange={(val) => {
                   updateProject((d) => {
                     d.visual.layout.keyboard.heightRatio = val;
-                  })
-                }
+                  });
+                  if (project.timing.autoLeadIn) {
+                    void resyncLiveAudio();
+                  }
+                }}
               />
               <SliderRow
                 label="Zone gap"
@@ -318,11 +326,14 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 max={48}
                 step={1}
                 suffix=" px"
-                onChange={(val) =>
+                onChange={(val) => {
                   updateProject((d) => {
                     d.visual.layout.paddingPx = val;
-                  })
-                }
+                  });
+                  if (project.timing.autoLeadIn) {
+                    void resyncLiveAudio();
+                  }
+                }}
               />
             </Section>
 
@@ -764,6 +775,34 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
             </Section>
 
             <Section title="Note geometry & glow">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-[#959FB3]">Note style</span>
+                <div className="flex overflow-hidden rounded border border-[#2B3346] bg-[#0B0D12]">
+                  {(
+                    [
+                      { id: 'flat', label: 'Flat' },
+                      { id: 'glossy', label: 'Glossy 3D' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() =>
+                        updateProject((d) => {
+                          d.visual.waterfall.noteStyle = opt.id;
+                        })
+                      }
+                      className={`px-2.5 py-1 ${
+                        v.waterfall.noteStyle === opt.id
+                          ? 'bg-[#252D40] text-[#ECEFF7]'
+                          : 'text-[#7F889C]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <SliderRow
                 label="Fall speed"
                 value={v.waterfall.speedPxPerSecond}
@@ -771,11 +810,14 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 max={720}
                 step={10}
                 suffix=" px/s"
-                onChange={(val) =>
+                onChange={(val) => {
                   updateProject((d) => {
                     d.visual.waterfall.speedPxPerSecond = val;
-                  })
-                }
+                  });
+                  if (project.timing.autoLeadIn) {
+                    void resyncLiveAudio();
+                  }
+                }}
               />
               <SliderRow
                 label="Note gap"
@@ -893,6 +935,36 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   <option value="36-96">61 keys (C2–C7)</option>
                 </select>
               </div>
+              <ColorRow
+                label="White key color"
+                value={v.waterfall.keyboard.whiteKeyColorHex}
+                onChange={(hex) =>
+                  updateProject((d) => {
+                    d.visual.waterfall.keyboard.whiteKeyColorHex = hex;
+                  })
+                }
+              />
+              <ColorRow
+                label="Black key color"
+                value={v.waterfall.keyboard.blackKeyColorHex}
+                onChange={(hex) =>
+                  updateProject((d) => {
+                    d.visual.waterfall.keyboard.blackKeyColorHex = hex;
+                  })
+                }
+              />
+              <SliderRow
+                label="Keyboard opacity"
+                value={v.waterfall.keyboard.opacity}
+                min={0}
+                max={1}
+                step={0.02}
+                onChange={(val) =>
+                  updateProject((d) => {
+                    d.visual.waterfall.keyboard.opacity = val;
+                  })
+                }
+              />
               <SliderRow
                 label="Active key glow"
                 value={v.waterfall.keyboard.activeKeyIntensity}
@@ -947,6 +1019,69 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                     }
                   />
                 </>
+              )}
+            </Section>
+
+            <Section title="Lead-in & outro">
+              <ToggleRow
+                label="Auto lead-in (from top)"
+                checked={project.timing.autoLeadIn}
+                onChange={(val) => {
+                  updateProject((d) => {
+                    d.timing.autoLeadIn = val;
+                    if (!val) {
+                      d.timing.leadInSeconds = Math.min(
+                        10,
+                        Math.max(0, Math.round((timing.leadInMicros / 1_000_000) * 10) / 10),
+                      );
+                    }
+                  });
+                  void resyncLiveAudio();
+                }}
+              />
+              {project.timing.autoLeadIn ? (
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-[#959FB3]">Lead-in (from top)</span>
+                  <span className="font-mono text-[#7ADAF5]">
+                    {(timing.leadInMicros / 1_000_000).toFixed(2)} s
+                  </span>
+                </div>
+              ) : (
+                <SliderRow
+                  label="Lead-in time"
+                  value={project.timing.leadInSeconds}
+                  min={0}
+                  max={10}
+                  step={0.1}
+                  suffix=" s"
+                  onChange={(val) => {
+                    updateProject((d) => {
+                      d.timing.leadInSeconds = val;
+                    });
+                    void resyncLiveAudio();
+                  }}
+                />
+              )}
+              <SliderRow
+                label="Outro tail"
+                value={project.timing.tailSeconds}
+                min={0}
+                max={10}
+                step={0.1}
+                suffix=" s"
+                onChange={(val) => {
+                  updateProject((d) => {
+                    d.timing.tailSeconds = val;
+                  });
+                }}
+              />
+              {timeline && (
+                <p className="text-[11px] leading-relaxed text-[#6E778B] tabular-nums">
+                  Score {(timeline.durationMicros / 1_000_000).toFixed(1)}s + lead-in{' '}
+                  {(timing.leadInMicros / 1_000_000).toFixed(2)}s + tail{' '}
+                  {(timing.tailMicros / 1_000_000).toFixed(1)}s ={' '}
+                  {(timing.totalDurationMicros / 1_000_000).toFixed(2)}s total
+                </p>
               )}
             </Section>
           </>

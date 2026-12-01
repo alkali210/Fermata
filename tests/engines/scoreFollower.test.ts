@@ -211,4 +211,42 @@ describe('Score follower & bounding-box index (SCO-05)', () => {
     expect(state.cursorVMin).toBe(sys0.cursorVMin);
     expect(state.cursorVMax).toBe(sys0.cursorVMax);
   });
+
+  it('glides cursor continuously to the right barline at system end and piece end', async () => {
+    const demoSource = await readFile(resolve(process.cwd(), 'src/renderer/demo/demoScore.ts'), 'utf8');
+    const demoXml = demoSource.match(/export const DEMO_PIANO_MUSICXML = `([\s\S]*?)`;/)![1]!;
+    const importer = new MusicXmlImporter();
+    const res = await importer.importFromBytes(new TextEncoder().encode(demoXml), 'demo.musicxml', {
+      includeVerovioTimemap: true,
+      preferEncodedBreaks: true,
+    });
+    const vrv = await renderScoreWithVerovio(demoXml, {
+      preferEncodedBreaks: true,
+      pageWidth: 1850,
+      scale: 48,
+    });
+    const index = buildScoreLayoutIndex(vrv);
+
+    // Measure 4 Beat 3 (last onset on System 0) is at t=6.0s; System 1 begins at t=8.0s (120 BPM)
+    const sys0LastOnset = evaluateScoreStateAt(index, res.timelineIR, 6_000_000, false);
+    const sys0LateHold = evaluateScoreStateAt(index, res.timelineIR, 7_500_000, false);
+    expect(sys0LastOnset.currentSystemIndex).toBe(0);
+    expect(sys0LateHold.currentSystemIndex).toBe(0);
+    expect(sys0LateHold.cursorNormalizedX).toBeGreaterThan(sys0LastOnset.cursorNormalizedX + 0.04);
+    expect(sys0LateHold.cursorNormalizedX).toBeLessThanOrEqual(index.systems[0]!.staffEndNormX + 1e-6);
+
+    // During negative lead-in time before t=0, no notes are highlighted and cursor stays parked on System 0 start
+    const preRoll = evaluateScoreStateAt(index, res.timelineIR, -1_000_000, true);
+    expect(preRoll.currentSystemIndex).toBe(0);
+    expect(preRoll.activeNotatedNoteIds.length).toBe(0);
+    expect(preRoll.activeNoteBoxes.length).toBe(0);
+
+    // Measure 8 (final whole-note chord) onsets around ~14.0s and sustains to end (~16.0s+)
+    const finalOnset = evaluateScoreStateAt(index, res.timelineIR, 14_000_000, false);
+    const finalEnd = evaluateScoreStateAt(index, res.timelineIR, res.timelineIR.durationMicros, false);
+    expect(finalOnset.currentSystemIndex).toBe(1);
+    expect(finalEnd.currentSystemIndex).toBe(1);
+    expect(finalEnd.cursorNormalizedX).toBeCloseTo(index.systems[1]!.staffEndNormX, 4);
+    expect(finalEnd.cursorNormalizedX).toBeGreaterThan(finalOnset.cursorNormalizedX + 0.08);
+  });
 });

@@ -60,11 +60,14 @@ export interface ScoreVisualConfig {
   };
 }
 
+export type WaterfallNoteStyle = 'flat' | 'glossy';
+
 export interface WaterfallVisualConfig {
   speedPxPerSecond: number;
   noteGapPx: number;
   noteCornerRadiusPx: number;
   noteOpacity: number;
+  noteStyle: WaterfallNoteStyle;
   noteGradientEnabled: boolean;
   emissiveIntensity: number;
   velocityResponsive: boolean;
@@ -75,6 +78,7 @@ export interface WaterfallVisualConfig {
     maxMidiPitch: number;
     whiteKeyColorHex: string;
     blackKeyColorHex: string;
+    opacity: number;
     activeKeyIntensity: number;
     pedalIndicatorEnabled: boolean;
   };
@@ -138,6 +142,15 @@ type ProjectScore = Pick<ScoreAsset, 'format' | 'fileName'> & (
   | { bytesBase64: string }
 );
 
+export interface ProjectTimingConfig {
+  /** Automatically calculate lead-in so the first note enters from the top of the page at t = 0. */
+  autoLeadIn: boolean;
+  /** Manual lead-in duration in seconds before performance t = 0 (used when autoLeadIn is false). */
+  leadInSeconds: number;
+  /** Extra duration in seconds after the score ends so particles and reverb fully dissipate. */
+  tailSeconds: number;
+}
+
 export interface ProjectDocument {
   schemaVersion: typeof SCHEMA_VERSION;
   title: string;
@@ -146,6 +159,7 @@ export interface ProjectDocument {
   visual: VisualPreset;
   audio: AudioConfig;
   export: ExportConfig;
+  timing: ProjectTimingConfig;
   trim: {
     startMicros: CompositionTimeMicros;
     /** Null keeps the end of the composition as the trim endpoint. */
@@ -193,6 +207,7 @@ export function createDefaultVisualPreset(): VisualPreset {
       noteGapPx: 2,
       noteCornerRadiusPx: 4,
       noteOpacity: 1,
+      noteStyle: 'flat',
       noteGradientEnabled: true,
       emissiveIntensity: 0.7,
       velocityResponsive: true,
@@ -203,6 +218,7 @@ export function createDefaultVisualPreset(): VisualPreset {
         maxMidiPitch: 108,
         whiteKeyColorHex: '#F4F6FC',
         blackKeyColorHex: '#161C2B',
+        opacity: 1,
         activeKeyIntensity: 1,
         pedalIndicatorEnabled: true,
       },
@@ -212,16 +228,16 @@ export function createDefaultVisualPreset(): VisualPreset {
       enabled: true,
       seed: 1,
       palette: ['#7ADAF5', '#B9A5FF'],
-      maxParticles: 2_048,
-      particlesPerTrigger: 16,
+      maxParticles: 3_072,
+      particlesPerTrigger: 22,
       velocityResponsive: true,
-      lifeSeconds: [0.55, 1.35],
-      size: [2.5, 7.5],
-      speed: [45, 190],
-      gravity: -65,
-      damping: 1.8,
+      lifeSeconds: [0.7, 1.85],
+      size: [2.5, 8.0],
+      speed: [75, 280],
+      gravity: -95,
+      damping: 1.45,
     },
-    bloom: { enabled: true, threshold: 1.0, intensity: 0.32, radiusPx: 6 },
+    bloom: { enabled: true, threshold: 0.95, intensity: 0.36, radiusPx: 7 },
   };
 }
 
@@ -241,6 +257,11 @@ export function createDefaultProjectDocument(title = 'Untitled'): ProjectDocumen
       audioCodec: 'aac',
       videoBitrate: 12_000_000,
       audioBitrate: 192_000,
+    },
+    timing: {
+      autoLeadIn: true,
+      leadInSeconds: 2.0,
+      tailSeconds: 2.0,
     },
     trim: { startMicros: asCompositionMicros(0), endMicros: null },
   };

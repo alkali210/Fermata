@@ -32,6 +32,7 @@ export interface ScoreSystemLayout {
   svgCrop: ScoreSvgCropRect;
   cursorVMin: number;
   cursorVMax: number;
+  staffEndNormX: number;
   svgSlice?: ScoreSystemSvgSlice;
   startMs: number;
   endMs: number;
@@ -239,8 +240,10 @@ function buildCursorRuns(
   notesById: ReadonlyMap<string, ScoreNoteBox>,
   notatedIdMap: ReadonlyMap<string, string>,
   entries: readonly TimemapLikeEntry[],
+  totalDurationMs = 0,
 ): CursorRun[] {
   const runs: CursorRun[] = [];
+  let maxEntryMs = 0;
   let activeRun: {
     systemIndex: number;
     pageIndex: number;
@@ -252,6 +255,9 @@ function buildCursorRuns(
   } | null = null;
 
   for (const entry of entries) {
+    if (entry.tstampMs > maxEntryMs) {
+      maxEntryMs = entry.tstampMs;
+    }
     if (entry.onIds.length === 0) continue;
 
     // Group resolved noteheads by systemIndex so beat column uses leftmost notehead center
@@ -315,6 +321,30 @@ function buildCursorRuns(
     }
   }
 
+  // Smoothly glide each system-ending run (and the final run at piece end) from its
+  // last notehead onset to the right barline instead of freezing on the final chord/note.
+  const pieceEndMs = Math.max(totalDurationMs, maxEntryMs);
+  for (let i = 0; i < runs.length; i++) {
+    const run = runs[i]!;
+    const nextRun = runs[i + 1];
+    const endsAtSystemOrPiece = !nextRun || nextRun.systemIndex !== run.systemIndex;
+    if (!endsAtSystemOrPiece) continue;
+
+    const sys = systems[run.systemIndex];
+    const targetEndX = sys?.staffEndNormX;
+    const runEndMs = nextRun ? nextRun.startMs : pieceEndMs;
+    const lastPt = run.points[run.points.length - 1];
+    if (
+      lastPt &&
+      targetEndX !== undefined &&
+      targetEndX > lastPt.x &&
+      runEndMs > lastPt.tMs
+    ) {
+      run.points.push({ tMs: runEndMs, x: targetEndX });
+      run.endMs = Math.max(run.endMs, runEndMs);
+    }
+  }
+
   return runs;
 }
 
@@ -337,6 +367,7 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
     maxY: number;
     staffMinY: number;
     staffMaxY: number;
+    staffMaxX: number;
     startOffset: number;
     endOffset: number;
   }
@@ -446,6 +477,7 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
               maxY,
               staffMinY: activeSystem.staffMinY,
               staffMaxY: activeSystem.staffMaxY,
+              staffMaxX: activeSystem.staffMaxX,
               startOffset: activeSystem.startOffset,
               endOffset: activeSystem.endOffset,
             };
@@ -481,6 +513,7 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
               maxY: Number.NEGATIVE_INFINITY,
               staffMinY: Number.POSITIVE_INFINITY,
               staffMaxY: Number.NEGATIVE_INFINITY,
+              staffMaxX: Number.NEGATIVE_INFINITY,
               rects: [],
               startOffset: match.index,
               endOffset: match.index,
@@ -518,6 +551,7 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
               ) {
                 activeSystem.staffMinY = Math.min(activeSystem.staffMinY, y1);
                 activeSystem.staffMaxY = Math.max(activeSystem.staffMaxY, y1);
+                activeSystem.staffMaxX = Math.max(activeSystem.staffMaxX, x1, x2);
               }
             }
           }
@@ -622,6 +656,9 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
       cursorVMax = clamp01(botV + overhang);
     }
 
+    const staffEndInnerX = Number.isFinite(raw.staffMaxX) ? raw.staffMaxX : maxX;
+    const staffEndNormX = clamp01((staffEndInnerX + raw.tx - cropX) / Math.max(1, targetCropW));
+
     const pSpan = pageSpans.get(raw.pageIndex);
     const svgSlice: ScoreSystemSvgSlice | undefined =
       pSpan && raw.endOffset > raw.startOffset
@@ -648,6 +685,7 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
       },
       cursorVMin,
       cursorVMax,
+      staffEndNormX,
       svgSlice,
       startMs: Number.POSITIVE_INFINITY,
       endMs: 0,
@@ -716,11 +754,13 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
     }
   }
 
+  const maxVrvMs = vrvResult.timemap.reduce((m, e) => Math.max(m, e.tstamp), 0);
   const cursorRuns = buildCursorRuns(
     systems,
     notesById,
     notatedIdMap,
     vrvResult.timemap.map((e) => ({ tstampMs: e.tstamp, onIds: e.on ?? [] })),
+    maxVrvMs,
   );
 
   return {
@@ -741,7 +781,13 @@ function getCursorRunsForTimeline(index: ScoreLayoutIndex, timeline: TimelineIR)
   const cached = byTimemap?.get(tm);
   if (cached) return cached;
 
-  const built = buildCursorRuns(index.systems, index.notesById, index.notatedIdMap, tm);
+  const built = buildCursorRuns(
+    index.systems,
+    index.notesById,
+    index.notatedIdMap,
+    tm,
+    timeline.durationMicros / 1000,
+  );
   if (!byTimemap) {
     byTimemap = new WeakMap<NonNullable<TimelineIR['timemap']>, CursorRun[]>();
     customTimemapRunCache.set(index, byTimemap);
@@ -762,12 +808,13 @@ export function evaluateScoreStateAt(
   performanceMicros: number,
   fadeOnSystemChange: boolean,
 ): ScoreFollowState {
-  const perfMs = Math.max(0, performanceMicros / 1000);
+  const rawPerfMs = performanceMicros / 1000;
+  const perfMs = Math.max(0, rawPerfMs);
   const timemap = timeline.timemap ?? [];
 
   const activeExpanded = new Set<string>();
   for (const entry of timemap) {
-    if (entry.tstampMs <= perfMs) {
+    if (entry.tstampMs <= rawPerfMs) {
       for (const offId of entry.offIds) {
         activeExpanded.delete(offId);
       }

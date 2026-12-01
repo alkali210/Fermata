@@ -6,7 +6,7 @@ struct SceneUniforms {
 struct ParticleGpu {
   posRadius: vec4f,     // x, y, radiusPx, alpha
   colorEmissive: vec4f, // r, g, b, emissive
-  velStyle: vec4f,      // vx, vy, styleKind (0=sparkStreak, 1=bokehOrb, 2=starGlint), twinkle
+  velStyle: vec4f,      // vx, vy, styleKind (0=sparkStreak, 1=emberOrb, 2=starGlint, 3=mistPuff), twinkle
 };
 
 @group(0) @binding(0) var<uniform> uScene: SceneUniforms;
@@ -43,15 +43,18 @@ fn vsMain(
 
   var offsetPx = c * p.posRadius.z;
   if (styleKind < 0.5 && speed > 4.0) {
-    // Orient velocity-aligned spark streaks along travel direction
+    // High-speed velocity-aligned incandescent spark streak
     let dir = vel / speed;
     let ortho = vec2f(-dir.y, dir.x);
-    let lengthScale = clamp(1.0 + speed * 0.0085, 1.2, 3.0);
-    let widthScale = 0.42;
+    let lengthScale = clamp(1.3 + speed * 0.01, 1.4, 3.6);
+    let widthScale = 0.34;
     offsetPx = (dir * (c.x * lengthScale) + ortho * (c.y * widthScale)) * p.posRadius.z;
+  } else if (styleKind > 2.5) {
+    // Soft ethereal Gaussian mist/plasma puff
+    offsetPx = c * (p.posRadius.z * 3.2);
   } else if (styleKind > 1.5) {
-    // Star glint slightly larger canvas
-    offsetPx = c * (p.posRadius.z * 1.45);
+    // 4-point diamond starlight glint
+    offsetPx = c * (p.posRadius.z * 1.55);
   }
 
   let worldPx = p.posRadius.xy + offsetPx;
@@ -78,37 +81,48 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
   let styleKind = u32(in.styleMeta.x + 0.5);
   let twinkle = in.styleMeta.y;
 
-  if (styleKind == 0u) {
-    // Incandescent spark with crisp bright head and soft tapered glow
-    let r = sqrt(r2);
-    let core = exp(-r2 * 5.5);
-    let halo = pow(max(0.0, 1.0 - r), 1.9);
-    let alpha = halo * in.colorAlpha.a;
-    let rgb = mix(in.colorAlpha.rgb, vec3f(1.0, 1.0, 1.0), core * 0.72) * (1.0 + in.emissive * 1.15) * halo;
+  // Style 3: Soft Gaussian rising mist / plasma haze
+  if (styleKind == 3u) {
+    let cloud = exp(-r2 * 3.4);
+    let alpha = clamp(cloud * 0.16 * in.colorAlpha.a, 0.0, 1.0);
+    if (alpha < 0.002) {
+      discard;
+    }
+    let rgb = in.colorAlpha.rgb * (0.65 + in.emissive * 0.45) * cloud * 0.16;
     return vec4f(rgb, alpha);
   }
 
+  // Style 0: Incandescent spark needle with white-hot core and saturated trail
+  if (styleKind == 0u) {
+    let r = sqrt(r2);
+    let core = exp(-r2 * 6.5);
+    let halo = pow(max(0.0, 1.0 - r), 1.85);
+    let alpha = halo * in.colorAlpha.a;
+    let rgb = mix(in.colorAlpha.rgb, vec3f(1.0, 1.0, 1.0), core * 0.8) * (1.1 + in.emissive * 1.35) * halo;
+    return vec4f(rgb, alpha);
+  }
+
+  // Style 2: Razor-sharp 4-point diamond glint
   if (styleKind == 2u) {
-    // Crisp 4-point diamond star glint
     let ax = abs(in.localUv.x);
     let ay = abs(in.localUv.y);
-    let crossSpike = exp(-ax * 7.5) * exp(-ay * 2.4) + exp(-ay * 7.5) * exp(-ax * 2.4);
-    let centerOrb = exp(-r2 * 9.0);
-    let shape = clamp((crossSpike * 0.65 + centerOrb) * twinkle, 0.0, 1.5);
+    let crossSpike = exp(-ax * 8.5) * exp(-ay * 2.2) + exp(-ay * 8.5) * exp(-ax * 2.2);
+    let centerOrb = exp(-r2 * 9.5);
+    let shape = clamp((crossSpike * 0.72 + centerOrb) * twinkle, 0.0, 1.6);
     let alpha = clamp(shape * in.colorAlpha.a, 0.0, 1.0);
     if (alpha < 0.002) {
       discard;
     }
-    let rgb = mix(in.colorAlpha.rgb, vec3f(1.0, 1.0, 1.0), clamp(centerOrb, 0.0, 0.8)) * (1.0 + in.emissive) * shape;
+    let rgb = mix(in.colorAlpha.rgb, vec3f(1.0, 1.0, 1.0), clamp(centerOrb, 0.0, 0.85)) * (1.05 + in.emissive) * shape;
     return vec4f(rgb, alpha);
   }
 
-  // Style 1: Soft translucent bokeh ember orb
+  // Style 1: Glowing firefly ember orb with hot pinhead core
   let dist = sqrt(r2);
-  let softFill = smoothstep(1.0, 0.15, dist) * 0.55;
-  let bokehRing = exp(-pow((dist - 0.66) * 5.2, 2.0)) * 0.45;
-  let energy = (softFill + bokehRing) * twinkle;
+  let pinCore = exp(-r2 * 10.0) * 0.8;
+  let softFill = smoothstep(1.0, 0.12, dist) * 0.55;
+  let energy = (pinCore + softFill) * twinkle;
   let alpha = clamp(energy * in.colorAlpha.a, 0.0, 1.0);
-  let rgb = in.colorAlpha.rgb * (0.95 + in.emissive * 0.8) * energy;
+  let rgb = mix(in.colorAlpha.rgb, vec3f(1.0, 1.0, 1.0), pinCore * 0.65) * (0.95 + in.emissive) * energy;
   return vec4f(rgb, alpha);
 }

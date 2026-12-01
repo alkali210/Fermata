@@ -365,6 +365,13 @@ function validateVisualPresetObject(parsed: Record<string, unknown>, pathPrefix:
                       expectString,
                       kp,
                     ),
+                    opacity: readOptionalField(
+                      kObj,
+                      'opacity',
+                      d.waterfall.keyboard.opacity,
+                      (v, p) => expectNumber(v, p, { min: 0, max: 1 }),
+                      kp,
+                    ),
                     activeKeyIntensity: readOptionalField(
                       kObj,
                       'activeKeyIntensity',
@@ -435,6 +442,18 @@ function validateVisualPresetObject(parsed: Record<string, unknown>, pathPrefix:
               'noteOpacity',
               d.waterfall.noteOpacity,
               (v, p) => expectNumber(v, p, { min: 0, max: 1 }),
+              wp,
+            ),
+            noteStyle: readOptionalField(
+              wObj,
+              'noteStyle',
+              d.waterfall.noteStyle,
+              (v, p) => {
+                if (v !== 'flat' && v !== 'glossy') {
+                  throw new Error(`Invalid field "${p}": expected 'flat' | 'glossy'`);
+                }
+                return v;
+              },
               wp,
             ),
             noteGradientEnabled: readOptionalField(
@@ -840,6 +859,36 @@ export function parseProjectDocument(json: string): ProjectDocument {
       ? defaults.export
       : validateExportConfig(parsed['export'], defaults.export, 'project.export');
 
+  const timing =
+    parsed['timing'] === undefined
+      ? defaults.timing
+      : (() => {
+          const tmObj = assertObject(parsed['timing'], 'project.timing');
+          return {
+            autoLeadIn: readOptionalField(
+              tmObj,
+              'autoLeadIn',
+              defaults.timing.autoLeadIn,
+              expectBoolean,
+              'project.timing',
+            ),
+            leadInSeconds: readOptionalField(
+              tmObj,
+              'leadInSeconds',
+              defaults.timing.leadInSeconds,
+              (v, p) => expectNumber(v, p, { min: 0, max: 30 }),
+              'project.timing',
+            ),
+            tailSeconds: readOptionalField(
+              tmObj,
+              'tailSeconds',
+              defaults.timing.tailSeconds,
+              (v, p) => expectNumber(v, p, { min: 0, max: 30 }),
+              'project.timing',
+            ),
+          };
+        })();
+
   const trim =
     parsed['trim'] === undefined
       ? defaults.trim
@@ -873,6 +922,7 @@ export function parseProjectDocument(json: string): ProjectDocument {
     visual,
     audio,
     export: exportCfg,
+    timing,
     trim,
   };
 }

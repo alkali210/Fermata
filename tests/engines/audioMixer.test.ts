@@ -91,6 +91,29 @@ describe('Audio mixer trim & millisecond offset alignment (MUS-05, AUD-02/03)', 
     expect(synthRes!.channels[0].length).toBe(24000);
     const peak = synthRes!.channels[0].reduce((m, v) => Math.max(m, Math.abs(v)), 0);
     expect(peak).toBeGreaterThan(0.05);
+
+    // With leadInMicros=500ms and tailSeconds=1.0s, first 500ms is silent and total length includes leadIn+score+tail
+    const paddedRes = await prepareExportAudioPcm({
+      timeline,
+      audioConfig: { source: 'synth', volume: 0.8, muted: false, audioOffsetMs: 0 },
+      trimStartMicros: 0,
+      trimEndMicros: 2_000_000,
+      leadInMicros: 500_000,
+      tailSeconds: 1.0,
+      soundBankBuffer: createMinimalTestSf2(),
+    });
+    expect(paddedRes).toBeDefined();
+    expect(paddedRes!.channels[0].length).toBe(96000);
+    let preRollMax = 0;
+    for (let i = 0; i < 23900; i++) {
+      preRollMax = Math.max(preRollMax, Math.abs(paddedRes!.channels[0][i]!));
+    }
+    expect(preRollMax).toBe(0);
+    let activePeak = 0;
+    for (let i = 24000; i < 48000; i++) {
+      activePeak = Math.max(activePeak, Math.abs(paddedRes!.channels[0][i]!));
+    }
+    expect(activePeak).toBeGreaterThan(0.05);
   });
 
   it('cancels pending play() requests on pause() without calling start() or advancing clock', async () => {

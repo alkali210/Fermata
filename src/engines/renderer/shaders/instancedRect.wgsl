@@ -8,7 +8,7 @@ struct RectInstance {
   colorTop: vec4f,     // linear RGBA
   colorBottom: vec4f,  // linear RGBA
   params: vec4f,       // cornerRadiusPx, emissiveBoost, glowSoftnessPx, borderHighlight
-  styleInfo: vec4f,    // styleKind (0=note, 1=whiteKey, 2=blackKey, 3=softRect, 4=impactFlare), pressAmount, aux0, aux1
+  styleInfo: vec4f,    // styleKind (0=flatNote, 1=whiteKey, 2=blackKey, 3=softRect, 4=impactFlare, 5=keyPlume, 6=glossyNote), pressAmount, aux0, aux1
 };
 
 @group(0) @binding(0) var<uniform> uScene: SceneUniforms;
@@ -71,21 +71,40 @@ fn sdRoundedBox(p: vec2f, b: vec2f, r: f32) -> f32 {
 fn fsMain(in: VsOut) -> @location(0) vec4f {
   let styleKind = u32(in.styleInfo.x + 0.5);
 
-  // Style 4: SeeMusic-inspired radial contact flare at the hit line
+  // Style 4: Radial hit-line contact flare at note/key strike point
   if (styleKind == 4u) {
     let norm = in.localPx / max(in.halfSize, vec2f(1.0));
     let r2 = dot(norm, norm);
     if (r2 >= 1.35) {
       discard;
     }
-    let core = exp(-r2 * 5.2);
-    let halo = exp(-r2 * 1.9);
+    let core = exp(-r2 * 5.8);
+    let halo = exp(-r2 * 2.0);
     let intensity = in.params.y;
-    let rgb = mix(in.colorTop.rgb, vec3f(1.0, 1.0, 1.0), core * 0.8) * (core * 1.35 + halo * 0.65) * intensity;
+    let rgb = mix(in.colorTop.rgb, vec3f(1.0, 1.0, 1.0), core * 0.82) * (core * 1.4 + halo * 0.65) * intensity;
     let alpha = clamp((halo * 0.85 + core * 0.45) * in.colorTop.a, 0.0, 1.0);
     if (alpha < 0.002) {
       discard;
     }
+    return vec4f(rgb, alpha);
+  }
+
+  // Style 5: SeeMusic vertical glowing light plume rising from active key into waterfall
+  if (styleKind == 5u) {
+    let uT = (in.localPx.x / max(1.0, in.halfSize.x));
+    let vT = clamp((in.localPx.y + in.halfSize.y) / max(1.0, in.halfSize.y * 2.0), 0.0, 1.0);
+    // vT == 1.0 is at hit-line (brightest base), vT == 0.0 fades out higher up
+    let verticalFade = exp(-(1.0 - vT) * 3.4) * smoothstep(0.0, 0.25, vT);
+    let beamWidth = mix(1.25, 0.55, vT);
+    let radialMask = exp(-uT * uT * beamWidth * 3.8);
+    let intensity = in.params.y;
+    let plumeEnergy = verticalFade * radialMask * intensity;
+    if (plumeEnergy < 0.002) {
+      discard;
+    }
+    let coreMix = radialMask * smoothstep(0.55, 1.0, vT) * 0.35;
+    let rgb = mix(in.colorTop.rgb, vec3f(1.0, 1.0, 1.0), coreMix) * plumeEnergy * 0.55;
+    let alpha = clamp(plumeEnergy * 0.42 * in.colorTop.a, 0.0, 1.0);
     return vec4f(rgb, alpha);
   }
 
@@ -118,23 +137,18 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     }
     let hitWash = exp(-vT * 3.0) * press;
     let bodyBase = mix(in.colorTop.rgb, in.colorBottom.rgb, vT * 0.9);
-    // Subtle inner specular column down key center
     let centerShine = (1.0 - pow(abs(uT - 0.5) * 2.0, 1.6)) * 0.05;
-    // Soft side bevel divider
     let sideEdge = smoothstep(0.0, 0.08, uT) * smoothstep(1.0, 0.92, uT);
     var rgb = bodyBase * (0.93 + 0.07 * sideEdge) + vec3f(centerShine);
 
-    // Top fallboard shadow (stronger when pressed)
     let topAO = smoothstep(0.0, 0.09, vT);
     rgb *= mix(0.45 - 0.12 * press, 1.0, topAO);
 
-    // Front bevel lip near bottom edge (thinner when pressed down)
     let lipStart = mix(0.89, 0.94, press);
     let lipFactor = smoothstep(lipStart - 0.015, lipStart + 0.015, vT);
     let lipHighlight = exp(-pow((vT - lipStart) * 55.0, 2.0)) * 0.25 * (1.0 - press * 0.5);
     rgb = mix(rgb, rgb * 0.68, lipFactor) + vec3f(lipHighlight);
 
-    // Rich active hand color bloom anchored near the hit-line
     let activeRgb = in.colorTop.rgb;
     rgb = mix(rgb, activeRgb * (1.0 + emissive * 0.55), hitWash * 0.85);
     rgb += activeRgb * emissive * exp(-vT * 4.5) * 0.65;
@@ -152,7 +166,6 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     let plateauY = smoothstep(0.02, 0.08, vT) * smoothstep(0.96, 0.82, vT);
     let plateau = plateauX * plateauY;
 
-    // Gentle overhead keycap sheen and front chamfer ramp highlight
     let keycapSheen = (1.0 - vT * 0.55) * 0.032 * plateau;
     let frontRamp = smoothstep(0.80, 0.95, vT) * smoothstep(1.0, 0.95, vT) * 0.045;
     let rimHi = (1.0 - smoothstep(-1.5, 0.2, dist)) * 0.05;
@@ -168,18 +181,40 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     return vec4f(finalRgb, alpha);
   }
 
-  // Style 0: Glossy glass-neon waterfall note bar
-  let centerSheen = exp(-pow((uT - 0.36) * 2.8, 2.0)) * 0.22;
-  let edgeDarken = smoothstep(0.0, 0.14, uT) * smoothstep(1.0, 0.86, uT);
+  // Style 6: Glossy 3D jewel waterfall bar (optional style)
+  if (styleKind == 6u) {
+    let isBlackKey = step(0.5, in.styleInfo.w);
+    let pitchShade = mix(1.0, 0.78, isBlackKey);
+    let glassRidge = exp(-pow((uT - 0.24) * 4.2, 2.0)) * 0.28;
+    let softCore = (1.0 - pow(abs(uT - 0.5) * 2.0, 1.8)) * 0.14;
+    let outerBevelDark = mix(1.0, 0.48, smoothstep(-1.6, 0.0, dist));
+    let innerSpecularRim = (1.0 - smoothstep(-2.4, -0.4, dist)) * smoothstep(-3.4, -1.6, dist) * (0.28 + in.params.w * 0.25);
+    let topMeniscus = exp(-vT * 14.0) * 0.22;
+
+    let strikeGlow = clamp(in.styleInfo.z, 0.0, 2.0);
+    let contactFlash = exp(-(1.0 - vT) * 7.5) * strikeGlow;
+
+    var jewelRgb = baseCol.rgb * pitchShade * outerBevelDark * (0.76 + softCore + glassRidge);
+    jewelRgb += mix(baseCol.rgb, vec3f(1.0, 1.0, 1.0), 0.65) * (innerSpecularRim + topMeniscus);
+    jewelRgb = jewelRgb * (1.0 + emissive * 0.85) + mix(baseCol.rgb, vec3f(1.0, 1.0, 1.0), 0.6) * contactFlash * 0.95;
+
+    let haloRgb = baseCol.rgb * pitchShade * (0.38 + emissive * 0.65);
+    let outerHaloAlpha = glowMask * baseCol.a * min(0.85, (emissive * 0.36 + strikeGlow * 0.25));
+    let finalAlpha = max(fillAlpha * baseCol.a, outerHaloAlpha);
+    if (finalAlpha < 0.002) {
+      discard;
+    }
+    let finalRgb = mix(haloRgb, jewelRgb, fillAlpha);
+    return vec4f(finalRgb, finalAlpha);
+  }
+
+  // Style 0: Clean flat rounded waterfall note bar (default)
   let strikeGlow = clamp(in.styleInfo.z, 0.0, 2.0);
-  let contactFlash = exp(-(1.0 - vT) * 6.5) * strikeGlow;
-
-  let rimHighlight = (1.0 - smoothstep(-2.0, 0.25, dist)) * smoothstep(-3.0, -0.4, dist) * in.params.w;
-  let shaded = baseCol.rgb * (0.82 + 0.18 * edgeDarken + centerSheen + contactFlash * 0.75);
-  let bodyRgb = shaded * (1.0 + emissive) + vec3f(rimHighlight * 0.35 + contactFlash * 0.35);
-  let haloRgb = baseCol.rgb * (0.48 + emissive * 0.85);
-
-  let finalAlpha = max(fillAlpha * baseCol.a, glowMask * baseCol.a * min(1.0, emissive * 0.55));
+  let contactFlash = exp(-(1.0 - vT) * 7.0) * strikeGlow;
+  let bodyRgb = baseCol.rgb * (1.0 + emissive * 0.85) + mix(baseCol.rgb, vec3f(1.0, 1.0, 1.0), 0.5) * contactFlash * 0.75;
+  let haloRgb = baseCol.rgb * (0.42 + emissive * 0.75);
+  let outerHaloAlpha = glowMask * baseCol.a * min(0.85, (emissive * 0.36 + strikeGlow * 0.25));
+  let finalAlpha = max(fillAlpha * baseCol.a, outerHaloAlpha);
   if (finalAlpha < 0.002) {
     discard;
   }

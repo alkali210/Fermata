@@ -177,16 +177,27 @@ export function evaluateDeterministicParticlesAt(
     const count = Math.max(0, Math.round(config.particlesPerTrigger * velocityScale * density));
 
     for (let i = 0; i < count; i++) {
-      const angle = rng.nextRange(-Math.PI * 0.9, -Math.PI * 0.1);
-      const speed = rng.nextRange(...config.speed);
-      const maxLife = rng.nextRange(...config.lifeSeconds);
-      const size = rng.nextRange(...config.size);
       const styleRoll = rng.nextFloat();
-      const style = styleRoll < 0.45 ? 0 : styleRoll < 0.8 ? 1 : 2;
-      const swayAmp = rng.nextRange(8, 28);
-      const swayFreq = rng.nextRange(2.5, 5.5);
+      const style = styleRoll < 0.38 ? 0 : styleRoll < 0.7 ? 1 : styleRoll < 0.85 ? 2 : 3;
+      const angle =
+        style === 0
+          ? rng.nextRange(-Math.PI * 0.86, -Math.PI * 0.14)
+          : rng.nextRange(-Math.PI * 0.76, -Math.PI * 0.24);
+      const speedMul =
+        style === 0
+          ? rng.nextRange(1.15, 1.55)
+          : style === 3
+            ? rng.nextRange(0.45, 0.75)
+            : rng.nextRange(0.75, 1.15);
+      const speed = rng.nextRange(...config.speed) * speedMul;
+      const lifeMul = style === 3 ? 1.2 : style === 0 ? 0.82 : 1.0;
+      const maxLife = rng.nextRange(...config.lifeSeconds) * lifeMul;
+      const size = rng.nextRange(...config.size);
+      const swayAmp =
+        style === 3 ? rng.nextRange(14, 38) : style === 0 ? rng.nextRange(5, 16) : rng.nextRange(10, 30);
+      const swayFreq = rng.nextRange(2.2, 5.8);
       const swayPhase = rng.nextRange(0, Math.PI * 2);
-      const twinkleFreq = rng.nextRange(4.0, 9.5);
+      const twinkleFreq = rng.nextRange(4.5, 11.0);
 
       if (age >= maxLife) {
         continue;
@@ -215,17 +226,26 @@ export function evaluateDeterministicParticlesAt(
         y = trigger.y + vy0 * age + 0.5 * g * age * age;
       }
 
-      // Organic ember drift sideways while rising
+      // Multi-harmonic curl sway while rising
       const swayEnv = Math.min(1, age * 2.5);
-      const swayDeriv = swayAmp * swayFreq * Math.cos(age * swayFreq + swayPhase) * swayEnv;
-      x += Math.sin(age * swayFreq + swayPhase) * swayAmp * swayEnv;
+      const disp =
+        (Math.sin(age * swayFreq + swayPhase) +
+          0.4 * Math.sin(age * swayFreq * 1.9 + swayPhase * 1.7)) *
+        swayAmp *
+        swayEnv;
+      const swayDeriv =
+        (swayFreq * Math.cos(age * swayFreq + swayPhase) +
+          0.4 * swayFreq * 1.9 * Math.cos(age * swayFreq * 1.9 + swayPhase * 1.7)) *
+        swayAmp *
+        swayEnv;
+      x += disp;
       vx += swayDeriv * 0.35;
 
       const life = maxLife - age;
       const lifeRatio = Math.max(0, Math.min(1, life / Math.max(1e-5, maxLife)));
-      const fadeIn = Math.min(1, age / 0.035);
+      const fadeIn = Math.min(1, age / 0.03);
       const fadeOut = lifeRatio * lifeRatio * (3 - 2 * lifeRatio);
-      const twinkle = style === 0 ? 1 : 0.65 + 0.35 * Math.sin(age * twinkleFreq + swayPhase);
+      const twinkle = style === 0 || style === 3 ? 1 : 0.6 + 0.4 * Math.sin(age * twinkleFreq + swayPhase);
 
       particles.push({
         x,
