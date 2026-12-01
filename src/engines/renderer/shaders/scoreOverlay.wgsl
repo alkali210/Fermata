@@ -3,10 +3,15 @@ struct ScoreOverlayUniforms {
   panelRect: vec4f,      // x, y, w, h in canvas pixels
   backdropColor: vec4f,  // r, g, b, alpha
   cursorColor: vec4f,    // r, g, b, alpha
+  uvRect: vec4f,         // uOffset, vOffset, uScale, vScale
   cornerRadiusPx: f32,
   cursorXPx: f32,
   cursorEnabled: u32,
   hasScoreTexture: u32,
+  scoreOpacity: f32,
+  _pad1: f32,
+  _pad2: f32,
+  _pad3: f32,
 };
 
 @group(0) @binding(0) var<uniform> uScore: ScoreOverlayUniforms;
@@ -58,21 +63,26 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     discard;
   }
 
-  var accumRgb = uScore.backdropColor.rgb * uScore.backdropColor.a;
+  // Subtle top highlight edge on translucent backplate
+  let edgeBorder = (1.0 - smoothstep(-1.5, 0.5, dist)) * smoothstep(-2.5, -0.5, dist);
+  var accumRgb = uScore.backdropColor.rgb * uScore.backdropColor.a + vec3f(0.18, 0.22, 0.30) * edgeBorder * step(0.01, uScore.backdropColor.a);
   var accumAlpha = uScore.backdropColor.a;
 
   if (uScore.hasScoreTexture != 0u) {
-    let texel = textureSample(scoreTexture, scoreSampler, in.uv);
-    // Straight alpha over backdrop
-    accumRgb = texel.rgb * texel.a + accumRgb * (1.0 - texel.a);
-    accumAlpha = texel.a + accumAlpha * (1.0 - texel.a);
+    let sampleUv = uScore.uvRect.xy + in.uv * uScore.uvRect.zw;
+    if (sampleUv.x >= 0.0 && sampleUv.x <= 1.0 && sampleUv.y >= 0.0 && sampleUv.y <= 1.0) {
+      let texel = textureSample(scoreTexture, scoreSampler, sampleUv);
+      let texAlpha = texel.a * clamp(uScore.scoreOpacity, 0.0, 1.0);
+      accumRgb = texel.rgb * texAlpha + accumRgb * (1.0 - texAlpha);
+      accumAlpha = texAlpha + accumAlpha * (1.0 - texAlpha);
+    }
   }
 
   if (uScore.cursorEnabled != 0u) {
     let worldX = in.uv.x * uScore.panelRect.zw.x + uScore.panelRect.x;
     let dx = abs(worldX - uScore.cursorXPx);
-    let lineMask = exp(-dx * dx * 0.65) * uScore.cursorColor.a;
-    accumRgb = mix(accumRgb, uScore.cursorColor.rgb * 1.6, lineMask);
+    let lineMask = exp(-dx * dx * 0.45) * uScore.cursorColor.a;
+    accumRgb = mix(accumRgb, uScore.cursorColor.rgb * 1.45, lineMask);
     accumAlpha = max(accumAlpha, lineMask);
   }
 

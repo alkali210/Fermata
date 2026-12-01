@@ -6,6 +6,7 @@ import {
   type ParticleSystemState,
   type ParticleTrigger,
 } from '@core/model/visualState';
+import type { ScoreFollowState } from '@engines/score/scoreFollower';
 import type { WebGpuDeviceContext } from './webgpuContext';
 import backgroundWgsl from './shaders/background.wgsl?raw';
 import instancedRectWgsl from './shaders/instancedRect.wgsl?raw';
@@ -87,22 +88,25 @@ export interface RenderFrameParams {
   visual: VisualPreset;
   particleState: ParticleSystemState;
   cursorNormalizedX?: number;
+  scoreFollowState?: ScoreFollowState;
 }
 
 export class WebGpuOffscreenRenderer {
-  readonly canvas: OffscreenCanvas;
-  readonly width: number;
-  readonly height: number;
+  readonly canvas: OffscreenCanvas | HTMLCanvasElement;
+  width: number;
+  height: number;
 
   private readonly device: GPUDevice;
   private readonly canvasContext: GPUCanvasContext;
   private readonly preferredFormat: GPUTextureFormat;
+  private readonly hdrFormat: GPUTextureFormat;
 
-  // Render targets
-  private readonly hdrTexture: GPUTexture;
-  private readonly hdrView: GPUTextureView;
-  private readonly bloomTextures: GPUTexture[];
-  private readonly bloomViews: GPUTextureView[];
+  // Render targets (recreated on resize)
+  private hdrTexture!: GPUTexture;
+  private hdrView!: GPUTextureView;
+  private bloomTextures: GPUTexture[] = [];
+  private bloomViews: GPUTextureView[] = [];
+
   private readonly dummyTex: GPUTexture;
   private readonly dummyView: GPUTextureView;
   private readonly dummyFloatTex: GPUTexture;
@@ -145,7 +149,7 @@ export class WebGpuOffscreenRenderer {
   private readonly particleStaging = new Float32Array(MAX_PARTICLE_INSTANCES * PARTICLE_FLOATS_PER_INSTANCE);
 
   private readonly hitUniformData = new Float32Array(12);
-  private readonly scoreUniformData = new ArrayBuffer(80);
+  private readonly scoreUniformData = new ArrayBuffer(112);
   private readonly scoreUniformF32 = new Float32Array(this.scoreUniformData);
   private readonly scoreUniformU32 = new Uint32Array(this.scoreUniformData);
 
@@ -158,7 +162,7 @@ export class WebGpuOffscreenRenderer {
   private readonly particleBindGroup: GPUBindGroup;
   private bgBindGroup: GPUBindGroup;
   private scoreBindGroup: GPUBindGroup;
-  private readonly bloomBindGroups: GPUBindGroup[];
+  private bloomBindGroups: GPUBindGroup[] = [];
 
   private lastMinMidi = -1;
   private lastMaxMidi = -1;
@@ -168,16 +172,29 @@ export class WebGpuOffscreenRenderer {
   private readonly prevActiveSet = new Set<number>();
   private readonly frameTriggers: ParticleTrigger[] = [];
 
-  constructor(ctx: WebGpuDeviceContext, width: number, height: number) {
+  constructor(
+    ctx: WebGpuDeviceContext,
+    width: number,
+    height: number,
+    targetCanvas?: HTMLCanvasElement | OffscreenCanvas,
+  ) {
     this.device = ctx.device;
-    this.width = width;
-    this.height = height;
+    this.width = Math.max(1, Math.round(width));
+    this.height = Math.max(1, Math.round(height));
     this.preferredFormat = ctx.preferredFormat;
+    this.hdrFormat = ctx.diagnostics.supportsRgba16FloatRenderable ? 'rgba16float' : 'rgba8unorm';
 
-    this.canvas = new OffscreenCanvas(width, height);
-    const canvasCtx = this.canvas.getContext('webgpu');
+    if (targetCanvas) {
+      targetCanvas.width = this.width;
+      targetCanvas.height = this.height;
+      this.canvas = targetCanvas;
+    } else {
+      this.canvas = new OffscreenCanvas(this.width, this.height);
+    }
+
+    const canvasCtx = this.canvas.getContext('webgpu') as GPUCanvasContext | null;
     if (!canvasCtx) {
-      throw new Error('Failed to obtain WebGPU context from OffscreenCanvas');
+      throw new Error('Failed to obtain WebGPU context from target canvas');
     }
     this.canvasContext = canvasCtx;
     this.canvasContext.configure({
@@ -186,32 +203,6 @@ export class WebGpuOffscreenRenderer {
       alphaMode: 'opaque',
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
     });
-
-    const hdrFormat: GPUTextureFormat = ctx.diagnostics.supportsRgba16FloatRenderable
-      ? 'rgba16float'
-      : 'rgba8unorm';
-
-    this.hdrTexture = this.device.createTexture({
-      size: { width, height },
-      format: hdrFormat,
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-    });
-    this.hdrView = this.hdrTexture.createView();
-
-    // 4-level Kawase Bloom pyramid (half, quarter, eighth, sixteenth)
-    this.bloomTextures = [];
-    this.bloomViews = [];
-    for (let level = 1; level <= 4; level++) {
-      const w = Math.max(1, Math.floor(width / (1 << level)));
-      const h = Math.max(1, Math.floor(height / (1 << level)));
-      const tex = this.device.createTexture({
-        size: { width: w, height: h },
-        format: hdrFormat,
-        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-      });
-      this.bloomTextures.push(tex);
-      this.bloomViews.push(tex.createView());
-    }
 
     this.dummyTex = this.device.createTexture({
       size: { width: 1, height: 1 },
@@ -228,7 +219,7 @@ export class WebGpuOffscreenRenderer {
 
     this.dummyFloatTex = this.device.createTexture({
       size: { width: 1, height: 1 },
-      format: hdrFormat,
+      format: this.hdrFormat,
       usage: GPUTextureUsage.TEXTURE_BINDING,
     });
     this.dummyFloatView = this.dummyFloatTex.createView();
@@ -262,11 +253,10 @@ export class WebGpuOffscreenRenderer {
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
     this.scoreUniformBuf = this.device.createBuffer({
-      size: 80,
+      size: 112,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
-    // 8 bloom passes: bright + 3 down + 3 up + composite
     this.bloomUniformBufs = Array.from({ length: 8 }, () =>
       this.device.createBuffer({
         size: 32,
@@ -288,7 +278,7 @@ export class WebGpuOffscreenRenderer {
     this.bgPipeline = this.device.createRenderPipeline({
       layout: 'auto',
       vertex: { module: bgMod, entryPoint: 'vsMain' },
-      fragment: { module: bgMod, entryPoint: 'fsMain', targets: [{ format: hdrFormat }] },
+      fragment: { module: bgMod, entryPoint: 'fsMain', targets: [{ format: this.hdrFormat }] },
       primitive: { topology: 'triangle-list' },
     });
 
@@ -299,7 +289,7 @@ export class WebGpuOffscreenRenderer {
       fragment: {
         module: rectMod,
         entryPoint: 'fsMain',
-        targets: [{ format: hdrFormat, blend: alphaBlend }],
+        targets: [{ format: this.hdrFormat, blend: alphaBlend }],
       },
       primitive: { topology: 'triangle-list' },
     });
@@ -311,7 +301,7 @@ export class WebGpuOffscreenRenderer {
       fragment: {
         module: hitMod,
         entryPoint: 'fsMain',
-        targets: [{ format: hdrFormat, blend: additiveBlend }],
+        targets: [{ format: this.hdrFormat, blend: additiveBlend }],
       },
       primitive: { topology: 'triangle-list' },
     });
@@ -323,7 +313,7 @@ export class WebGpuOffscreenRenderer {
       fragment: {
         module: partMod,
         entryPoint: 'fsMain',
-        targets: [{ format: hdrFormat, blend: additiveBlend }],
+        targets: [{ format: this.hdrFormat, blend: additiveBlend }],
       },
       primitive: { topology: 'triangle-list' },
     });
@@ -335,7 +325,7 @@ export class WebGpuOffscreenRenderer {
       fragment: {
         module: scoreMod,
         entryPoint: 'fsMain',
-        targets: [{ format: hdrFormat, blend: alphaBlend }],
+        targets: [{ format: this.hdrFormat, blend: alphaBlend }],
       },
       primitive: { topology: 'triangle-list' },
     });
@@ -356,13 +346,13 @@ export class WebGpuOffscreenRenderer {
     this.brightPassPipeline = this.device.createRenderPipeline({
       layout: bloomLayout,
       vertex: { module: bloomMod, entryPoint: 'vsMain' },
-      fragment: { module: bloomMod, entryPoint: 'fsBrightPass', targets: [{ format: hdrFormat }] },
+      fragment: { module: bloomMod, entryPoint: 'fsBrightPass', targets: [{ format: this.hdrFormat }] },
       primitive: { topology: 'triangle-list' },
     });
     this.downsamplePipeline = this.device.createRenderPipeline({
       layout: bloomLayout,
       vertex: { module: bloomMod, entryPoint: 'vsMain' },
-      fragment: { module: bloomMod, entryPoint: 'fsDownsample', targets: [{ format: hdrFormat }] },
+      fragment: { module: bloomMod, entryPoint: 'fsDownsample', targets: [{ format: this.hdrFormat }] },
       primitive: { topology: 'triangle-list' },
     });
     this.upsamplePipeline = this.device.createRenderPipeline({
@@ -373,7 +363,7 @@ export class WebGpuOffscreenRenderer {
         entryPoint: 'fsUpsample',
         targets: [
           {
-            format: hdrFormat,
+            format: this.hdrFormat,
             blend: {
               color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
               alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
@@ -394,7 +384,6 @@ export class WebGpuOffscreenRenderer {
       primitive: { topology: 'triangle-list' },
     });
 
-    // Static bind groups
     this.sceneBindGroup = this.device.createBindGroup({
       layout: this.rectPipeline.getBindGroupLayout(0),
       entries: [
@@ -416,12 +405,34 @@ export class WebGpuOffscreenRenderer {
 
     this.bgBindGroup = this.createBgBindGroup(this.dummyView);
     this.scoreBindGroup = this.createScoreBindGroup(this.dummyView);
+    this.allocateRenderTargets(this.width, this.height);
+  }
 
-    // 8 bloom bind groups matching the 8 bloom passes:
-    // 0: hdr -> mip0
-    // 1: mip0 -> mip1, 2: mip1 -> mip2, 3: mip2 -> mip3
-    // 4: mip3 -> mip2 (add), 5: mip2 -> mip1 (add), 6: mip1 -> mip0 (add)
-    // 7: composite (hdr + mip0) -> canvas
+  private allocateRenderTargets(width: number, height: number): void {
+    this.hdrTexture?.destroy();
+    for (const tex of this.bloomTextures) tex.destroy();
+
+    this.hdrTexture = this.device.createTexture({
+      size: { width, height },
+      format: this.hdrFormat,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    this.hdrView = this.hdrTexture.createView();
+
+    this.bloomTextures = [];
+    this.bloomViews = [];
+    for (let level = 1; level <= 4; level++) {
+      const w = Math.max(1, Math.floor(width / (1 << level)));
+      const h = Math.max(1, Math.floor(height / (1 << level)));
+      const tex = this.device.createTexture({
+        size: { width: w, height: h },
+        format: this.hdrFormat,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      this.bloomTextures.push(tex);
+      this.bloomViews.push(tex.createView());
+    }
+
     const makeBloomBg = (bufIdx: number, mainView: GPUTextureView, bloomView: GPUTextureView) =>
       this.device.createBindGroup({
         layout: this.bloomBindGroupLayout,
@@ -443,6 +454,28 @@ export class WebGpuOffscreenRenderer {
       makeBloomBg(6, this.bloomViews[1]!, this.dummyFloatView),
       makeBloomBg(7, this.hdrView, this.bloomViews[0]!),
     ];
+  }
+
+  resize(width: number, height: number): void {
+    const w = Math.max(1, Math.round(width));
+    const h = Math.max(1, Math.round(height));
+    if (w === this.width && h === this.height) return;
+    this.width = w;
+    this.height = h;
+    this.canvas.width = w;
+    this.canvas.height = h;
+    this.canvasContext.configure({
+      device: this.device,
+      format: this.preferredFormat,
+      alphaMode: 'opaque',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    this.allocateRenderTargets(w, h);
+  }
+
+  resetPlaybackState(): void {
+    this.releaseGlowByPitch.fill(0);
+    this.prevActiveSet.clear();
   }
 
   private createBgBindGroup(texView: GPUTextureView): GPUBindGroup {
@@ -569,17 +602,21 @@ export class WebGpuOffscreenRenderer {
   }
 
   renderFrame(params: RenderFrameParams): void {
-    const { timeline, compositionMicros, dtSeconds, visual, particleState } = params;
+    const { timeline, compositionMicros, dtSeconds, visual, particleState, scoreFollowState } =
+      params;
     const W = this.width;
     const H = this.height;
     const pad = visual.layout.paddingPx;
     const innerW = Math.max(1, W - pad * 2);
+    const innerH = Math.max(1, H - pad * 2);
 
-    // 1. Layout 3 zones cleanly
-    const scoreH = visual.layout.score.visible ? H * visual.layout.score.heightRatio : 0;
-    const kbdH = visual.layout.keyboard.visible ? H * visual.layout.keyboard.heightRatio : 0;
-    const waterfallTop = pad + scoreH + (scoreH > 0 ? visual.layout.gapPx : 0);
-    const kbdTop = H - pad - kbdH;
+    // 1. Layout 3 zones with normalized ratios
+    const scoreH = visual.layout.score.visible ? innerH * visual.layout.score.heightRatio : 0;
+    const kbdH = visual.layout.keyboard.visible ? innerH * visual.layout.keyboard.heightRatio : 0;
+    const scoreTop = pad + visual.layout.score.offsetYRatio * innerH;
+    const waterfallTop =
+      scoreTop + scoreH + (scoreH > 0 ? visual.layout.gapPx : 0) + visual.layout.waterfall.offsetYRatio * innerH;
+    const kbdTop = H - pad - kbdH + visual.layout.keyboard.offsetYRatio * innerH;
     const waterfallBottom = Math.max(waterfallTop + 10, kbdTop);
     const waterfallH = waterfallBottom - waterfallTop;
 
@@ -609,10 +646,13 @@ export class WebGpuOffscreenRenderer {
       this.bgUniformF32.set(cB, 12);
       this.bgUniformF32[16] = 0;
     } else {
-      this.bgUniformU32[4] = 3;
+      this.bgUniformU32[4] = this.bgView ? 3 : 0;
       this.bgUniformU32[5] = bg.fit === 'cover' ? 0 : 1;
       this.bgUniformF32[6] = 0;
       this.bgUniformF32[7] = bg.dimOpacity;
+      const fallbackBg = parseHexToLinearRgba('#0B0D12', 1);
+      this.bgUniformF32.set(fallbackBg, 8);
+      this.bgUniformF32.set(fallbackBg, 12);
       this.bgUniformF32[16] = bg.blurPx;
     }
     this.device.queue.writeBuffer(this.bgUniformBuf, 0, this.bgUniformData);
@@ -622,7 +662,72 @@ export class WebGpuOffscreenRenderer {
     this.sceneUniformData[1] = H;
     this.device.queue.writeBuffer(this.sceneUniformBuf, 0, this.sceneUniformData);
 
-    // 4. Track lookup + keyboard geometry
+    // 4. Score overlay uniforms + UV scroll window
+    const scoreMargin = visual.score.marginPx;
+    const scoreRectX = pad + scoreMargin;
+    const scoreRectY = scoreTop + scoreMargin;
+    const scoreRectW = Math.max(10, innerW - scoreMargin * 2);
+    const scoreRectH = Math.max(10, scoreH - scoreMargin * 2);
+
+    const vOffset = scoreFollowState?.scrollOffsetNormY ?? 0;
+    const baseWindowH = scoreFollowState?.visibleWindowNormHeight ?? 1;
+    const vScale = Math.min(1, Math.max(0.15, baseWindowH / Math.max(0.4, visual.score.scale)));
+    const curNorm =
+      scoreFollowState?.cursorNormalizedX ??
+      params.cursorNormalizedX ??
+      (compositionMicros / Math.max(1, timeline.durationMicros)) % 1;
+
+    this.scoreUniformF32[0] = W;
+    this.scoreUniformF32[1] = H;
+    this.scoreUniformF32[4] = scoreRectX;
+    this.scoreUniformF32[5] = scoreRectY;
+    this.scoreUniformF32[6] = scoreRectW;
+    this.scoreUniformF32[7] = scoreRectH;
+    const bpCol = visual.score.backplate.enabled
+      ? parseHexToLinearRgba(visual.score.backplate.colorHex, visual.score.backplate.opacity)
+      : ([0, 0, 0, 0] as [number, number, number, number]);
+    this.scoreUniformF32.set(bpCol, 8);
+    const curCol = parseHexToLinearRgba(visual.score.cursorColorHex, 0.9);
+    this.scoreUniformF32.set(curCol, 12);
+    this.scoreUniformF32[16] = 0; // uOffset
+    this.scoreUniformF32[17] = Math.min(Math.max(0, 1 - vScale), vOffset); // vOffset
+    this.scoreUniformF32[18] = 1; // uScale
+    this.scoreUniformF32[19] = vScale; // vScale
+    this.scoreUniformF32[20] = visual.score.backplate.cornerRadiusPx;
+    this.scoreUniformF32[21] = scoreRectX + curNorm * scoreRectW;
+    this.scoreUniformU32[22] = visual.score.cursorEnabled ? 1 : 0;
+    this.scoreUniformU32[23] = this.scoreView ? 1 : 0;
+    this.scoreUniformF32[24] = visual.score.opacity;
+    this.device.queue.writeBuffer(this.scoreUniformBuf, 0, this.scoreUniformData);
+
+    // 5. Pack rect instances: [scoreNoteHighlights..., waterfallNotes..., keyboardKeys...]
+    let rectCount = 0;
+
+    // 5a. GPU score note highlights
+    const scoreHighlightStartIdx = rectCount;
+    if (
+      visual.layout.score.visible &&
+      scoreH > 12 &&
+      visual.score.highlightEnabled &&
+      scoreFollowState &&
+      scoreFollowState.activeNoteBoxes.length > 0
+    ) {
+      const hlCol = parseHexToLinearRgba(visual.score.highlightColorHex, 0.55);
+      const clampedVOffset = Math.min(Math.max(0, 1 - vScale), vOffset);
+      for (const box of scoreFollowState.activeNoteBoxes) {
+        const relY = (box.y - clampedVOffset) / vScale;
+        const relH = box.height / vScale;
+        if (relY + relH < 0 || relY > 1) continue;
+        const hx = scoreRectX + box.x * scoreRectW - 4;
+        const hy = scoreRectY + relY * scoreRectH - 3;
+        const hw = Math.max(8, box.width * scoreRectW + 8);
+        const hh = Math.max(8, relH * scoreRectH + 6);
+        this.writeRectInstance(rectCount++, hx, hy, hw, hh, hlCol, hlCol, 4, 0.9, 5.0, 0.8);
+      }
+    }
+    const scoreHighlightCount = rectCount - scoreHighlightStartIdx;
+
+    // 5b. Track lookup + keyboard geometry
     const trackColorMap = new Map<string, [number, number, number, number]>();
     const trackIndexMap = new Map<string, number>();
     const visibleTracks = new Set<string>();
@@ -636,7 +741,6 @@ export class WebGpuOffscreenRenderer {
     const maxMidi = visual.waterfall.keyboard.maxMidiPitch;
     this.ensureKeyGeometry(minMidi, maxMidi);
 
-    // Decay release glow
     const decayRate =
       visual.waterfall.releaseDecaySeconds > 0
         ? Math.exp(-dtSeconds / visual.waterfall.releaseDecaySeconds)
@@ -673,14 +777,14 @@ export class WebGpuOffscreenRenderer {
       this.prevActiveSet.add(pitch);
     }
 
-    // 5. Waterfall note instances (window-culled)
+    // 5c. Waterfall note instances
+    const noteStartIdx = rectCount;
     const pxPerSec = visual.waterfall.speedPxPerSecond;
     const lookAheadMicros = Math.ceil((waterfallH / Math.max(10, pxPerSec)) * 1_000_000);
     const visibleNotes = visual.layout.waterfall.visible
       ? getNotesInWindow(timeline, compositionMicros - 50_000, compositionMicros + lookAheadMicros)
       : [];
 
-    let rectCount = 0;
     const noteGap = visual.waterfall.noteGapPx;
     const cornerR = visual.waterfall.noteCornerRadiusPx;
 
@@ -732,10 +836,9 @@ export class WebGpuOffscreenRenderer {
         isStruck ? 1.0 : 0.45,
       );
     }
+    const noteInstanceCount = rectCount - noteStartIdx;
 
-    const noteInstanceCount = rectCount;
-
-    // 6. Keyboard instances (white keys first, then black keys)
+    // 5d. Keyboard instances + sustain pedal bar
     const keyStartIdx = rectCount;
     if (visual.layout.keyboard.visible && kbdH > 2) {
       const whiteBase = parseHexToLinearRgba(visual.waterfall.keyboard.whiteKeyColorHex, 1);
@@ -792,6 +895,23 @@ export class WebGpuOffscreenRenderer {
           );
         }
       }
+
+      if (pedalVal > 0.05) {
+        const pedCol = parseHexToLinearRgba(visual.waterfall.hitLine.colorHex, 0.85 * pedalVal);
+        this.writeRectInstance(
+          rectCount++,
+          pad + innerW * 0.25,
+          kbdTop + kbdH - 4,
+          innerW * 0.5,
+          4,
+          pedCol,
+          pedCol,
+          2,
+          1.2 * pedalVal,
+          5.0,
+          0.5,
+        );
+      }
     }
     const keyInstanceCount = rectCount - keyStartIdx;
 
@@ -805,7 +925,7 @@ export class WebGpuOffscreenRenderer {
       );
     }
 
-    // 7. Particles
+    // 6. Particles
     if (visual.particles.enabled) {
       stepParticles(particleState, dtSeconds, this.frameTriggers, visual.particles);
     }
@@ -825,7 +945,7 @@ export class WebGpuOffscreenRenderer {
       this.particleStaging[o + 4] = col[0];
       this.particleStaging[o + 5] = col[1];
       this.particleStaging[o + 6] = col[2];
-      this.particleStaging[o + 7] = 1.6; // emissive boost for Bloom
+      this.particleStaging[o + 7] = 1.6;
     }
     if (particleCount > 0) {
       this.device.queue.writeBuffer(
@@ -837,7 +957,7 @@ export class WebGpuOffscreenRenderer {
       );
     }
 
-    // 8. Hit line uniforms
+    // 7. Hit line uniforms
     this.hitUniformData[0] = W;
     this.hitUniformData[1] = H;
     this.hitUniformData[2] = waterfallBottom;
@@ -847,32 +967,7 @@ export class WebGpuOffscreenRenderer {
     this.hitUniformData[8] = visual.waterfall.hitLine.enabled ? visual.waterfall.hitLine.glowIntensity : 0;
     this.device.queue.writeBuffer(this.hitLineUniformBuf, 0, this.hitUniformData);
 
-    // 9. Score overlay uniforms (16-byte aligned panelRect at float index 4)
-    const scoreMargin = visual.score.marginPx;
-    const scoreRectX = pad + scoreMargin;
-    const scoreRectY = pad + scoreMargin;
-    const scoreRectW = Math.max(10, innerW - scoreMargin * 2);
-    const scoreRectH = Math.max(10, scoreH - scoreMargin * 2);
-    this.scoreUniformF32[0] = W;
-    this.scoreUniformF32[1] = H;
-    this.scoreUniformF32[4] = scoreRectX;
-    this.scoreUniformF32[5] = scoreRectY;
-    this.scoreUniformF32[6] = scoreRectW;
-    this.scoreUniformF32[7] = scoreRectH;
-    const bpCol = visual.score.backplate.enabled
-      ? parseHexToLinearRgba(visual.score.backplate.colorHex, visual.score.backplate.opacity)
-      : ([0, 0, 0, 0] as [number, number, number, number]);
-    this.scoreUniformF32.set(bpCol, 8);
-    const curCol = parseHexToLinearRgba(visual.score.cursorColorHex, 0.9);
-    this.scoreUniformF32.set(curCol, 12);
-    this.scoreUniformF32[16] = visual.score.backplate.cornerRadiusPx;
-    const curNorm = params.cursorNormalizedX ?? (compositionMicros / Math.max(1, timeline.durationMicros)) % 1;
-    this.scoreUniformF32[17] = scoreRectX + curNorm * scoreRectW;
-    this.scoreUniformU32[18] = visual.score.cursorEnabled ? 1 : 0;
-    this.scoreUniformU32[19] = this.scoreView ? 1 : 0;
-    this.device.queue.writeBuffer(this.scoreUniformBuf, 0, this.scoreUniformData);
-
-    // 10. Bloom pass uniforms
+    // 8. Bloom pass uniforms
     const writeBloomBuf = (idx: number, tw: number, th: number) => {
       this.bloomUniformData[0] = 1 / Math.max(1, tw);
       this.bloomUniformData[1] = 1 / Math.max(1, th);
@@ -890,7 +985,7 @@ export class WebGpuOffscreenRenderer {
     writeBloomBuf(6, this.bloomTextures[1]!.width, this.bloomTextures[1]!.height);
     writeBloomBuf(7, W, H);
 
-    // 11. Encode single-submission GPU command buffer
+    // 9. Encode GPU command buffer
     const encoder = this.device.createCommandEncoder();
 
     const scenePass = encoder.beginRenderPass({
@@ -911,12 +1006,18 @@ export class WebGpuOffscreenRenderer {
       scenePass.setPipeline(this.scorePipeline);
       scenePass.setBindGroup(0, this.scoreBindGroup);
       scenePass.draw(6);
+
+      if (scoreHighlightCount > 0) {
+        scenePass.setPipeline(this.rectPipeline);
+        scenePass.setBindGroup(0, this.sceneBindGroup);
+        scenePass.draw(6, scoreHighlightCount, 0, scoreHighlightStartIdx);
+      }
     }
 
     if (noteInstanceCount > 0) {
       scenePass.setPipeline(this.rectPipeline);
       scenePass.setBindGroup(0, this.sceneBindGroup);
-      scenePass.draw(6, noteInstanceCount, 0, 0);
+      scenePass.draw(6, noteInstanceCount, 0, noteStartIdx);
     }
 
     if (visual.waterfall.hitLine.enabled) {
@@ -939,7 +1040,6 @@ export class WebGpuOffscreenRenderer {
     scenePass.end();
 
     if (visual.bloom.enabled) {
-      // Bright pass -> bloom[0]
       const bpPass = encoder.beginRenderPass({
         colorAttachments: [
           {
@@ -955,7 +1055,6 @@ export class WebGpuOffscreenRenderer {
       bpPass.draw(3);
       bpPass.end();
 
-      // Downsample 0->1, 1->2, 2->3
       for (let i = 0; i < 3; i++) {
         const dPass = encoder.beginRenderPass({
           colorAttachments: [
@@ -973,7 +1072,6 @@ export class WebGpuOffscreenRenderer {
         dPass.end();
       }
 
-      // Upsample additive 3->2, 2->1, 1->0
       for (let i = 2; i >= 0; i--) {
         const uPass = encoder.beginRenderPass({
           colorAttachments: [
@@ -991,7 +1089,6 @@ export class WebGpuOffscreenRenderer {
       }
     }
 
-    // Final tonemap + sRGB composite to OffscreenCanvas
     const swapView = this.canvasContext.getCurrentTexture().createView();
     const compPass = encoder.beginRenderPass({
       colorAttachments: [
@@ -1011,10 +1108,6 @@ export class WebGpuOffscreenRenderer {
     this.device.queue.submit([encoder.finish()]);
   }
 
-  /**
-   * Renders 4 deterministic solid sRGB patches directly to the OffscreenCanvas
-   * for P0 color-consistency validation across WebGPU -> VideoFrame -> MP4.
-   */
   renderColorCalibrationFrame(): void {
     const encoder = this.device.createCommandEncoder();
     const swapView = this.canvasContext.getCurrentTexture().createView();
@@ -1022,7 +1115,6 @@ export class WebGpuOffscreenRenderer {
       colorAttachments: [
         {
           view: swapView,
-          // Distinct known sRGB-friendly teal-blue calibration field
           clearValue: { r: 0.12, g: 0.45, b: 0.85, a: 1.0 },
           loadOp: 'clear',
           storeOp: 'store',
