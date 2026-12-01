@@ -9,6 +9,8 @@ import {
   canEncodeAudio,
 } from 'mediabunny';
 import { registerAacEncoder } from '@mediabunny/aac-encoder';
+import type { ExportConfig } from '@core/model/project';
+import { rationalToNumber } from '@core/time/rational';
 
 export interface VideoCodecProbeEntry {
   label: string;
@@ -20,31 +22,53 @@ export interface VideoCodecProbeEntry {
   error?: string;
 }
 
-const FULL_CODEC_CANDIDATES: Record<'avc' | 'hevc' | 'vp9', (w: number, h: number) => string> = {
-  avc: (w, h) => (w * h <= 1920 * 1088 ? 'avc1.64002a' : 'avc1.640033'),
-  hevc: (w, h) => (w * h <= 1920 * 1088 ? 'hvc1.1.6.L123.B0' : 'hvc1.1.6.L153.B0'),
+const FULL_CODEC_CANDIDATES: Record<
+  'avc' | 'hevc' | 'vp9',
+  (w: number, h: number, fps?: number) => string
+> = {
+  avc: (w, h, fps = 60) => {
+    const px = w * h;
+    if (px <= 1920 * 1088 && fps <= 60) return 'avc1.64002a'; // High@L4.2
+    if (px * fps > 3840 * 2160 * 32) return 'avc1.640034'; // High@L5.2 (4K60)
+    return 'avc1.640033'; // High@L5.1
+  },
+  hevc: (w, h, fps = 60) => {
+    const px = w * h;
+    if (px <= 1920 * 1088) return 'hvc1.1.6.L123.B0';
+    if (px * fps > 3840 * 2160 * 32) return 'hvc1.1.6.L156.B0';
+    return 'hvc1.1.6.L153.B0';
+  },
   vp9: (w, h) => (w * h <= 1920 * 1088 ? 'vp09.00.41.08' : 'vp09.00.51.08'),
 };
 
+export interface ExactExportProbeResult {
+  supported: boolean;
+  hardwareAcceleration: HardwareAcceleration;
+  reason?: string;
+}
+
+const exactProbeCache = new Map<string, Promise<ExactExportProbeResult>>();
+
 /**
  * Probes `VideoEncoder.isConfigSupported` prioritizing hardware acceleration (EXP-02),
- * falling back to `'no-preference'` / `'prefer-software'` when HW is unsupported for a given codec/resolution.
+ * falling back to `'no-preference'` / `'prefer-software'` when HW is unsupported for a given codec/resolution/fps.
  */
 export async function selectHardwareAcceleration(
   videoCodec: 'avc' | 'hevc' | 'vp9',
   width: number,
   height: number,
   bitrate: number,
+  framerate = 60,
 ): Promise<HardwareAcceleration> {
   if (typeof VideoEncoder === 'undefined') return 'no-preference';
-  const codecStr = FULL_CODEC_CANDIDATES[videoCodec](width, height);
+  const codecStr = FULL_CODEC_CANDIDATES[videoCodec](width, height, framerate);
   for (const mode of ['prefer-hardware', 'no-preference', 'prefer-software'] as const) {
     try {
       const res = await VideoEncoder.isConfigSupported({
         codec: codecStr,
         width,
         height,
-        framerate: 60,
+        framerate,
         bitrate,
         hardwareAcceleration: mode,
       });
@@ -54,6 +78,97 @@ export async function selectHardwareAcceleration(
     }
   }
   return 'no-preference';
+}
+
+/**
+ * Probes exact video+audio codec compatibility for the given `ExportConfig`
+ * (exact width, height, framerate, bitrate, videoCodec, container).
+ */
+export function probeExactExportConfig(
+  exportConfig: ExportConfig,
+): Promise<ExactExportProbeResult> {
+  const fps = rationalToNumber(exportConfig.fps);
+  const videoCodecKey =
+    exportConfig.container === 'mp4'
+      ? exportConfig.videoCodec === 'h265'
+        ? 'hevc'
+        : 'avc'
+      : 'vp9';
+
+  const cacheKey = `${exportConfig.container}:${videoCodecKey}:${exportConfig.width}x${exportConfig.height}@${fps}:${exportConfig.videoBitrate}`;
+  const cached = exactProbeCache.get(cacheKey);
+  if (cached) return cached;
+
+  const pending = (async (): Promise<ExactExportProbeResult> => {
+    if (typeof VideoEncoder === 'undefined' || typeof AudioEncoder === 'undefined') {
+      return {
+        supported: false,
+        hardwareAcceleration: 'no-preference',
+        reason: 'WebCodecs VideoEncoder/AudioEncoder is unavailable in this environment',
+      };
+    }
+
+    const codecStr = FULL_CODEC_CANDIDATES[videoCodecKey](
+      exportConfig.width,
+      exportConfig.height,
+      fps,
+    );
+    let supportedMode: HardwareAcceleration | null = null;
+    for (const mode of ['prefer-hardware', 'no-preference', 'prefer-software'] as const) {
+      try {
+        const res = await VideoEncoder.isConfigSupported({
+          codec: codecStr,
+          width: exportConfig.width,
+          height: exportConfig.height,
+          framerate: fps,
+          bitrate: exportConfig.videoBitrate,
+          hardwareAcceleration: mode,
+        });
+        if (res.supported) {
+          supportedMode = mode;
+          break;
+        }
+      } catch {
+        // Ignore error and check fallback acceleration mode
+      }
+    }
+
+    if (!supportedMode) {
+      return {
+        supported: false,
+        hardwareAcceleration: 'no-preference',
+        reason: `Unsupported video codec ${exportConfig.videoCodec.toUpperCase()} (${codecStr}) at ${exportConfig.width}x${exportConfig.height} @ ${fps.toFixed(0)} fps`,
+      };
+    }
+
+    if (exportConfig.container === 'mp4') {
+      const aacState = await ensureAacEncoderReady();
+      if (!aacState.nativeAac && !aacState.wasmAacRegistered) {
+        return {
+          supported: false,
+          hardwareAcceleration: supportedMode,
+          reason: 'AAC audio encoder is unavailable for MP4 export',
+        };
+      }
+    } else {
+      const opusOk = await canEncodeAudio('opus').catch(() => false);
+      if (!opusOk) {
+        return {
+          supported: false,
+          hardwareAcceleration: supportedMode,
+          reason: 'Opus audio encoder is unavailable for WebM export',
+        };
+      }
+    }
+
+    return {
+      supported: true,
+      hardwareAcceleration: supportedMode,
+    };
+  })();
+
+  exactProbeCache.set(cacheKey, pending);
+  return pending;
 }
 
 export interface AudioCodecProbeEntry {

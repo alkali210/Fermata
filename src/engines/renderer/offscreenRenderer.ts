@@ -22,7 +22,6 @@ const MAX_DYNAMIC_RECTS = MAX_RECT_INSTANCES - RESERVED_FIXED_RECTS;
 const RECT_FLOATS_PER_INSTANCE = 16; // 64 bytes
 const MAX_PARTICLE_INSTANCES = 4096;
 const PARTICLE_FLOATS_PER_INSTANCE = 8; // 32 bytes
-const DETERMINISTIC_PARTICLE_SEED = 42;
 
 const BLACK_KEY_SEMITONES = new Set([1, 3, 6, 8, 10]);
 
@@ -999,7 +998,7 @@ export class WebGpuOffscreenRenderer {
       const evaluatedParticles = evaluateDeterministicParticlesAt(
         triggers,
         compositionMicros / 1_000_000,
-        DETERMINISTIC_PARTICLE_SEED,
+        visual.particles.seed,
         scaledParticleConfig,
       );
 

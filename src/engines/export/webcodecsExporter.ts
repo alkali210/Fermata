@@ -13,9 +13,17 @@ import type {
   ExportResult,
   VideoExporter,
 } from '@core/interfaces/videoExporter';
-import { clampTrimRange, frameIndexToMicros } from '@core/time/clock';
+import { clampTrimRange, computeExportFrameCount, frameIndexToMicros } from '@core/time/clock';
 import { rationalToNumber } from '@core/time/rational';
 import { ensureAacEncoderReady, selectHardwareAcceleration } from './codecProbe';
+
+export { computeExportFrameCount };
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new DOMException('Export aborted', 'AbortError');
+  }
+}
 
 export interface WebCodecsExporterOptions {
   canvas: OffscreenCanvas | HTMLCanvasElement;
@@ -38,6 +46,8 @@ export class WebCodecsMediabunnyExporter implements VideoExporter {
 
   async exportVideo(request: ExportRequest): Promise<ExportResult> {
     const { project, timeline, targetPath, audioPcm, renderFrame, onProgress, signal } = request;
+    throwIfAborted(signal);
+
     const expCfg = project.export;
     const fpsNumber = rationalToNumber(expCfg.fps);
     const frameDurationSec = 1 / fpsNumber;
@@ -47,9 +57,9 @@ export class WebCodecsMediabunnyExporter implements VideoExporter {
       project.trim.endMicros ?? timeline.durationMicros,
       timeline.durationMicros,
     );
-    const activeDurationMicros = Math.max(1_000_000, trim.endMicros - trim.startMicros);
-    const computedFrames = Math.max(1, Math.ceil((activeDurationMicros / 1_000_000) * fpsNumber));
-    const totalFrames = this.options.overrideFrameCount ?? computedFrames;
+    const totalFrames =
+      this.options.overrideFrameCount ??
+      computeExportFrameCount(trim.startMicros, trim.endMicros, expCfg.fps);
 
     if (expCfg.container === 'mp4') {
       const aacState = await ensureAacEncoderReady();
@@ -57,30 +67,6 @@ export class WebCodecsMediabunnyExporter implements VideoExporter {
         throw new Error('Neither native AAC nor @mediabunny/aac-encoder is available for MP4 export');
       }
     }
-
-    const openRes = await window.fermata.exportStream.open(targetPath);
-    let streamClosed = false;
-    let bytesWritten = 0;
-
-    const writable = new WritableStream<StreamTargetChunk>({
-      write: async (chunk) => {
-        if (signal?.aborted) {
-          throw new DOMException('Export aborted', 'AbortError');
-        }
-        await window.fermata.exportStream.write(openRes.streamId, chunk.data, chunk.position);
-        bytesWritten = Math.max(bytesWritten, chunk.position + chunk.data.byteLength);
-      },
-    });
-
-    const format =
-      expCfg.container === 'mp4'
-        ? new Mp4OutputFormat({ fastStart: false })
-        : new WebMOutputFormat();
-    const target = new StreamTarget(writable, {
-      chunked: true,
-      chunkSize: 1024 * 1024, // 1 MiB chunking keeps IPC overhead minimal with bounded RAM
-    });
-    const output = new Output({ format, target });
 
     const videoCodec =
       expCfg.container === 'mp4'
@@ -91,7 +77,41 @@ export class WebCodecsMediabunnyExporter implements VideoExporter {
 
     const resolvedHwAccel =
       this.options.hardwareAcceleration ??
-      (await selectHardwareAcceleration(videoCodec, expCfg.width, expCfg.height, expCfg.videoBitrate));
+      (await selectHardwareAcceleration(
+        videoCodec,
+        expCfg.width,
+        expCfg.height,
+        expCfg.videoBitrate,
+        fpsNumber,
+      ));
+
+    throwIfAborted(signal);
+
+    let streamId: string | null = null;
+    let streamClosed = false;
+    let bytesWritten = 0;
+
+    const format =
+      expCfg.container === 'mp4'
+        ? new Mp4OutputFormat({ fastStart: false })
+        : new WebMOutputFormat();
+
+    const writable = new WritableStream<StreamTargetChunk>({
+      write: async (chunk) => {
+        throwIfAborted(signal);
+        if (!streamId) {
+          throw new Error('Export stream is not open');
+        }
+        await window.fermata.exportStream.write(streamId, chunk.data, chunk.position);
+        bytesWritten = Math.max(bytesWritten, chunk.position + chunk.data.byteLength);
+      },
+    });
+
+    const target = new StreamTarget(writable, {
+      chunked: true,
+      chunkSize: 1024 * 1024, // 1 MiB chunking keeps IPC overhead minimal with bounded RAM
+    });
+    const output = new Output({ format, target });
 
     const videoSource = new CanvasSource(this.options.canvas, {
       codec: videoCodec,
@@ -121,9 +141,14 @@ export class WebCodecsMediabunnyExporter implements VideoExporter {
     const startWall = performance.now();
 
     try {
+      const openRes = await window.fermata.exportStream.open(targetPath);
+      streamId = openRes.streamId;
+      throwIfAborted(signal);
+
       await output.start();
 
       if (audioSource && audioPcm) {
+        throwIfAborted(signal);
         const chCount = audioPcm.channels.length;
         const sampleCount = audioPcm.channels[0]!.length;
         const audioBuffer = new AudioBuffer({
@@ -141,9 +166,7 @@ export class WebCodecsMediabunnyExporter implements VideoExporter {
       }
 
       for (let frameIndex = 0; frameIndex < totalFrames; frameIndex++) {
-        if (signal?.aborted) {
-          throw new DOMException('Export aborted', 'AbortError');
-        }
+        throwIfAborted(signal);
 
         const relMicros = frameIndexToMicros(frameIndex, expCfg.fps);
         const compMicros = (trim.startMicros + relMicros) as typeof relMicros;
@@ -167,9 +190,12 @@ export class WebCodecsMediabunnyExporter implements VideoExporter {
         }
       }
 
+      throwIfAborted(signal);
       videoSource.close();
       await output.finalize();
-      const fin = await window.fermata.exportStream.finalize(openRes.streamId);
+      throwIfAborted(signal);
+
+      const fin = await window.fermata.exportStream.finalize(streamId);
       streamClosed = true;
 
       const totalElapsedMs = performance.now() - startWall;
@@ -184,8 +210,8 @@ export class WebCodecsMediabunnyExporter implements VideoExporter {
       };
     } catch (err) {
       await output.cancel().catch(() => {});
-      if (!streamClosed) {
-        await window.fermata.exportStream.abort(openRes.streamId).catch(() => {});
+      if (streamId && !streamClosed) {
+        await window.fermata.exportStream.abort(streamId).catch(() => {});
       }
       throw err;
     }

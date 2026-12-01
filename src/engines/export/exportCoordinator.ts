@@ -2,7 +2,7 @@ import type { ExportProgress, ExportResult } from '@core/interfaces/videoExporte
 import type { ProjectDocument } from '@core/model/project';
 import type { TimelineIR } from '@core/model/timeline';
 import { createParticleSystemState } from '@core/model/visualState';
-import { clampTrimRange, compositionToPerformanceMicros } from '@core/time/clock';
+import { clampTrimRange } from '@core/time/clock';
 import { prepareExportAudioPcm, type StereoPcmData } from '@engines/audio/playbackEngine';
 import { WebGpuOffscreenRenderer } from '@engines/renderer/offscreenRenderer';
 import { initializeWebGpuContext } from '@engines/renderer/webgpuContext';
@@ -12,7 +12,14 @@ import {
   type ScoreLayoutIndex,
 } from '@engines/score/scoreFollower';
 import { renderScoreWithVerovio } from '@engines/score/verovioEngine';
+import { probeExactExportConfig } from './codecProbe';
 import { WebCodecsMediabunnyExporter } from './webcodecsExporter';
+
+function throwIfExportAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new DOMException('Export aborted', 'AbortError');
+  }
+}
 
 export async function rasterizeSvgToImageBitmap(
   svg: string,
@@ -66,6 +73,8 @@ export interface RunFrozenExportParams {
  * offline audio + WebGPU offscreen frames, and streams muxed video to disk.
  */
 export async function runFrozenExport(params: RunFrozenExportParams): Promise<ExportResult> {
+  throwIfExportAborted(params.signal);
+
   const snapshotProject = structuredClone(params.project);
   const snapshotTimeline: TimelineIR = {
     ...params.timeline,
@@ -79,6 +88,12 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
     snapshotTimeline.durationMicros,
   );
 
+  const codecCheck = await probeExactExportConfig(snapshotProject.export);
+  if (!codecCheck.supported) {
+    throw new Error(codecCheck.reason ?? 'Selected export codec configuration is unsupported');
+  }
+  throwIfExportAborted(params.signal);
+
   const audioPcm = await prepareExportAudioPcm({
     timeline: snapshotTimeline,
     audioConfig: snapshotProject.audio,
@@ -86,7 +101,9 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
     trimEndMicros: trim.endMicros,
     soundBankBuffer: params.soundBankBuffer,
     externalPcm: params.externalPcm,
+    signal: params.signal,
   });
+  throwIfExportAborted(params.signal);
 
   const gpuCtx = await initializeWebGpuContext();
   const renderer = new WebGpuOffscreenRenderer(gpuCtx, width, height);
@@ -97,6 +114,8 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
   let scorePageBitmaps: ImageBitmap[] = [];
 
   try {
+    throwIfExportAborted(params.signal);
+
     if (params.rawScoreXml && snapshotProject.visual.layout.score.visible) {
       const vrv = await renderScoreWithVerovio(params.rawScoreXml, {
         preferEncodedBreaks: snapshotProject.visual.score.preferEncodedSystemBreaks,
@@ -109,12 +128,14 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
           highlightColor: snapshotProject.visual.score.highlightColorHex,
         },
       });
+      throwIfExportAborted(params.signal);
       scoreLayoutIndex = buildScoreLayoutIndex(vrv);
       const texW = Math.max(1024, Math.min(4096, width));
       const texH = Math.max(512, Math.min(4096, Math.round(texW * 0.7)));
       scorePageBitmaps = await Promise.all(
         vrv.svgs.map((svg) => rasterizeSvgToImageBitmap(svg, texW, texH)),
       );
+      throwIfExportAborted(params.signal);
       if (scorePageBitmaps[0]) {
         scoreBitmap = scorePageBitmaps[0];
         renderer.setScoreImageBitmap(scoreBitmap);
@@ -123,6 +144,7 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
 
     if (snapshotProject.visual.background.kind === 'image' && params.backgroundImageBytes) {
       bgBitmap = await rasterizeImageBytesToBitmap(params.backgroundImageBytes);
+      throwIfExportAborted(params.signal);
       renderer.setBackgroundImageBitmap(bgBitmap);
     }
 
@@ -131,6 +153,7 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
 
     const exporter = new WebCodecsMediabunnyExporter({
       canvas: renderer.canvas,
+      hardwareAcceleration: codecCheck.hardwareAcceleration,
       overrideFrameCount: params.overrideFrameCount,
     });
 
@@ -142,15 +165,13 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
       signal: params.signal,
       onProgress: params.onProgress,
       renderFrame: (compositionMicros, _frameIdx, dtSeconds) => {
-        const perfMicros = compositionToPerformanceMicros(
-          compositionMicros,
-          snapshotProject.audio.source === 'external' ? snapshotProject.audio.audioOffsetMs : 0,
-        );
+        // Keep score follower and all GPU layers locked to compositionMicros;
+        // audioOffsetMs shifts only the external audio track in prepareExportAudioPcm.
         const followState = scoreLayoutIndex
           ? evaluateScoreStateAt(
               scoreLayoutIndex,
               snapshotTimeline,
-              perfMicros,
+              compositionMicros,
               snapshotProject.visual.score.smoothScroll,
             )
           : undefined;
