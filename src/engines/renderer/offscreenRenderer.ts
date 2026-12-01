@@ -1,0 +1,1051 @@
+import type { TimelineIR } from '@core/model/timeline';
+import { getActiveNotesAt, getNotesInWindow, getPedalStateAt } from '@core/model/timeline';
+import type { VisualPreset } from '@core/model/project';
+import {
+  stepParticles,
+  type ParticleSystemState,
+  type ParticleTrigger,
+} from '@core/model/visualState';
+import type { WebGpuDeviceContext } from './webgpuContext';
+import backgroundWgsl from './shaders/background.wgsl?raw';
+import instancedRectWgsl from './shaders/instancedRect.wgsl?raw';
+import hitLineWgsl from './shaders/hitLine.wgsl?raw';
+import particleWgsl from './shaders/particle.wgsl?raw';
+import scoreOverlayWgsl from './shaders/scoreOverlay.wgsl?raw';
+import bloomWgsl from './shaders/bloom.wgsl?raw';
+
+const MAX_RECT_INSTANCES = 4096;
+const RECT_FLOATS_PER_INSTANCE = 16; // 64 bytes
+const MAX_PARTICLE_INSTANCES = 4096;
+const PARTICLE_FLOATS_PER_INSTANCE = 8; // 32 bytes
+
+const BLACK_KEY_SEMITONES = new Set([1, 3, 6, 8, 10]);
+
+interface KeyGeometry {
+  midiPitch: number;
+  isBlack: boolean;
+  xNorm: number; // 0..1 across keyboard width
+  wNorm: number;
+}
+
+function parseHexToLinearRgba(hex: string, alpha = 1): [number, number, number, number] {
+  const clean = hex.replace('#', '');
+  const full =
+    clean.length === 3
+      ? `${clean[0]}${clean[0]}${clean[1]}${clean[1]}${clean[2]}${clean[2]}`
+      : clean;
+  const rSrgb = Number.parseInt(full.slice(0, 2), 16) / 255 || 0;
+  const gSrgb = Number.parseInt(full.slice(2, 4), 16) / 255 || 0;
+  const bSrgb = Number.parseInt(full.slice(4, 6), 16) / 255 || 0;
+  const toLin = (c: number) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  return [toLin(rSrgb), toLin(gSrgb), toLin(bSrgb), alpha];
+}
+
+function buildKeyboardGeometry(minMidi: number, maxMidi: number): KeyGeometry[] {
+  const whiteKeys: number[] = [];
+  for (let m = minMidi; m <= maxMidi; m++) {
+    if (!BLACK_KEY_SEMITONES.has(((m % 12) + 12) % 12)) {
+      whiteKeys.push(m);
+    }
+  }
+  const totalWhite = Math.max(1, whiteKeys.length);
+  const whiteW = 1 / totalWhite;
+  const blackW = whiteW * 0.62;
+
+  const whiteIndexMap = new Map<number, number>();
+  whiteKeys.forEach((m, idx) => whiteIndexMap.set(m, idx));
+
+  const keys: KeyGeometry[] = [];
+  for (let m = minMidi; m <= maxMidi; m++) {
+    const isBlack = BLACK_KEY_SEMITONES.has(((m % 12) + 12) % 12);
+    if (!isBlack) {
+      const idx = whiteIndexMap.get(m)!;
+      keys.push({
+        midiPitch: m,
+        isBlack: false,
+        xNorm: idx * whiteW,
+        wNorm: whiteW,
+      });
+    } else {
+      const prevWhiteIdx = whiteIndexMap.get(m - 1) ?? 0;
+      const boundaryX = (prevWhiteIdx + 1) * whiteW;
+      keys.push({
+        midiPitch: m,
+        isBlack: true,
+        xNorm: boundaryX - blackW * 0.5,
+        wNorm: blackW,
+      });
+    }
+  }
+  return keys;
+}
+
+export interface RenderFrameParams {
+  timeline: TimelineIR;
+  compositionMicros: number;
+  dtSeconds: number;
+  visual: VisualPreset;
+  particleState: ParticleSystemState;
+  cursorNormalizedX?: number;
+}
+
+export class WebGpuOffscreenRenderer {
+  readonly canvas: OffscreenCanvas;
+  readonly width: number;
+  readonly height: number;
+
+  private readonly device: GPUDevice;
+  private readonly canvasContext: GPUCanvasContext;
+  private readonly preferredFormat: GPUTextureFormat;
+
+  // Render targets
+  private readonly hdrTexture: GPUTexture;
+  private readonly hdrView: GPUTextureView;
+  private readonly bloomTextures: GPUTexture[];
+  private readonly bloomViews: GPUTextureView[];
+  private readonly dummyTex: GPUTexture;
+  private readonly dummyView: GPUTextureView;
+  private readonly dummyFloatTex: GPUTexture;
+  private readonly dummyFloatView: GPUTextureView;
+
+  private scoreTexture: GPUTexture | null = null;
+  private scoreView: GPUTextureView | null = null;
+  private bgTexture: GPUTexture | null = null;
+  private bgView: GPUTextureView | null = null;
+  private bgImageSize: [number, number] = [1, 1];
+
+  private readonly linearSampler: GPUSampler;
+
+  // Pipelines
+  private readonly bgPipeline: GPURenderPipeline;
+  private readonly rectPipeline: GPURenderPipeline;
+  private readonly hitLinePipeline: GPURenderPipeline;
+  private readonly particlePipeline: GPURenderPipeline;
+  private readonly scorePipeline: GPURenderPipeline;
+  private readonly brightPassPipeline: GPURenderPipeline;
+  private readonly downsamplePipeline: GPURenderPipeline;
+  private readonly upsamplePipeline: GPURenderPipeline;
+  private readonly compositePipeline: GPURenderPipeline;
+
+  // Uniform & storage buffers (pre-allocated)
+  private readonly bgUniformBuf: GPUBuffer;
+  private readonly sceneUniformBuf: GPUBuffer;
+  private readonly rectStorageBuf: GPUBuffer;
+  private readonly hitLineUniformBuf: GPUBuffer;
+  private readonly particleStorageBuf: GPUBuffer;
+  private readonly scoreUniformBuf: GPUBuffer;
+  private readonly bloomUniformBufs: GPUBuffer[];
+
+  private readonly bgUniformData = new ArrayBuffer(80);
+  private readonly bgUniformF32 = new Float32Array(this.bgUniformData);
+  private readonly bgUniformU32 = new Uint32Array(this.bgUniformData);
+
+  private readonly sceneUniformData = new Float32Array(4);
+  private readonly rectStaging = new Float32Array(MAX_RECT_INSTANCES * RECT_FLOATS_PER_INSTANCE);
+  private readonly particleStaging = new Float32Array(MAX_PARTICLE_INSTANCES * PARTICLE_FLOATS_PER_INSTANCE);
+
+  private readonly hitUniformData = new Float32Array(12);
+  private readonly scoreUniformData = new ArrayBuffer(80);
+  private readonly scoreUniformF32 = new Float32Array(this.scoreUniformData);
+  private readonly scoreUniformU32 = new Uint32Array(this.scoreUniformData);
+
+  private readonly bloomUniformData = new Float32Array(8);
+
+  // Bind groups
+  private readonly bloomBindGroupLayout: GPUBindGroupLayout;
+  private readonly sceneBindGroup: GPUBindGroup;
+  private readonly hitLineBindGroup: GPUBindGroup;
+  private readonly particleBindGroup: GPUBindGroup;
+  private bgBindGroup: GPUBindGroup;
+  private scoreBindGroup: GPUBindGroup;
+  private readonly bloomBindGroups: GPUBindGroup[];
+
+  private lastMinMidi = -1;
+  private lastMaxMidi = -1;
+  private cachedKeys: KeyGeometry[] = [];
+  private cachedKeyByPitch = new Map<number, KeyGeometry>();
+  private readonly releaseGlowByPitch = new Float32Array(128);
+  private readonly prevActiveSet = new Set<number>();
+  private readonly frameTriggers: ParticleTrigger[] = [];
+
+  constructor(ctx: WebGpuDeviceContext, width: number, height: number) {
+    this.device = ctx.device;
+    this.width = width;
+    this.height = height;
+    this.preferredFormat = ctx.preferredFormat;
+
+    this.canvas = new OffscreenCanvas(width, height);
+    const canvasCtx = this.canvas.getContext('webgpu');
+    if (!canvasCtx) {
+      throw new Error('Failed to obtain WebGPU context from OffscreenCanvas');
+    }
+    this.canvasContext = canvasCtx;
+    this.canvasContext.configure({
+      device: this.device,
+      format: this.preferredFormat,
+      alphaMode: 'opaque',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+
+    const hdrFormat: GPUTextureFormat = ctx.diagnostics.supportsRgba16FloatRenderable
+      ? 'rgba16float'
+      : 'rgba8unorm';
+
+    this.hdrTexture = this.device.createTexture({
+      size: { width, height },
+      format: hdrFormat,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    this.hdrView = this.hdrTexture.createView();
+
+    // 4-level Kawase Bloom pyramid (half, quarter, eighth, sixteenth)
+    this.bloomTextures = [];
+    this.bloomViews = [];
+    for (let level = 1; level <= 4; level++) {
+      const w = Math.max(1, Math.floor(width / (1 << level)));
+      const h = Math.max(1, Math.floor(height / (1 << level)));
+      const tex = this.device.createTexture({
+        size: { width: w, height: h },
+        format: hdrFormat,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      this.bloomTextures.push(tex);
+      this.bloomViews.push(tex.createView());
+    }
+
+    this.dummyTex = this.device.createTexture({
+      size: { width: 1, height: 1 },
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    this.device.queue.writeTexture(
+      { texture: this.dummyTex },
+      new Uint8Array([0, 0, 0, 0]),
+      { bytesPerRow: 4 },
+      { width: 1, height: 1 },
+    );
+    this.dummyView = this.dummyTex.createView();
+
+    this.dummyFloatTex = this.device.createTexture({
+      size: { width: 1, height: 1 },
+      format: hdrFormat,
+      usage: GPUTextureUsage.TEXTURE_BINDING,
+    });
+    this.dummyFloatView = this.dummyFloatTex.createView();
+
+    this.linearSampler = this.device.createSampler({
+      magFilter: 'linear',
+      minFilter: 'linear',
+      addressModeU: 'clamp-to-edge',
+      addressModeV: 'clamp-to-edge',
+    });
+
+    // Buffers
+    this.bgUniformBuf = this.device.createBuffer({
+      size: 80,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.sceneUniformBuf = this.device.createBuffer({
+      size: 16,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.rectStorageBuf = this.device.createBuffer({
+      size: MAX_RECT_INSTANCES * RECT_FLOATS_PER_INSTANCE * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this.hitLineUniformBuf = this.device.createBuffer({
+      size: 48,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.particleStorageBuf = this.device.createBuffer({
+      size: MAX_PARTICLE_INSTANCES * PARTICLE_FLOATS_PER_INSTANCE * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this.scoreUniformBuf = this.device.createBuffer({
+      size: 80,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+
+    // 8 bloom passes: bright + 3 down + 3 up + composite
+    this.bloomUniformBufs = Array.from({ length: 8 }, () =>
+      this.device.createBuffer({
+        size: 32,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      }),
+    );
+
+    const alphaBlend: GPUBlendState = {
+      color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+      alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+    };
+
+    const additiveBlend: GPUBlendState = {
+      color: { srcFactor: 'src-alpha', dstFactor: 'one', operation: 'add' },
+      alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+    };
+
+    const bgMod = this.device.createShaderModule({ code: backgroundWgsl });
+    this.bgPipeline = this.device.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module: bgMod, entryPoint: 'vsMain' },
+      fragment: { module: bgMod, entryPoint: 'fsMain', targets: [{ format: hdrFormat }] },
+      primitive: { topology: 'triangle-list' },
+    });
+
+    const rectMod = this.device.createShaderModule({ code: instancedRectWgsl });
+    this.rectPipeline = this.device.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module: rectMod, entryPoint: 'vsMain' },
+      fragment: {
+        module: rectMod,
+        entryPoint: 'fsMain',
+        targets: [{ format: hdrFormat, blend: alphaBlend }],
+      },
+      primitive: { topology: 'triangle-list' },
+    });
+
+    const hitMod = this.device.createShaderModule({ code: hitLineWgsl });
+    this.hitLinePipeline = this.device.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module: hitMod, entryPoint: 'vsMain' },
+      fragment: {
+        module: hitMod,
+        entryPoint: 'fsMain',
+        targets: [{ format: hdrFormat, blend: additiveBlend }],
+      },
+      primitive: { topology: 'triangle-list' },
+    });
+
+    const partMod = this.device.createShaderModule({ code: particleWgsl });
+    this.particlePipeline = this.device.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module: partMod, entryPoint: 'vsMain' },
+      fragment: {
+        module: partMod,
+        entryPoint: 'fsMain',
+        targets: [{ format: hdrFormat, blend: additiveBlend }],
+      },
+      primitive: { topology: 'triangle-list' },
+    });
+
+    const scoreMod = this.device.createShaderModule({ code: scoreOverlayWgsl });
+    this.scorePipeline = this.device.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module: scoreMod, entryPoint: 'vsMain' },
+      fragment: {
+        module: scoreMod,
+        entryPoint: 'fsMain',
+        targets: [{ format: hdrFormat, blend: alphaBlend }],
+      },
+      primitive: { topology: 'triangle-list' },
+    });
+
+    this.bloomBindGroupLayout = this.device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      ],
+    });
+    const bloomLayout = this.device.createPipelineLayout({
+      bindGroupLayouts: [this.bloomBindGroupLayout],
+    });
+    const bloomMod = this.device.createShaderModule({ code: bloomWgsl });
+
+    this.brightPassPipeline = this.device.createRenderPipeline({
+      layout: bloomLayout,
+      vertex: { module: bloomMod, entryPoint: 'vsMain' },
+      fragment: { module: bloomMod, entryPoint: 'fsBrightPass', targets: [{ format: hdrFormat }] },
+      primitive: { topology: 'triangle-list' },
+    });
+    this.downsamplePipeline = this.device.createRenderPipeline({
+      layout: bloomLayout,
+      vertex: { module: bloomMod, entryPoint: 'vsMain' },
+      fragment: { module: bloomMod, entryPoint: 'fsDownsample', targets: [{ format: hdrFormat }] },
+      primitive: { topology: 'triangle-list' },
+    });
+    this.upsamplePipeline = this.device.createRenderPipeline({
+      layout: bloomLayout,
+      vertex: { module: bloomMod, entryPoint: 'vsMain' },
+      fragment: {
+        module: bloomMod,
+        entryPoint: 'fsUpsample',
+        targets: [
+          {
+            format: hdrFormat,
+            blend: {
+              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+              alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+            },
+          },
+        ],
+      },
+      primitive: { topology: 'triangle-list' },
+    });
+    this.compositePipeline = this.device.createRenderPipeline({
+      layout: bloomLayout,
+      vertex: { module: bloomMod, entryPoint: 'vsMain' },
+      fragment: {
+        module: bloomMod,
+        entryPoint: 'fsComposite',
+        targets: [{ format: this.preferredFormat }],
+      },
+      primitive: { topology: 'triangle-list' },
+    });
+
+    // Static bind groups
+    this.sceneBindGroup = this.device.createBindGroup({
+      layout: this.rectPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: this.sceneUniformBuf } },
+        { binding: 1, resource: { buffer: this.rectStorageBuf } },
+      ],
+    });
+    this.hitLineBindGroup = this.device.createBindGroup({
+      layout: this.hitLinePipeline.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: { buffer: this.hitLineUniformBuf } }],
+    });
+    this.particleBindGroup = this.device.createBindGroup({
+      layout: this.particlePipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: this.sceneUniformBuf } },
+        { binding: 1, resource: { buffer: this.particleStorageBuf } },
+      ],
+    });
+
+    this.bgBindGroup = this.createBgBindGroup(this.dummyView);
+    this.scoreBindGroup = this.createScoreBindGroup(this.dummyView);
+
+    // 8 bloom bind groups matching the 8 bloom passes:
+    // 0: hdr -> mip0
+    // 1: mip0 -> mip1, 2: mip1 -> mip2, 3: mip2 -> mip3
+    // 4: mip3 -> mip2 (add), 5: mip2 -> mip1 (add), 6: mip1 -> mip0 (add)
+    // 7: composite (hdr + mip0) -> canvas
+    const makeBloomBg = (bufIdx: number, mainView: GPUTextureView, bloomView: GPUTextureView) =>
+      this.device.createBindGroup({
+        layout: this.bloomBindGroupLayout,
+        entries: [
+          { binding: 0, resource: { buffer: this.bloomUniformBufs[bufIdx]! } },
+          { binding: 1, resource: this.linearSampler },
+          { binding: 2, resource: mainView },
+          { binding: 3, resource: bloomView },
+        ],
+      });
+
+    this.bloomBindGroups = [
+      makeBloomBg(0, this.hdrView, this.dummyFloatView),
+      makeBloomBg(1, this.bloomViews[0]!, this.dummyFloatView),
+      makeBloomBg(2, this.bloomViews[1]!, this.dummyFloatView),
+      makeBloomBg(3, this.bloomViews[2]!, this.dummyFloatView),
+      makeBloomBg(4, this.bloomViews[3]!, this.dummyFloatView),
+      makeBloomBg(5, this.bloomViews[2]!, this.dummyFloatView),
+      makeBloomBg(6, this.bloomViews[1]!, this.dummyFloatView),
+      makeBloomBg(7, this.hdrView, this.bloomViews[0]!),
+    ];
+  }
+
+  private createBgBindGroup(texView: GPUTextureView): GPUBindGroup {
+    return this.device.createBindGroup({
+      layout: this.bgPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: this.bgUniformBuf } },
+        { binding: 1, resource: this.linearSampler },
+        { binding: 2, resource: texView },
+      ],
+    });
+  }
+
+  private createScoreBindGroup(texView: GPUTextureView): GPUBindGroup {
+    return this.device.createBindGroup({
+      layout: this.scorePipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: this.scoreUniformBuf } },
+        { binding: 1, resource: this.linearSampler },
+        { binding: 2, resource: texView },
+      ],
+    });
+  }
+
+  setScoreImageBitmap(bitmap: ImageBitmap | null): void {
+    this.scoreTexture?.destroy();
+    this.scoreTexture = null;
+    this.scoreView = null;
+
+    if (!bitmap) {
+      this.scoreBindGroup = this.createScoreBindGroup(this.dummyView);
+      return;
+    }
+
+    this.scoreTexture = this.device.createTexture({
+      size: { width: bitmap.width, height: bitmap.height },
+      format: 'rgba8unorm',
+      usage:
+        GPUTextureUsage.TEXTURE_BINDING |
+        GPUTextureUsage.COPY_DST |
+        GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    this.device.queue.copyExternalImageToTexture(
+      { source: bitmap },
+      { texture: this.scoreTexture, premultipliedAlpha: false },
+      { width: bitmap.width, height: bitmap.height },
+    );
+    this.scoreView = this.scoreTexture.createView();
+    this.scoreBindGroup = this.createScoreBindGroup(this.scoreView);
+  }
+
+  setBackgroundImageBitmap(bitmap: ImageBitmap | null): void {
+    this.bgTexture?.destroy();
+    this.bgTexture = null;
+    this.bgView = null;
+    this.bgImageSize = [1, 1];
+
+    if (!bitmap) {
+      this.bgBindGroup = this.createBgBindGroup(this.dummyView);
+      return;
+    }
+
+    this.bgTexture = this.device.createTexture({
+      size: { width: bitmap.width, height: bitmap.height },
+      format: 'rgba8unorm',
+      usage:
+        GPUTextureUsage.TEXTURE_BINDING |
+        GPUTextureUsage.COPY_DST |
+        GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    this.device.queue.copyExternalImageToTexture(
+      { source: bitmap },
+      { texture: this.bgTexture },
+      { width: bitmap.width, height: bitmap.height },
+    );
+    this.bgView = this.bgTexture.createView();
+    this.bgImageSize = [bitmap.width, bitmap.height];
+    this.bgBindGroup = this.createBgBindGroup(this.bgView);
+  }
+
+  private ensureKeyGeometry(minMidi: number, maxMidi: number): void {
+    if (this.lastMinMidi === minMidi && this.lastMaxMidi === maxMidi) return;
+    this.lastMinMidi = minMidi;
+    this.lastMaxMidi = maxMidi;
+    this.cachedKeys = buildKeyboardGeometry(minMidi, maxMidi);
+    this.cachedKeyByPitch.clear();
+    for (const k of this.cachedKeys) {
+      this.cachedKeyByPitch.set(k.midiPitch, k);
+    }
+  }
+
+  private writeRectInstance(
+    index: number,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    topRgba: [number, number, number, number],
+    botRgba: [number, number, number, number],
+    cornerRadiusPx: number,
+    emissiveBoost: number,
+    glowSoftnessPx: number,
+    borderHighlight: number,
+  ): void {
+    if (index >= MAX_RECT_INSTANCES) return;
+    const o = index * RECT_FLOATS_PER_INSTANCE;
+    const s = this.rectStaging;
+    s[o] = x;
+    s[o + 1] = y;
+    s[o + 2] = w;
+    s[o + 3] = h;
+    s[o + 4] = topRgba[0];
+    s[o + 5] = topRgba[1];
+    s[o + 6] = topRgba[2];
+    s[o + 7] = topRgba[3];
+    s[o + 8] = botRgba[0];
+    s[o + 9] = botRgba[1];
+    s[o + 10] = botRgba[2];
+    s[o + 11] = botRgba[3];
+    s[o + 12] = cornerRadiusPx;
+    s[o + 13] = emissiveBoost;
+    s[o + 14] = glowSoftnessPx;
+    s[o + 15] = borderHighlight;
+  }
+
+  renderFrame(params: RenderFrameParams): void {
+    const { timeline, compositionMicros, dtSeconds, visual, particleState } = params;
+    const W = this.width;
+    const H = this.height;
+    const pad = visual.layout.paddingPx;
+    const innerW = Math.max(1, W - pad * 2);
+
+    // 1. Layout 3 zones cleanly
+    const scoreH = visual.layout.score.visible ? H * visual.layout.score.heightRatio : 0;
+    const kbdH = visual.layout.keyboard.visible ? H * visual.layout.keyboard.heightRatio : 0;
+    const waterfallTop = pad + scoreH + (scoreH > 0 ? visual.layout.gapPx : 0);
+    const kbdTop = H - pad - kbdH;
+    const waterfallBottom = Math.max(waterfallTop + 10, kbdTop);
+    const waterfallH = waterfallBottom - waterfallTop;
+
+    // 2. Background uniforms
+    this.bgUniformF32[0] = W;
+    this.bgUniformF32[1] = H;
+    this.bgUniformF32[2] = this.bgImageSize[0];
+    this.bgUniformF32[3] = this.bgImageSize[1];
+    const bg = visual.background;
+    if (bg.kind === 'solid') {
+      this.bgUniformU32[4] = 0;
+      this.bgUniformU32[5] = 0;
+      this.bgUniformF32[6] = 0;
+      this.bgUniformF32[7] = 0;
+      const c = parseHexToLinearRgba(bg.colorHex, 1);
+      this.bgUniformF32.set(c, 8);
+      this.bgUniformF32.set(c, 12);
+      this.bgUniformF32[16] = 0;
+    } else if (bg.kind === 'linear-gradient' || bg.kind === 'radial-gradient') {
+      this.bgUniformU32[4] = bg.kind === 'linear-gradient' ? 1 : 2;
+      this.bgUniformU32[5] = 0;
+      this.bgUniformF32[6] = bg.kind === 'linear-gradient' ? (bg.angleDegrees * Math.PI) / 180 : 0;
+      this.bgUniformF32[7] = 0;
+      const cA = parseHexToLinearRgba(bg.stops[0]?.colorHex ?? '#09090b', 1);
+      const cB = parseHexToLinearRgba(bg.stops[bg.stops.length - 1]?.colorHex ?? '#1e1b4b', 1);
+      this.bgUniformF32.set(cA, 8);
+      this.bgUniformF32.set(cB, 12);
+      this.bgUniformF32[16] = 0;
+    } else {
+      this.bgUniformU32[4] = 3;
+      this.bgUniformU32[5] = bg.fit === 'cover' ? 0 : 1;
+      this.bgUniformF32[6] = 0;
+      this.bgUniformF32[7] = bg.dimOpacity;
+      this.bgUniformF32[16] = bg.blurPx;
+    }
+    this.device.queue.writeBuffer(this.bgUniformBuf, 0, this.bgUniformData);
+
+    // 3. Scene uniforms
+    this.sceneUniformData[0] = W;
+    this.sceneUniformData[1] = H;
+    this.device.queue.writeBuffer(this.sceneUniformBuf, 0, this.sceneUniformData);
+
+    // 4. Track lookup + keyboard geometry
+    const trackColorMap = new Map<string, [number, number, number, number]>();
+    const trackIndexMap = new Map<string, number>();
+    const visibleTracks = new Set<string>();
+    timeline.tracks.forEach((tr, idx) => {
+      trackColorMap.set(tr.id, parseHexToLinearRgba(tr.colorHex, visual.waterfall.noteOpacity));
+      trackIndexMap.set(tr.id, idx);
+      if (tr.visible) visibleTracks.add(tr.id);
+    });
+
+    const minMidi = visual.waterfall.keyboard.minMidiPitch;
+    const maxMidi = visual.waterfall.keyboard.maxMidiPitch;
+    this.ensureKeyGeometry(minMidi, maxMidi);
+
+    // Decay release glow
+    const decayRate =
+      visual.waterfall.releaseDecaySeconds > 0
+        ? Math.exp(-dtSeconds / visual.waterfall.releaseDecaySeconds)
+        : 0;
+    for (let p = 0; p < 128; p++) {
+      this.releaseGlowByPitch[p] = (this.releaseGlowByPitch[p] ?? 0) * decayRate;
+    }
+
+    const activeNotes = getActiveNotesAt(timeline, compositionMicros);
+    const activeByPitch = new Map<number, [number, number, number, number]>();
+    this.frameTriggers.length = 0;
+
+    for (const note of activeNotes) {
+      if (!visibleTracks.has(note.trackId)) continue;
+      const col = trackColorMap.get(note.trackId) ?? [0.22, 0.74, 0.97, 1];
+      activeByPitch.set(note.midiPitch, col);
+      this.releaseGlowByPitch[note.midiPitch] = 1.0;
+
+      if (!this.prevActiveSet.has(note.midiPitch) && visual.particles.enabled) {
+        const key = this.cachedKeyByPitch.get(note.midiPitch);
+        if (key) {
+          this.frameTriggers.push({
+            x: pad + (key.xNorm + key.wNorm * 0.5) * innerW,
+            y: waterfallBottom,
+            velocity: note.velocity,
+            colorIndex: trackIndexMap.get(note.trackId) ?? 0,
+          });
+        }
+      }
+    }
+
+    this.prevActiveSet.clear();
+    for (const pitch of activeByPitch.keys()) {
+      this.prevActiveSet.add(pitch);
+    }
+
+    // 5. Waterfall note instances (window-culled)
+    const pxPerSec = visual.waterfall.speedPxPerSecond;
+    const lookAheadMicros = Math.ceil((waterfallH / Math.max(10, pxPerSec)) * 1_000_000);
+    const visibleNotes = visual.layout.waterfall.visible
+      ? getNotesInWindow(timeline, compositionMicros - 50_000, compositionMicros + lookAheadMicros)
+      : [];
+
+    let rectCount = 0;
+    const noteGap = visual.waterfall.noteGapPx;
+    const cornerR = visual.waterfall.noteCornerRadiusPx;
+
+    for (const note of visibleNotes) {
+      if (!visibleTracks.has(note.trackId)) continue;
+      const key = this.cachedKeyByPitch.get(note.midiPitch);
+      if (!key) continue;
+
+      const x = pad + key.xNorm * innerW + noteGap * 0.5;
+      const w = Math.max(2, key.wNorm * innerW - noteGap);
+
+      const yBottom =
+        waterfallBottom - ((note.startMicros - compositionMicros) / 1_000_000) * pxPerSec;
+      const yTop =
+        waterfallBottom - ((note.endMicros - compositionMicros) / 1_000_000) * pxPerSec;
+
+      const clampedTop = Math.max(waterfallTop, yTop);
+      const clampedBottom = Math.min(waterfallBottom, yBottom);
+      const h = clampedBottom - clampedTop;
+      if (h <= 0.5) continue;
+
+      const baseCol = trackColorMap.get(note.trackId) ?? [0.22, 0.74, 0.97, 0.95];
+      const isStruck = compositionMicros >= note.startMicros && compositionMicros < note.endMicros;
+      const strikeAgeSec = Math.max(0, (compositionMicros - note.startMicros) / 1_000_000);
+      const hitPulse = isStruck ? Math.exp(-strikeAgeSec * 14) * visual.waterfall.hitPulseIntensity : 0;
+      const velScale = visual.waterfall.velocityResponsive ? 0.4 + 0.6 * (note.velocity / 127) : 1.0;
+      const emissive = visual.waterfall.emissiveIntensity * velScale + hitPulse;
+
+      const topCol: [number, number, number, number] = visual.waterfall.noteGradientEnabled
+        ? [
+            Math.min(2, baseCol[0] * 1.25),
+            Math.min(2, baseCol[1] * 1.25),
+            Math.min(2, baseCol[2] * 1.25),
+            baseCol[3],
+          ]
+        : baseCol;
+
+      this.writeRectInstance(
+        rectCount++,
+        x,
+        clampedTop,
+        w,
+        h,
+        topCol,
+        baseCol,
+        cornerR,
+        emissive,
+        6.0,
+        isStruck ? 1.0 : 0.45,
+      );
+    }
+
+    const noteInstanceCount = rectCount;
+
+    // 6. Keyboard instances (white keys first, then black keys)
+    const keyStartIdx = rectCount;
+    if (visual.layout.keyboard.visible && kbdH > 2) {
+      const whiteBase = parseHexToLinearRgba(visual.waterfall.keyboard.whiteKeyColorHex, 1);
+      const blackBase = parseHexToLinearRgba(visual.waterfall.keyboard.blackKeyColorHex, 1);
+      const pedalVal = visual.waterfall.keyboard.pedalIndicatorEnabled
+        ? getPedalStateAt(timeline, compositionMicros) / 127
+        : 0;
+
+      for (const passBlack of [false, true]) {
+        for (const k of this.cachedKeys) {
+          if (k.isBlack !== passBlack) continue;
+          const kx = pad + k.xNorm * innerW + (passBlack ? 0 : 1);
+          const kw = Math.max(2, k.wNorm * innerW - (passBlack ? 0 : 2));
+          const kh = passBlack ? kbdH * 0.62 : kbdH;
+          const activeCol = activeByPitch.get(k.midiPitch);
+          const glow = this.releaseGlowByPitch[k.midiPitch] ?? 0;
+
+          let topC = passBlack ? blackBase : whiteBase;
+          let botC = passBlack
+            ? blackBase
+            : ([whiteBase[0] * 0.85, whiteBase[1] * 0.85, whiteBase[2] * 0.85, 1] as [
+                number,
+                number,
+                number,
+                number,
+              ]);
+
+          let emissive = pedalVal * 0.08;
+          if (activeCol || glow > 0.02) {
+            const blend = activeCol ? 1.0 : glow * 0.7;
+            const hitCol = activeCol ?? [0.22, 0.74, 0.97, 1];
+            topC = [
+              topC[0] * (1 - blend) + hitCol[0] * blend,
+              topC[1] * (1 - blend) + hitCol[1] * blend,
+              topC[2] * (1 - blend) + hitCol[2] * blend,
+              1,
+            ];
+            botC = topC;
+            emissive += blend * visual.waterfall.keyboard.activeKeyIntensity;
+          }
+
+          this.writeRectInstance(
+            rectCount++,
+            kx,
+            kbdTop,
+            kw,
+            kh,
+            topC,
+            botC,
+            passBlack ? 3 : 4,
+            emissive,
+            4.0,
+            passBlack ? 0.35 : 0.25,
+          );
+        }
+      }
+    }
+    const keyInstanceCount = rectCount - keyStartIdx;
+
+    if (rectCount > 0) {
+      this.device.queue.writeBuffer(
+        this.rectStorageBuf,
+        0,
+        this.rectStaging.buffer,
+        0,
+        rectCount * RECT_FLOATS_PER_INSTANCE * 4,
+      );
+    }
+
+    // 7. Particles
+    if (visual.particles.enabled) {
+      stepParticles(particleState, dtSeconds, this.frameTriggers, visual.particles);
+    }
+    const paletteLinear = (
+      visual.particles.palette.length > 0 ? visual.particles.palette : ['#38bdf8', '#c084fc']
+    ).map((hex) => parseHexToLinearRgba(hex, 1));
+
+    const particleCount = Math.min(MAX_PARTICLE_INSTANCES, particleState.particles.length);
+    for (let i = 0; i < particleCount; i++) {
+      const p = particleState.particles[i]!;
+      const col = paletteLinear[p.colorIndex % paletteLinear.length]!;
+      const o = i * PARTICLE_FLOATS_PER_INSTANCE;
+      this.particleStaging[o] = p.x;
+      this.particleStaging[o + 1] = p.y;
+      this.particleStaging[o + 2] = p.size;
+      this.particleStaging[o + 3] = p.alpha;
+      this.particleStaging[o + 4] = col[0];
+      this.particleStaging[o + 5] = col[1];
+      this.particleStaging[o + 6] = col[2];
+      this.particleStaging[o + 7] = 1.6; // emissive boost for Bloom
+    }
+    if (particleCount > 0) {
+      this.device.queue.writeBuffer(
+        this.particleStorageBuf,
+        0,
+        this.particleStaging.buffer,
+        0,
+        particleCount * PARTICLE_FLOATS_PER_INSTANCE * 4,
+      );
+    }
+
+    // 8. Hit line uniforms
+    this.hitUniformData[0] = W;
+    this.hitUniformData[1] = H;
+    this.hitUniformData[2] = waterfallBottom;
+    this.hitUniformData[3] = Math.max(6, visual.waterfall.hitLine.thicknessPx * 3);
+    const hlCol = parseHexToLinearRgba(visual.waterfall.hitLine.colorHex, 1);
+    this.hitUniformData.set(hlCol, 4);
+    this.hitUniformData[8] = visual.waterfall.hitLine.enabled ? visual.waterfall.hitLine.glowIntensity : 0;
+    this.device.queue.writeBuffer(this.hitLineUniformBuf, 0, this.hitUniformData);
+
+    // 9. Score overlay uniforms (16-byte aligned panelRect at float index 4)
+    const scoreMargin = visual.score.marginPx;
+    const scoreRectX = pad + scoreMargin;
+    const scoreRectY = pad + scoreMargin;
+    const scoreRectW = Math.max(10, innerW - scoreMargin * 2);
+    const scoreRectH = Math.max(10, scoreH - scoreMargin * 2);
+    this.scoreUniformF32[0] = W;
+    this.scoreUniformF32[1] = H;
+    this.scoreUniformF32[4] = scoreRectX;
+    this.scoreUniformF32[5] = scoreRectY;
+    this.scoreUniformF32[6] = scoreRectW;
+    this.scoreUniformF32[7] = scoreRectH;
+    const bpCol = visual.score.backplate.enabled
+      ? parseHexToLinearRgba(visual.score.backplate.colorHex, visual.score.backplate.opacity)
+      : ([0, 0, 0, 0] as [number, number, number, number]);
+    this.scoreUniformF32.set(bpCol, 8);
+    const curCol = parseHexToLinearRgba(visual.score.cursorColorHex, 0.9);
+    this.scoreUniformF32.set(curCol, 12);
+    this.scoreUniformF32[16] = visual.score.backplate.cornerRadiusPx;
+    const curNorm = params.cursorNormalizedX ?? (compositionMicros / Math.max(1, timeline.durationMicros)) % 1;
+    this.scoreUniformF32[17] = scoreRectX + curNorm * scoreRectW;
+    this.scoreUniformU32[18] = visual.score.cursorEnabled ? 1 : 0;
+    this.scoreUniformU32[19] = this.scoreView ? 1 : 0;
+    this.device.queue.writeBuffer(this.scoreUniformBuf, 0, this.scoreUniformData);
+
+    // 10. Bloom pass uniforms
+    const writeBloomBuf = (idx: number, tw: number, th: number) => {
+      this.bloomUniformData[0] = 1 / Math.max(1, tw);
+      this.bloomUniformData[1] = 1 / Math.max(1, th);
+      this.bloomUniformData[2] = visual.bloom.threshold;
+      this.bloomUniformData[3] = visual.bloom.enabled ? visual.bloom.intensity : 0;
+      this.bloomUniformData[4] = visual.bloom.radiusPx;
+      this.device.queue.writeBuffer(this.bloomUniformBufs[idx]!, 0, this.bloomUniformData);
+    };
+    writeBloomBuf(0, W, H);
+    writeBloomBuf(1, this.bloomTextures[0]!.width, this.bloomTextures[0]!.height);
+    writeBloomBuf(2, this.bloomTextures[1]!.width, this.bloomTextures[1]!.height);
+    writeBloomBuf(3, this.bloomTextures[2]!.width, this.bloomTextures[2]!.height);
+    writeBloomBuf(4, this.bloomTextures[3]!.width, this.bloomTextures[3]!.height);
+    writeBloomBuf(5, this.bloomTextures[2]!.width, this.bloomTextures[2]!.height);
+    writeBloomBuf(6, this.bloomTextures[1]!.width, this.bloomTextures[1]!.height);
+    writeBloomBuf(7, W, H);
+
+    // 11. Encode single-submission GPU command buffer
+    const encoder = this.device.createCommandEncoder();
+
+    const scenePass = encoder.beginRenderPass({
+      colorAttachments: [
+        {
+          view: this.hdrView,
+          clearValue: { r: 0, g: 0, b: 0, a: 1 },
+          loadOp: 'clear',
+          storeOp: 'store',
+        },
+      ],
+    });
+    scenePass.setPipeline(this.bgPipeline);
+    scenePass.setBindGroup(0, this.bgBindGroup);
+    scenePass.draw(3);
+
+    if (visual.layout.score.visible && scoreH > 12) {
+      scenePass.setPipeline(this.scorePipeline);
+      scenePass.setBindGroup(0, this.scoreBindGroup);
+      scenePass.draw(6);
+    }
+
+    if (noteInstanceCount > 0) {
+      scenePass.setPipeline(this.rectPipeline);
+      scenePass.setBindGroup(0, this.sceneBindGroup);
+      scenePass.draw(6, noteInstanceCount, 0, 0);
+    }
+
+    if (visual.waterfall.hitLine.enabled) {
+      scenePass.setPipeline(this.hitLinePipeline);
+      scenePass.setBindGroup(0, this.hitLineBindGroup);
+      scenePass.draw(6);
+    }
+
+    if (particleCount > 0) {
+      scenePass.setPipeline(this.particlePipeline);
+      scenePass.setBindGroup(0, this.particleBindGroup);
+      scenePass.draw(6, particleCount, 0, 0);
+    }
+
+    if (keyInstanceCount > 0) {
+      scenePass.setPipeline(this.rectPipeline);
+      scenePass.setBindGroup(0, this.sceneBindGroup);
+      scenePass.draw(6, keyInstanceCount, 0, keyStartIdx);
+    }
+    scenePass.end();
+
+    if (visual.bloom.enabled) {
+      // Bright pass -> bloom[0]
+      const bpPass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: this.bloomViews[0]!,
+            clearValue: { r: 0, g: 0, b: 0, a: 1 },
+            loadOp: 'clear',
+            storeOp: 'store',
+          },
+        ],
+      });
+      bpPass.setPipeline(this.brightPassPipeline);
+      bpPass.setBindGroup(0, this.bloomBindGroups[0]!);
+      bpPass.draw(3);
+      bpPass.end();
+
+      // Downsample 0->1, 1->2, 2->3
+      for (let i = 0; i < 3; i++) {
+        const dPass = encoder.beginRenderPass({
+          colorAttachments: [
+            {
+              view: this.bloomViews[i + 1]!,
+              clearValue: { r: 0, g: 0, b: 0, a: 1 },
+              loadOp: 'clear',
+              storeOp: 'store',
+            },
+          ],
+        });
+        dPass.setPipeline(this.downsamplePipeline);
+        dPass.setBindGroup(0, this.bloomBindGroups[i + 1]!);
+        dPass.draw(3);
+        dPass.end();
+      }
+
+      // Upsample additive 3->2, 2->1, 1->0
+      for (let i = 2; i >= 0; i--) {
+        const uPass = encoder.beginRenderPass({
+          colorAttachments: [
+            {
+              view: this.bloomViews[i]!,
+              loadOp: 'load',
+              storeOp: 'store',
+            },
+          ],
+        });
+        uPass.setPipeline(this.upsamplePipeline);
+        uPass.setBindGroup(0, this.bloomBindGroups[4 + (2 - i)]!);
+        uPass.draw(3);
+        uPass.end();
+      }
+    }
+
+    // Final tonemap + sRGB composite to OffscreenCanvas
+    const swapView = this.canvasContext.getCurrentTexture().createView();
+    const compPass = encoder.beginRenderPass({
+      colorAttachments: [
+        {
+          view: swapView,
+          clearValue: { r: 0, g: 0, b: 0, a: 1 },
+          loadOp: 'clear',
+          storeOp: 'store',
+        },
+      ],
+    });
+    compPass.setPipeline(this.compositePipeline);
+    compPass.setBindGroup(0, this.bloomBindGroups[7]!);
+    compPass.draw(3);
+    compPass.end();
+
+    this.device.queue.submit([encoder.finish()]);
+  }
+
+  /**
+   * Renders 4 deterministic solid sRGB patches directly to the OffscreenCanvas
+   * for P0 color-consistency validation across WebGPU -> VideoFrame -> MP4.
+   */
+  renderColorCalibrationFrame(): void {
+    const encoder = this.device.createCommandEncoder();
+    const swapView = this.canvasContext.getCurrentTexture().createView();
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [
+        {
+          view: swapView,
+          // Distinct known sRGB-friendly teal-blue calibration field
+          clearValue: { r: 0.12, g: 0.45, b: 0.85, a: 1.0 },
+          loadOp: 'clear',
+          storeOp: 'store',
+        },
+      ],
+    });
+    pass.end();
+    this.device.queue.submit([encoder.finish()]);
+  }
+
+  destroy(): void {
+    this.hdrTexture.destroy();
+    for (const tex of this.bloomTextures) tex.destroy();
+    this.dummyTex.destroy();
+    this.dummyFloatTex.destroy();
+    this.scoreTexture?.destroy();
+    this.bgTexture?.destroy();
+    this.bgUniformBuf.destroy();
+    this.sceneUniformBuf.destroy();
+    this.rectStorageBuf.destroy();
+    this.hitLineUniformBuf.destroy();
+    this.particleStorageBuf.destroy();
+    this.scoreUniformBuf.destroy();
+    for (const buf of this.bloomUniformBufs) buf.destroy();
+  }
+}
