@@ -26,7 +26,8 @@
     "electron.vite.config.ts",
     "electron/**/*.ts",
     "src/core/**/*.ts",
-    "src/engines/**/*.ts",
+    "src/engines/score/**/*.ts",
+    "src/engines/audio/**/*.ts",
     "tests/**/*.ts",
     "vitest.config.ts"
   ]

@@ -1,0 +1,240 @@
+import type { ScoreAsset } from '../interfaces/scoreImporter';
+import { asCompositionMicros, type CompositionTimeMicros } from '../time/clock';
+import { FPS_60, type RationalFps } from '../time/rational';
+import type { TrackInfo } from './timeline';
+import type { ParticleSimConfig } from './visualState';
+
+export const SCHEMA_VERSION = 1;
+
+interface LayoutZoneConfig {
+  visible: boolean;
+  heightRatio: number;
+  offsetYRatio: number;
+}
+
+export interface LayoutConfig {
+  score: LayoutZoneConfig;
+  waterfall: LayoutZoneConfig;
+  keyboard: LayoutZoneConfig;
+  gapPx: number;
+  paddingPx: number;
+}
+
+interface GradientStop {
+  position: number;
+  colorHex: string;
+}
+
+export type BackgroundConfig =
+  | { kind: 'solid'; colorHex: string }
+  | { kind: 'linear-gradient'; angleDegrees: number; stops: GradientStop[] }
+  | { kind: 'radial-gradient'; stops: GradientStop[] }
+  | { kind: 'image'; sourcePath: string; fit: 'cover' | 'contain'; dimOpacity: number; blurPx: number };
+
+export interface ScoreVisualConfig {
+  colorHex: string;
+  inverted: boolean;
+  opacity: number;
+  scale: number;
+  marginPx: number;
+  preferEncodedSystemBreaks: boolean;
+  highlightEnabled: boolean;
+  highlightColorHex: string;
+  cursorEnabled: boolean;
+  cursorColorHex: string;
+  followPlayback: boolean;
+  smoothScroll: boolean;
+  backplate: {
+    enabled: boolean;
+    colorHex: string;
+    opacity: number;
+    cornerRadiusPx: number;
+    blurPx: number;
+  };
+}
+
+export interface WaterfallVisualConfig {
+  speedPxPerSecond: number;
+  noteGapPx: number;
+  noteCornerRadiusPx: number;
+  noteOpacity: number;
+  noteGradientEnabled: boolean;
+  emissiveIntensity: number;
+  velocityResponsive: boolean;
+  hitPulseIntensity: number;
+  releaseDecaySeconds: number;
+  keyboard: {
+    minMidiPitch: number;
+    maxMidiPitch: number;
+    whiteKeyColorHex: string;
+    blackKeyColorHex: string;
+    activeKeyIntensity: number;
+    pedalIndicatorEnabled: boolean;
+  };
+  hitLine: {
+    enabled: boolean;
+    colorHex: string;
+    thicknessPx: number;
+    glowIntensity: number;
+  };
+}
+
+export interface ParticleVisualConfig extends ParticleSimConfig {
+  enabled: boolean;
+  seed: number;
+  palette: string[];
+}
+
+export interface BloomConfig {
+  enabled: boolean;
+  threshold: number;
+  intensity: number;
+  radiusPx: number;
+}
+
+export interface AudioConfig {
+  source: 'synth' | 'external' | 'silent';
+  soundFontPath?: string;
+  externalAudioPath?: string;
+  volume: number;
+  muted: boolean;
+  audioOffsetMs: number;
+}
+
+interface ExportSettings {
+  width: number;
+  height: number;
+  fps: RationalFps;
+  videoBitrate: number;
+  audioBitrate: number;
+}
+
+export type ExportConfig = ExportSettings & (
+  | { container: 'mp4'; videoCodec: 'h264' | 'h265'; audioCodec: 'aac' }
+  | { container: 'webm'; videoCodec: 'vp9'; audioCodec: 'opus' }
+);
+
+export interface VisualPreset {
+  schemaVersion: typeof SCHEMA_VERSION;
+  name: string;
+  layout: LayoutConfig;
+  background: BackgroundConfig;
+  score: ScoreVisualConfig;
+  waterfall: WaterfallVisualConfig;
+  particles: ParticleVisualConfig;
+  bloom: BloomConfig;
+}
+
+type ProjectScore = Pick<ScoreAsset, 'format' | 'fileName'> & (
+  | { sourcePath: string }
+  | { rawXml: string }
+  | { bytesBase64: string }
+);
+
+export interface ProjectDocument {
+  schemaVersion: typeof SCHEMA_VERSION;
+  title: string;
+  score?: ProjectScore;
+  tracks: TrackInfo[];
+  visual: VisualPreset;
+  audio: AudioConfig;
+  export: ExportConfig;
+  trim: {
+    startMicros: CompositionTimeMicros;
+    /** Null keeps the end of the composition as the trim endpoint. */
+    endMicros: CompositionTimeMicros | null;
+  };
+}
+
+export const RESOLUTION_PRESETS = [
+  { aspectRatio: '16:9', width: 1920, height: 1080 },
+  { aspectRatio: '16:9', width: 2560, height: 1440 },
+  { aspectRatio: '16:9', width: 3840, height: 2160 },
+  { aspectRatio: '9:16', width: 1080, height: 1920 },
+  { aspectRatio: '9:16', width: 2160, height: 3840 },
+] as const;
+
+export function createDefaultVisualPreset(): VisualPreset {
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    name: 'Default',
+    layout: {
+      score: { visible: true, heightRatio: 0.3, offsetYRatio: 0 },
+      waterfall: { visible: true, heightRatio: 0.55, offsetYRatio: 0 },
+      keyboard: { visible: true, heightRatio: 0.15, offsetYRatio: 0 },
+      gapPx: 0,
+      paddingPx: 0,
+    },
+    background: { kind: 'solid', colorHex: '#101521' },
+    score: {
+      colorHex: '#F4F6FC',
+      inverted: true,
+      opacity: 1,
+      scale: 1,
+      marginPx: 24,
+      preferEncodedSystemBreaks: true,
+      highlightEnabled: true,
+      highlightColorHex: '#7ADAF5',
+      cursorEnabled: true,
+      cursorColorHex: '#7ADAF5',
+      followPlayback: true,
+      smoothScroll: true,
+      backplate: { enabled: false, colorHex: '#141A29', opacity: 0.6, cornerRadiusPx: 12, blurPx: 8 },
+    },
+    waterfall: {
+      speedPxPerSecond: 320,
+      noteGapPx: 2,
+      noteCornerRadiusPx: 4,
+      noteOpacity: 1,
+      noteGradientEnabled: true,
+      emissiveIntensity: 0.7,
+      velocityResponsive: true,
+      hitPulseIntensity: 1,
+      releaseDecaySeconds: 0.18,
+      keyboard: {
+        minMidiPitch: 21,
+        maxMidiPitch: 108,
+        whiteKeyColorHex: '#F4F6FC',
+        blackKeyColorHex: '#161C2B',
+        activeKeyIntensity: 1,
+        pedalIndicatorEnabled: true,
+      },
+      hitLine: { enabled: true, colorHex: '#7ADAF5', thicknessPx: 2, glowIntensity: 1 },
+    },
+    particles: {
+      enabled: true,
+      seed: 1,
+      palette: ['#7ADAF5', '#B9A5FF'],
+      maxParticles: 2_048,
+      particlesPerTrigger: 10,
+      velocityResponsive: true,
+      lifeSeconds: [0.3, 0.8],
+      size: [2, 5],
+      speed: [50, 180],
+      gravity: 80,
+      damping: 2,
+    },
+    bloom: { enabled: true, threshold: 0.85, intensity: 0.7, radiusPx: 12 },
+  };
+}
+
+export function createDefaultProjectDocument(title = 'Untitled'): ProjectDocument {
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    title,
+    tracks: [],
+    visual: createDefaultVisualPreset(),
+    audio: { source: 'synth', volume: 1, muted: false, audioOffsetMs: 0 },
+    export: {
+      width: RESOLUTION_PRESETS[0].width,
+      height: RESOLUTION_PRESETS[0].height,
+      fps: { ...FPS_60 },
+      container: 'mp4',
+      videoCodec: 'h264',
+      audioCodec: 'aac',
+      videoBitrate: 12_000_000,
+      audioBitrate: 192_000,
+    },
+    trim: { startMicros: asCompositionMicros(0), endMicros: null },
+  };
+}
