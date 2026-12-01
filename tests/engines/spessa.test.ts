@@ -116,4 +116,85 @@ describe('SpessaSynth offline engine & built-in SF2 (P0 Risk #4)', () => {
     expect(header).toBe('MThd');
     expect(midi.byteLength).toBeGreaterThan(40);
   });
+
+  it('keeps sustained notes sounding when an overlapping same-pitch note releases earlier', async () => {
+    const baseTimeline = createTimelineIR({
+      title: 'Overlapping Same Pitch',
+      durationMicros: asPerformanceMicros(1_200_000),
+      tracks: [
+        { id: 'rh', name: 'Right Hand', staff: 1, visible: true, muted: false, colorHex: '#38bdf8' },
+        { id: 'lh', name: 'Left Hand', staff: 2, visible: true, muted: false, colorHex: '#f59e0b' },
+      ],
+      scoreNotes: [],
+      performanceNotes: [
+        {
+          id: 'held',
+          midiPitch: 60,
+          velocity: 100,
+          startMicros: asPerformanceMicros(0),
+          endMicros: asPerformanceMicros(1_000_000),
+          trackId: 'rh',
+          staff: 1,
+          voice: 1,
+          scoreNoteIds: [],
+          repeatOccurrence: 0,
+        },
+        {
+          id: 'short-overlap',
+          midiPitch: 60,
+          velocity: 100,
+          startMicros: asPerformanceMicros(100_000),
+          endMicros: asPerformanceMicros(200_000),
+          trackId: 'lh',
+          staff: 2,
+          voice: 2,
+          scoreNoteIds: [],
+          repeatOccurrence: 0,
+        },
+      ],
+      tempoMap: [{ startMicros: asPerformanceMicros(0), bpm: 120, beatUnit: createRational(1, 4) }],
+      pedalEvents: [],
+      repeatOccurrences: [],
+    });
+
+    const soloTimeline = createTimelineIR({
+      ...baseTimeline,
+      performanceNotes: [baseTimeline.performanceNotes[0]!],
+    });
+
+    const [rendered, soloRendered] = await Promise.all([
+      renderTimelineOfflinePcm(baseTimeline, { sampleRate: 48000, tailSeconds: 0.1 }),
+      renderTimelineOfflinePcm(soloTimeline, { sampleRate: 48000, tailSeconds: 0.1 }),
+    ]);
+
+    const rmsBetween = (buf: Float32Array, sr: number, startSec: number, endSec: number): number => {
+      const s0 = Math.round(startSec * sr);
+      const s1 = Math.round(endSec * sr);
+      let sumSq = 0;
+      for (let i = s0; i < s1; i++) {
+        const v = buf[i] ?? 0;
+        sumSq += v * v;
+      }
+      return Math.sqrt(sumSq / Math.max(1, s1 - s0));
+    };
+
+    const rmsOverlap = rmsBetween(rendered.channels[0], rendered.sampleRate, 0.4, 0.8);
+    const rmsSolo = rmsBetween(soloRendered.channels[0], soloRendered.sampleRate, 0.4, 0.8);
+    expect(rmsSolo).toBeGreaterThan(0.001);
+    expect(rmsOverlap).toBeGreaterThanOrEqual(rmsSolo * 0.8);
+  });
+
+  it('aborts offline synthesis cleanly when AbortSignal triggers', async () => {
+    const ac = new AbortController();
+    const longTimeline = makeTestTimeline();
+    longTimeline.durationMicros = asPerformanceMicros(20_000_000);
+    ac.abort();
+    await expect(
+      renderTimelineOfflinePcm(longTimeline, {
+        sampleRate: 48000,
+        tailSeconds: 0.2,
+        signal: ac.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+  });
 });

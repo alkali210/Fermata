@@ -79,9 +79,23 @@ export async function prepareExportAudioPcm(params: {
   trimEndMicros: number;
   soundBankBuffer?: ArrayBuffer;
   externalPcm?: StereoPcmData;
+  signal?: AbortSignal;
 }): Promise<StereoPcmData | undefined> {
-  const { timeline, audioConfig, trimStartMicros, trimEndMicros, soundBankBuffer, externalPcm } =
-    params;
+  const {
+    timeline,
+    audioConfig,
+    trimStartMicros,
+    trimEndMicros,
+    soundBankBuffer,
+    externalPcm,
+    signal,
+  } = params;
+
+  if (signal?.aborted) {
+    const err = new Error('Export audio preparation aborted');
+    err.name = 'AbortError';
+    throw err;
+  }
 
   if (audioConfig.source === 'silent' || audioConfig.muted || audioConfig.volume <= 0) {
     return undefined;
@@ -116,7 +130,14 @@ export async function prepareExportAudioPcm(params: {
     soundBankBuffer,
     tailSeconds: 0.6,
     masterGain: 1.0,
+    signal,
   });
+
+  if (signal?.aborted) {
+    const err = new Error('Export audio preparation aborted');
+    err.name = 'AbortError';
+    throw err;
+  }
 
   return sliceAndShiftStereoPcm({
     channels: synthResult.channels,
@@ -126,6 +147,11 @@ export async function prepareExportAudioPcm(params: {
     offsetMs: 0,
     gain: audioConfig.volume,
   });
+}
+
+export interface PlaybackAudioEngineDeps {
+  createContext?: () => AudioContext;
+  renderOffline?: typeof renderTimelineOfflinePcm;
 }
 
 /**
@@ -138,18 +164,30 @@ export class PlaybackAudioEngine {
 
   private synthBuffer: AudioBuffer | null = null;
   private synthCacheKey = '';
+  private synthCacheGeneration = 0;
 
   private externalBuffer: AudioBuffer | null = null;
   private externalPcm: StereoPcmData | null = null;
 
   private isAudioClockActive = false;
+  private isFallbackClockActive = false;
+  private isPendingPlayStart = false;
+  private playRequestId = 0;
   private playOriginCompMicros = 0;
   private playOriginAudioCtxTime = 0;
   private playOriginPerfMs = 0;
 
+  private readonly createContextFn: () => AudioContext;
+  private readonly renderOfflineFn: typeof renderTimelineOfflinePcm;
+
+  constructor(deps: PlaybackAudioEngineDeps = {}) {
+    this.createContextFn = deps.createContext ?? (() => new AudioContext({ sampleRate: 48000 }));
+    this.renderOfflineFn = deps.renderOffline ?? renderTimelineOfflinePcm;
+  }
+
   private ensureContext(): AudioContext {
     if (!this.audioCtx) {
-      this.audioCtx = new AudioContext({ sampleRate: 48000 });
+      this.audioCtx = this.createContextFn();
       this.gainNode = this.audioCtx.createGain();
       this.gainNode.connect(this.audioCtx.destination);
     }
@@ -157,6 +195,9 @@ export class PlaybackAudioEngine {
   }
 
   invalidateSynthCache(): void {
+    this.playRequestId++;
+    this.synthCacheGeneration++;
+    this.isPendingPlayStart = false;
     this.synthBuffer = null;
     this.synthCacheKey = '';
   }
@@ -181,6 +222,8 @@ export class PlaybackAudioEngine {
   }
 
   clearExternalAudio(): void {
+    this.playRequestId++;
+    this.isPendingPlayStart = false;
     this.externalBuffer = null;
     this.externalPcm = null;
   }
@@ -193,8 +236,9 @@ export class PlaybackAudioEngine {
     if (this.synthBuffer && this.synthCacheKey === cacheKey) {
       return this.synthBuffer;
     }
+    const gen = this.synthCacheGeneration;
     const ctx = this.ensureContext();
-    const rendered = await renderTimelineOfflinePcm(timeline, {
+    const rendered = await this.renderOfflineFn(timeline, {
       sampleRate: ctx.sampleRate,
       soundBankBuffer,
       tailSeconds: 0.6,
@@ -202,8 +246,10 @@ export class PlaybackAudioEngine {
     const buf = ctx.createBuffer(2, rendered.channels[0].length, rendered.sampleRate);
     buf.getChannelData(0).set(rendered.channels[0]);
     buf.getChannelData(1).set(rendered.channels[1]);
-    this.synthBuffer = buf;
-    this.synthCacheKey = cacheKey;
+    if (gen === this.synthCacheGeneration) {
+      this.synthBuffer = buf;
+      this.synthCacheKey = cacheKey;
+    }
     return buf;
   }
 
@@ -214,6 +260,7 @@ export class PlaybackAudioEngine {
     soundBankBuffer?: ArrayBuffer;
     synthCacheKey: string;
   }): Promise<void> {
+    const requestId = ++this.playRequestId;
     this.stopSourceOnly();
 
     const { startCompMicros, audioConfig, timeline, soundBankBuffer, synthCacheKey } = params;
@@ -221,16 +268,19 @@ export class PlaybackAudioEngine {
     this.playOriginPerfMs = performance.now();
 
     if (audioConfig.source === 'silent' || audioConfig.muted || audioConfig.volume <= 0) {
+      this.isPendingPlayStart = false;
       this.isAudioClockActive = false;
+      this.isFallbackClockActive = true;
       return;
     }
 
+    this.isPendingPlayStart = true;
     const ctx = this.ensureContext();
     if (ctx.state === 'suspended') {
       await ctx.resume();
     }
-    if (this.gainNode) {
-      this.gainNode.gain.setValueAtTime(audioConfig.volume, ctx.currentTime);
+    if (requestId !== this.playRequestId) {
+      return;
     }
 
     let bufferToPlay: AudioBuffer | null = null;
@@ -244,10 +294,19 @@ export class PlaybackAudioEngine {
       offsetMs = 0;
     }
 
-    if (!bufferToPlay || !this.gainNode) {
-      this.isAudioClockActive = false;
+    if (requestId !== this.playRequestId) {
       return;
     }
+
+    if (!bufferToPlay || !this.gainNode) {
+      this.isPendingPlayStart = false;
+      this.isAudioClockActive = false;
+      this.isFallbackClockActive = true;
+      this.playOriginPerfMs = performance.now();
+      return;
+    }
+
+    this.gainNode.gain.setValueAtTime(audioConfig.volume, ctx.currentTime);
 
     const sourceTimeSec = startCompMicros / 1_000_000 - offsetMs / 1000;
     const srcNode = ctx.createBufferSource();
@@ -264,7 +323,10 @@ export class PlaybackAudioEngine {
     }
 
     this.activeSource = srcNode;
+    this.playOriginCompMicros = startCompMicros;
     this.playOriginAudioCtxTime = now;
+    this.isPendingPlayStart = false;
+    this.isFallbackClockActive = false;
     this.isAudioClockActive = true;
   }
 
@@ -275,12 +337,18 @@ export class PlaybackAudioEngine {
   }
 
   getCurrentCompositionMicros(): number {
+    if (this.isPendingPlayStart) {
+      return this.playOriginCompMicros;
+    }
     if (this.isAudioClockActive && this.audioCtx) {
       const elapsedSec = Math.max(0, this.audioCtx.currentTime - this.playOriginAudioCtxTime);
       return this.playOriginCompMicros + Math.round(elapsedSec * 1_000_000);
     }
-    const elapsedMs = Math.max(0, performance.now() - this.playOriginPerfMs);
-    return this.playOriginCompMicros + Math.round(elapsedMs * 1000);
+    if (this.isFallbackClockActive) {
+      const elapsedMs = Math.max(0, performance.now() - this.playOriginPerfMs);
+      return this.playOriginCompMicros + Math.round(elapsedMs * 1000);
+    }
+    return this.playOriginCompMicros;
   }
 
   private stopSourceOnly(): void {
@@ -294,15 +362,22 @@ export class PlaybackAudioEngine {
       this.activeSource = null;
     }
     this.isAudioClockActive = false;
+    this.isFallbackClockActive = false;
   }
 
   pause(): number {
     const pos = this.getCurrentCompositionMicros();
+    this.playRequestId++;
+    this.isPendingPlayStart = false;
     this.stopSourceOnly();
+    this.playOriginCompMicros = pos;
     return pos;
   }
 
   dispose(): void {
+    this.playRequestId++;
+    this.synthCacheGeneration++;
+    this.isPendingPlayStart = false;
     this.stopSourceOnly();
     if (this.audioCtx) {
       void this.audioCtx.close().catch(() => {});

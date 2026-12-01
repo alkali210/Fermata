@@ -7,6 +7,7 @@ export interface OfflineAudioRenderOptions {
   soundBankBuffer?: ArrayBuffer;
   tailSeconds?: number;
   masterGain?: number;
+  signal?: AbortSignal;
 }
 
 export interface OfflineAudioRenderResult {
@@ -25,6 +26,85 @@ interface ScheduledMidiEvent {
 }
 
 const QUANTUM_SIZE = 128;
+const YIELD_EVERY_QUANTA = 256;
+// Skip GM channel 9 (percussion) when distributing overlapping pitched notes.
+const MELODIC_MIDI_CHANNELS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15] as const;
+
+function createAbortError(message = 'Offline audio rendering aborted'): Error {
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+}
+
+/**
+ * Assigns each audible note to a melodic MIDI channel such that simultaneous or
+ * overlapping occurrences of the same MIDI pitch (e.g., across hands/voices) never
+ * share a channel and therefore cannot cut each other off on `noteOff`.
+ */
+function allocateNoteMidiChannels<T extends { start: number; end: number; pitch: number; trackId: string; orderKey: string }>(
+  items: T[],
+): Array<{ item: T; channel: number }> {
+  const sorted = [...items].sort(
+    (a, b) =>
+      a.start - b.start ||
+      a.end - b.end ||
+      a.pitch - b.pitch ||
+      a.trackId.localeCompare(b.trackId) ||
+      a.orderKey.localeCompare(b.orderKey),
+  );
+
+  // Track the latest active end timestamp per (channel, pitch).
+  const activeEndByChannelPitch: number[][] = MELODIC_MIDI_CHANNELS.map(() =>
+    new Array<number>(128).fill(-Infinity),
+  );
+  const trackOrder = new Map<string, number>();
+
+  return sorted.map((item) => {
+    let trackIdx = trackOrder.get(item.trackId);
+    if (trackIdx === undefined) {
+      trackIdx = trackOrder.size;
+      trackOrder.set(item.trackId, trackIdx);
+    }
+
+    const startSlot = trackIdx % MELODIC_MIDI_CHANNELS.length;
+    let chosenSlot = -1;
+    let earliestEndSlot = 0;
+    let earliestEnd = Infinity;
+
+    for (let offset = 0; offset < MELODIC_MIDI_CHANNELS.length; offset++) {
+      const slot = (startSlot + offset) % MELODIC_MIDI_CHANNELS.length;
+      const busyUntil = activeEndByChannelPitch[slot]![item.pitch]!;
+      if (busyUntil <= item.start) {
+        chosenSlot = slot;
+        break;
+      }
+      if (busyUntil < earliestEnd) {
+        earliestEnd = busyUntil;
+        earliestEndSlot = slot;
+      }
+    }
+
+    if (chosenSlot < 0) {
+      chosenSlot = earliestEndSlot;
+    }
+
+    activeEndByChannelPitch[chosenSlot]![item.pitch] = Math.max(
+      activeEndByChannelPitch[chosenSlot]![item.pitch]!,
+      item.end,
+    );
+
+    return {
+      item,
+      channel: MELODIC_MIDI_CHANNELS[chosenSlot]!,
+    };
+  });
+}
 
 /**
  * Deterministically renders a `TimelineIR` to stereo Float32Array PCM using `SpessaSynthProcessor`
@@ -36,6 +116,8 @@ export async function renderTimelineOfflinePcm(
   timeline: TimelineIR,
   options: OfflineAudioRenderOptions = {},
 ): Promise<OfflineAudioRenderResult> {
+  throwIfAborted(options.signal);
+
   const sampleRate = options.sampleRate ?? 48000;
   const tailSeconds = options.tailSeconds ?? 0.6;
   const masterGain = options.masterGain ?? 1.0;
@@ -48,119 +130,153 @@ export async function renderTimelineOfflinePcm(
     effectsEnabled: false,
     eventsEnabled: false,
   });
-  await processor.ready;
-  processor.soundBankManager.addSoundBank(soundBank, 'main');
-  processor.programChange(0, 0);
 
-  const mutedTrackIds = new Set(
-    timeline.tracks.filter((t) => t.muted).map((t) => t.id),
-  );
+  try {
+    await processor.ready;
+    throwIfAborted(options.signal);
 
-  const events: ScheduledMidiEvent[] = [];
-  for (const note of timeline.performanceNotes) {
-    if (mutedTrackIds.has(note.trackId)) {
-      continue;
+    processor.soundBankManager.addSoundBank(soundBank, 'main');
+
+    const mutedTrackIds = new Set(
+      timeline.tracks.filter((t) => t.muted).map((t) => t.id),
+    );
+
+    const rawNotes = timeline.performanceNotes
+      .filter((note) => !mutedTrackIds.has(note.trackId))
+      .map((note) => {
+        const startSample = Math.max(0, Math.round((note.startMicros / 1_000_000) * sampleRate));
+        const endSample = Math.max(
+          startSample + 1,
+          Math.round((note.endMicros / 1_000_000) * sampleRate),
+        );
+        return {
+          start: startSample,
+          end: endSample,
+          pitch: Math.max(0, Math.min(127, note.midiPitch)),
+          velocity: Math.max(1, Math.min(127, Math.round(note.velocity))),
+          trackId: note.trackId,
+          orderKey: note.id,
+        };
+      });
+
+    const allocatedNotes = allocateNoteMidiChannels(rawNotes);
+    const usedChannels = new Set<number>([0]);
+    for (const entry of allocatedNotes) {
+      usedChannels.add(entry.channel);
     }
-    const startSample = Math.max(0, Math.round((note.startMicros / 1_000_000) * sampleRate));
-    const endSample = Math.max(
-      startSample + 1,
-      Math.round((note.endMicros / 1_000_000) * sampleRate),
-    );
-    const vel = Math.max(1, Math.min(127, Math.round(note.velocity)));
-    events.push({
-      sampleIndex: startSample,
-      order: 1,
-      channel: 0,
-      kind: 'noteOn',
-      data1: note.midiPitch,
-      data2: vel,
-    });
-    events.push({
-      sampleIndex: endSample,
-      order: 0, // process noteOff before noteOn on the same sample
-      channel: 0,
-      kind: 'noteOff',
-      data1: note.midiPitch,
-      data2: 0,
-    });
-  }
+    for (const channel of usedChannels) {
+      processor.programChange(channel, 0);
+    }
 
-  for (const pedal of timeline.pedalEvents) {
-    const startSample = Math.max(0, Math.round((pedal.startMicros / 1_000_000) * sampleRate));
-    const endSample = Math.max(
-      startSample + 1,
-      Math.round((pedal.endMicros / 1_000_000) * sampleRate),
-    );
-    events.push({
-      sampleIndex: startSample,
-      order: 0,
-      channel: 0,
-      kind: 'cc',
-      data1: 64,
-      data2: Math.max(0, Math.min(127, Math.round(pedal.value))),
-    });
-    events.push({
-      sampleIndex: endSample,
-      order: 0,
-      channel: 0,
-      kind: 'cc',
-      data1: 64,
-      data2: 0,
-    });
-  }
+    const events: ScheduledMidiEvent[] = [];
+    for (const { item, channel } of allocatedNotes) {
+      events.push({
+        sampleIndex: item.start,
+        order: 1,
+        channel,
+        kind: 'noteOn',
+        data1: item.pitch,
+        data2: item.velocity,
+      });
+      events.push({
+        sampleIndex: item.end,
+        order: 0, // process noteOff before noteOn on the same sample
+        channel,
+        kind: 'noteOff',
+        data1: item.pitch,
+        data2: 0,
+      });
+    }
 
-  events.sort((a, b) => a.sampleIndex - b.sampleIndex || a.order - b.order);
+    for (const pedal of timeline.pedalEvents) {
+      const startSample = Math.max(0, Math.round((pedal.startMicros / 1_000_000) * sampleRate));
+      const endSample = Math.max(
+        startSample + 1,
+        Math.round((pedal.endMicros / 1_000_000) * sampleRate),
+      );
+      const ccVal = Math.max(0, Math.min(127, Math.round(pedal.value)));
+      for (const channel of usedChannels) {
+        events.push({
+          sampleIndex: startSample,
+          order: 0,
+          channel,
+          kind: 'cc',
+          data1: 64,
+          data2: ccVal,
+        });
+        events.push({
+          sampleIndex: endSample,
+          order: 0,
+          channel,
+          kind: 'cc',
+          data1: 64,
+          data2: 0,
+        });
+      }
+    }
 
-  const durationSeconds = Math.max(0.1, timeline.durationMicros / 1_000_000 + tailSeconds);
-  const totalSamples = Math.ceil(durationSeconds * sampleRate);
-  const left = new Float32Array(totalSamples);
-  const right = new Float32Array(totalSamples);
+    events.sort((a, b) => a.sampleIndex - b.sampleIndex || a.order - b.order);
 
-  let eventIdx = 0;
-  let sampleCursor = 0;
+    const durationSeconds = Math.max(0.1, timeline.durationMicros / 1_000_000 + tailSeconds);
+    const totalSamples = Math.ceil(durationSeconds * sampleRate);
+    const left = new Float32Array(totalSamples);
+    const right = new Float32Array(totalSamples);
 
-  while (sampleCursor < totalSamples) {
-    const blockEnd = Math.min(totalSamples, sampleCursor + QUANTUM_SIZE);
+    let eventIdx = 0;
+    let sampleCursor = 0;
+    let quantumCount = 0;
 
-    // Split quantum at exact event sample boundaries for 0-sample onset jitter
-    while (sampleCursor < blockEnd) {
-      while (eventIdx < events.length && events[eventIdx]!.sampleIndex <= sampleCursor) {
-        const ev = events[eventIdx]!;
-        if (ev.kind === 'noteOn') {
-          processor.noteOn(ev.channel, ev.data1, ev.data2);
-        } else if (ev.kind === 'noteOff') {
-          processor.noteOff(ev.channel, ev.data1);
-        } else {
-          processor.controllerChange(ev.channel, ev.data1 as MIDIController, ev.data2);
+    while (sampleCursor < totalSamples) {
+      throwIfAborted(options.signal);
+      const blockEnd = Math.min(totalSamples, sampleCursor + QUANTUM_SIZE);
+
+      // Split quantum at exact event sample boundaries for 0-sample onset jitter
+      while (sampleCursor < blockEnd) {
+        while (eventIdx < events.length && events[eventIdx]!.sampleIndex <= sampleCursor) {
+          const ev = events[eventIdx]!;
+          if (ev.kind === 'noteOn') {
+            processor.noteOn(ev.channel, ev.data1, ev.data2);
+          } else if (ev.kind === 'noteOff') {
+            processor.noteOff(ev.channel, ev.data1);
+          } else {
+            processor.controllerChange(ev.channel, ev.data1 as MIDIController, ev.data2);
+          }
+          eventIdx++;
         }
-        eventIdx++;
+
+        const nextEventSample =
+          eventIdx < events.length ? events[eventIdx]!.sampleIndex : blockEnd;
+        const sliceEnd = Math.min(blockEnd, nextEventSample);
+        const count = sliceEnd - sampleCursor;
+        if (count > 0) {
+          processor.process(left, right, sampleCursor, count);
+          sampleCursor = sliceEnd;
+        }
       }
 
-      const nextEventSample =
-        eventIdx < events.length ? events[eventIdx]!.sampleIndex : blockEnd;
-      const sliceEnd = Math.min(blockEnd, nextEventSample);
-      const count = sliceEnd - sampleCursor;
-      if (count > 0) {
-        processor.process(left, right, sampleCursor, count);
-        sampleCursor = sliceEnd;
+      quantumCount++;
+      if (quantumCount % YIELD_EVERY_QUANTA === 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
       }
     }
-  }
 
-  if (masterGain !== 1.0) {
-    for (let i = 0; i < totalSamples; i++) {
-      left[i] = (left[i] ?? 0) * masterGain;
-      right[i] = (right[i] ?? 0) * masterGain;
+    throwIfAborted(options.signal);
+
+    if (masterGain !== 1.0) {
+      for (let i = 0; i < totalSamples; i++) {
+        left[i] = (left[i] ?? 0) * masterGain;
+        right[i] = (right[i] ?? 0) * masterGain;
+      }
     }
+
+    return {
+      sampleRate,
+      channels: [left, right],
+      durationSeconds: totalSamples / sampleRate,
+    };
+  } finally {
+    processor.destroy();
   }
-
-  processor.destroy();
-
-  return {
-    sampleRate,
-    channels: [left, right],
-    durationSeconds: totalSamples / sampleRate,
-  };
 }
 
 /**
@@ -229,25 +345,45 @@ export function buildMidiBytesFromTimeline(timeline: TimelineIR): Uint8Array {
   const msgs: RawMidiMsg[] = [
     // Set Tempo = 1,000,000 us/quarter (60 BPM), combined with PPQN=1000 => 1 tick = 1ms exact
     { tickMs: 0, order: 0, bytes: [0xff, 0x51, 0x03, 0x0f, 0x42, 0x40] },
-    // Program Change ch 0 -> 0 (Acoustic Grand Piano)
-    { tickMs: 0, order: 1, bytes: [0xc0, 0x00] },
   ];
 
-  for (const note of timeline.performanceNotes) {
-    if (mutedTrackIds.has(note.trackId)) continue;
-    const startMs = Math.max(0, Math.round(note.startMicros / 1000));
-    const endMs = Math.max(startMs + 1, Math.round(note.endMicros / 1000));
-    const pitch = Math.max(0, Math.min(127, note.midiPitch));
-    const vel = Math.max(1, Math.min(127, Math.round(note.velocity)));
-    msgs.push({ tickMs: startMs, order: 3, bytes: [0x90, pitch, vel] });
-    msgs.push({ tickMs: endMs, order: 2, bytes: [0x80, pitch, 0] });
+  const rawNotes = timeline.performanceNotes
+    .filter((note) => !mutedTrackIds.has(note.trackId))
+    .map((note) => {
+      const startMs = Math.max(0, Math.round(note.startMicros / 1000));
+      const endMs = Math.max(startMs + 1, Math.round(note.endMicros / 1000));
+      return {
+        start: startMs,
+        end: endMs,
+        pitch: Math.max(0, Math.min(127, note.midiPitch)),
+        velocity: Math.max(1, Math.min(127, Math.round(note.velocity))),
+        trackId: note.trackId,
+        orderKey: note.id,
+      };
+    });
+
+  const allocated = allocateNoteMidiChannels(rawNotes);
+  const usedChannels = new Set<number>([0]);
+  for (const entry of allocated) {
+    usedChannels.add(entry.channel);
+  }
+  for (const channel of usedChannels) {
+    msgs.push({ tickMs: 0, order: 1, bytes: [0xc0 | channel, 0x00] });
+  }
+
+  for (const { item, channel } of allocated) {
+    msgs.push({ tickMs: item.start, order: 3, bytes: [0x90 | channel, item.pitch, item.velocity] });
+    msgs.push({ tickMs: item.end, order: 2, bytes: [0x80 | channel, item.pitch, 0] });
   }
 
   for (const pedal of timeline.pedalEvents) {
     const startMs = Math.max(0, Math.round(pedal.startMicros / 1000));
     const endMs = Math.max(startMs + 1, Math.round(pedal.endMicros / 1000));
-    msgs.push({ tickMs: startMs, order: 2, bytes: [0xb0, 64, Math.min(127, Math.round(pedal.value))] });
-    msgs.push({ tickMs: endMs, order: 2, bytes: [0xb0, 64, 0] });
+    const val = Math.min(127, Math.round(pedal.value));
+    for (const channel of usedChannels) {
+      msgs.push({ tickMs: startMs, order: 2, bytes: [0xb0 | channel, 64, val] });
+      msgs.push({ tickMs: endMs, order: 2, bytes: [0xb0 | channel, 64, 0] });
+    }
   }
 
   msgs.sort((a, b) => a.tickMs - b.tickMs || a.order - b.order);

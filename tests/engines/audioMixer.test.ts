@@ -1,8 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createTimelineIR } from '@core/model/timeline';
 import { asPerformanceMicros } from '@core/time/clock';
 import { createRational } from '@core/time/rational';
-import { prepareExportAudioPcm, sliceAndShiftStereoPcm } from '@engines/audio/playbackEngine';
+import {
+  PlaybackAudioEngine,
+  prepareExportAudioPcm,
+  sliceAndShiftStereoPcm,
+} from '@engines/audio/playbackEngine';
 
 describe('Audio mixer trim & millisecond offset alignment (MUS-05, AUD-02/03)', () => {
   it('applies positive and negative millisecond offsets and trim bounds accurately', () => {
@@ -85,5 +89,121 @@ describe('Audio mixer trim & millisecond offset alignment (MUS-05, AUD-02/03)', 
     expect(synthRes!.channels[0].length).toBe(24000);
     const peak = synthRes!.channels[0].reduce((m, v) => Math.max(m, Math.abs(v)), 0);
     expect(peak).toBeGreaterThan(0.05);
+  });
+
+  it('cancels pending play() requests on pause() without calling start() or advancing clock', async () => {
+    let resolveResume!: () => void;
+    let resolveSynth!: (res: {
+      sampleRate: number;
+      channels: [Float32Array, Float32Array];
+      durationSeconds: number;
+    }) => void;
+
+    const startSpy = vi.fn();
+    const fakeSource = {
+      buffer: null as AudioBuffer | null,
+      connect: vi.fn(),
+      start: startSpy,
+      stop: vi.fn(),
+      disconnect: vi.fn(),
+    };
+    const fakeGain = {
+      gain: { setValueAtTime: vi.fn() },
+      connect: vi.fn(),
+    };
+    let fakeCtxTime = 1.0;
+    let fakeState: AudioContextState = 'suspended';
+    const fakeCtxObj = {
+      sampleRate: 48000,
+      get state() {
+        return fakeState;
+      },
+      get currentTime() {
+        return fakeCtxTime;
+      },
+      destination: {} as AudioDestinationNode,
+      resume: vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveResume = () => {
+              fakeState = 'running';
+              resolve();
+            };
+          }),
+      ),
+      createGain: vi.fn(() => fakeGain as unknown as GainNode),
+      createBuffer: vi.fn((channels: number, length: number, sampleRate: number) => {
+        const arrays = Array.from({ length: channels }, () => new Float32Array(length));
+        return {
+          sampleRate,
+          length,
+          duration: length / sampleRate,
+          numberOfChannels: channels,
+          getChannelData: (idx: number) => arrays[idx]!,
+        } as unknown as AudioBuffer;
+      }),
+      createBufferSource: vi.fn(() => fakeSource as unknown as AudioBufferSourceNode),
+      close: vi.fn(async () => {}),
+    };
+    const fakeCtx = fakeCtxObj as unknown as AudioContext;
+
+    const engine = new PlaybackAudioEngine({
+      createContext: () => fakeCtx,
+      renderOffline: () =>
+        new Promise((resolve) => {
+          resolveSynth = resolve;
+        }),
+    });
+
+    const timeline = createTimelineIR({
+      title: 'Cancel Play Test',
+      durationMicros: asPerformanceMicros(1_000_000),
+      tracks: [{ id: 't1', name: 'Piano', staff: 1, visible: true, muted: false, colorHex: '#38bdf8' }],
+      scoreNotes: [],
+      performanceNotes: [],
+      tempoMap: [{ startMicros: asPerformanceMicros(0), bpm: 120, beatUnit: createRational(1, 4) }],
+      pedalEvents: [],
+      repeatOccurrences: [],
+    });
+
+    const playPromise = engine.play({
+      startCompMicros: 500_000,
+      audioConfig: { source: 'synth', volume: 1, muted: false, audioOffsetMs: 0 },
+      timeline,
+      synthCacheKey: 'k1',
+    });
+
+    // Pause while play() is still awaiting ctx.resume()
+    const pausedPos = engine.pause();
+    expect(pausedPos).toBe(500_000);
+
+    resolveResume();
+    await playPromise;
+
+    expect(startSpy).not.toHaveBeenCalled();
+
+    // Now test cancelling during delayed offline synthesis
+    const playPromise2 = engine.play({
+      startCompMicros: 750_000,
+      audioConfig: { source: 'synth', volume: 1, muted: false, audioOffsetMs: 0 },
+      timeline,
+      synthCacheKey: 'k2',
+    });
+
+    // Advance ctx time while paused happens during synthesis
+    await Promise.resolve();
+    const pausedPos2 = engine.pause();
+    expect(pausedPos2).toBe(750_000);
+
+    fakeCtxTime = 5.0;
+    resolveSynth({
+      sampleRate: 48000,
+      channels: [new Float32Array(48000), new Float32Array(48000)],
+      durationSeconds: 1,
+    });
+    await playPromise2;
+
+    expect(startSpy).not.toHaveBeenCalled();
+    expect(engine.getCurrentCompositionMicros()).toBe(750_000);
   });
 });
