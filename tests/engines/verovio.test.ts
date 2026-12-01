@@ -65,6 +65,14 @@ describe('Verovio WASM & MusicXML/MXL importer (P0 Risk #3)', () => {
     // Sustain pedal event
     expect(result.timelineIR.pedalEvents.length).toBe(1);
     expect(result.timelineIR.pedalEvents[0]!.value).toBe(127);
+
+    // Exact tie chain links (C5 -> C5, C3 -> C3, never mismatched across voices/staves)
+    const noteById = new Map(result.timelineIR.scoreNotes.map((n) => [n.id, n]));
+    const c5Stop = noteById.get(tiedC5!.scoreNoteIds[1]!);
+    const c3Stop = noteById.get(tiedC3!.scoreNoteIds[1]!);
+    expect(c5Stop?.tiedFromId).toBe(tiedC5!.scoreNoteIds[0]);
+    expect(c3Stop?.tiedFromId).toBe(tiedC3!.scoreNoteIds[0]);
+    expect(noteById.get(tiedC5!.scoreNoteIds[0]!)?.tiedToId).toBe(tiedC5!.scoreNoteIds[1]);
   });
 
   it('expands repeats and 1st/2nd volta endings and aligns Verovio timemap', async () => {
@@ -75,6 +83,15 @@ describe('Verovio WASM & MusicXML/MXL importer (P0 Risk #3)', () => {
     const c5Occurrences = result.timelineIR.performanceNotes.filter((n) => n.midiPitch === 72);
     expect(c5Occurrences.length).toBe(2);
     expect(c5Occurrences.map((n) => n.repeatOccurrence)).toEqual([0, 1]);
+
+    // Every performance note's scoreNoteIds exists in scoreNotes (zero dangling repeat references)
+    const writtenIds = new Set(result.timelineIR.scoreNotes.map((s) => s.id));
+    for (const perf of result.timelineIR.performanceNotes) {
+      expect(perf.scoreNoteIds.length).toBeGreaterThan(0);
+      for (const sid of perf.scoreNoteIds) {
+        expect(writtenIds.has(sid)).toBe(true);
+      }
+    }
 
     // Ending 1 (E5 = 76) played once; Ending 2 (G5 = 79) played once after tempo drop to 96 BPM
     const e5 = result.timelineIR.performanceNotes.filter((n) => n.midiPitch === 76);
@@ -148,5 +165,93 @@ describe('Verovio WASM & MusicXML/MXL importer (P0 Risk #3)', () => {
     expect(clean).not.toMatch(/https:\/\/evil\.example/i);
     expect(clean).not.toContain('fill="#ffffff"');
     expect(clean).toContain('fermata-score-theme');
+  });
+
+  it('integrates mid-measure tempo changes piecewise and shares tempo map across all parts', async () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0">
+  <part-list>
+    <score-part id="P1"><part-name>RH</part-name></score-part>
+    <score-part id="P2"><part-name>LH</part-name></score-part>
+  </part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>1</divisions><time><beats>3</beats><beat-type>4</beat-type></time></attributes>
+      <direction><sound tempo="120"/></direction>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice></note>
+      <direction><sound tempo="60"/></direction>
+      <note><pitch><step>D</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice></note>
+      <note><pitch><step>E</step><octave>5</octave></pitch><duration>1</duration><voice>1</voice></note>
+    </measure>
+  </part>
+  <part id="P2">
+    <measure number="1">
+      <attributes><divisions>1</divisions><time><beats>3</beats><beat-type>4</beat-type></time></attributes>
+      <note><pitch><step>C</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice></note>
+      <note><pitch><step>D</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice></note>
+      <note><pitch><step>E</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice></note>
+    </measure>
+  </part>
+</score-partwise>`;
+
+    const res = await importer.importFromXmlString(xml, 'tempo.musicxml', {
+      includeVerovioTimemap: false,
+    });
+    const rhStarts = res.timelineIR.performanceNotes
+      .filter((n) => n.trackId.startsWith('P1'))
+      .map((n) => n.startMicros);
+    const lhStarts = res.timelineIR.performanceNotes
+      .filter((n) => n.trackId.startsWith('P2'))
+      .map((n) => n.startMicros);
+
+    expect(rhStarts).toEqual([0, 500_000, 1_500_000]);
+    expect(lhStarts).toEqual([0, 500_000, 1_500_000]);
+  });
+
+  it('repeats multiple independent non-volta repeat sections cleanly', async () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>1</divisions><time><beats>1</beats><beat-type>4</beat-type></time></attributes>
+      <barline location="left"><repeat direction="forward"/></barline>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note>
+    </measure>
+    <measure number="2">
+      <note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note>
+      <barline location="right"><repeat direction="backward"/></barline>
+    </measure>
+    <measure number="3">
+      <barline location="left"><repeat direction="forward"/></barline>
+      <note><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note>
+    </measure>
+    <measure number="4">
+      <note><pitch><step>F</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note>
+      <barline location="right"><repeat direction="backward"/></barline>
+    </measure>
+  </part>
+</score-partwise>`;
+
+    const res = await importer.importFromXmlString(xml, 'two-repeats.musicxml', {
+      includeVerovioTimemap: false,
+    });
+    expect(res.timelineIR.repeatOccurrences.map((r) => r.measureStart)).toEqual([
+      0, 1, 0, 1, 2, 3, 2, 3,
+    ]);
+    expect(res.timelineIR.performanceNotes.map((n) => n.midiPitch)).toEqual([
+      60, 62, 60, 62, 64, 65, 64, 65,
+    ]);
+  });
+
+  it('rejects oversized MXL archives exceeding 32 MB before full allocation', async () => {
+    const bigPayload = new Uint8Array(33 * 1024 * 1024);
+    bigPayload.fill(0x41); // 'A', highly compressible for ZIP bomb test
+    const bombMxl = zipSync({
+      'score.musicxml': bigPayload,
+    });
+    await expect(importer.importFromBytes(bombMxl, 'bomb.mxl')).rejects.toThrow(
+      /maximum uncompressed size limit/i,
+    );
   });
 });

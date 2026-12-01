@@ -279,7 +279,7 @@ export function evaluateScoreStateAt(
   const timemap = timeline.timemap ?? [];
 
   const activeExpanded = new Set<string>();
-  let latestNoteId: string | undefined;
+  let latestOnsetIds: string[] = [];
   let latestEntryMs = 0;
   let nextEntryMs: number | undefined;
   let nextNoteId: string | undefined;
@@ -289,10 +289,12 @@ export function evaluateScoreStateAt(
       for (const offId of entry.offIds) {
         activeExpanded.delete(offId);
       }
+      if (entry.onIds.length > 0) {
+        latestOnsetIds = entry.onIds;
+        latestEntryMs = entry.tstampMs;
+      }
       for (const onId of entry.onIds) {
         activeExpanded.add(onId);
-        latestNoteId = onId;
-        latestEntryMs = entry.tstampMs;
       }
     } else if (entry.onIds.length > 0 && nextEntryMs === undefined) {
       nextEntryMs = entry.tstampMs;
@@ -313,15 +315,27 @@ export function evaluateScoreStateAt(
     if (nb) activeNoteBoxes.push(nb.box);
   }
 
-  // Determine current system & cursor X
+  // Determine current system & cursor X from the LATEST note onset (not oldest held bass note)
   let currentSystemIndex = 0;
   let pageIndex = 0;
   let cursorNormalizedX = 0.08;
 
-  const anchorId =
-    activeNotatedNoteIds[0] ??
-    (latestNoteId ? index.notatedIdMap.get(latestNoteId) ?? latestNoteId : undefined);
-  const anchorNote = anchorId ? index.notesById.get(anchorId) : undefined;
+  let anchorNote: ScoreNoteBox | undefined;
+  for (const expId of latestOnsetIds) {
+    const notated = index.notatedIdMap.get(expId) ?? expId;
+    const candidate = index.notesById.get(notated);
+    if (
+      candidate &&
+      (!anchorNote ||
+        candidate.systemIndex > anchorNote.systemIndex ||
+        (candidate.systemIndex === anchorNote.systemIndex && candidate.box.x > anchorNote.box.x))
+    ) {
+      anchorNote = candidate;
+    }
+  }
+  if (!anchorNote && activeNotatedNoteIds[0]) {
+    anchorNote = index.notesById.get(activeNotatedNoteIds[0]);
+  }
 
   if (anchorNote) {
     currentSystemIndex = anchorNote.systemIndex;

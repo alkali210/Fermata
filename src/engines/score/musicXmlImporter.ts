@@ -1,4 +1,4 @@
-import { strFromU8, unzipSync } from 'fflate';
+import { strFromU8, Unzip, UnzipInflate, UnzipPassThrough } from 'fflate';
 import { XMLParser } from 'fast-xml-parser';
 import type { ScoreAsset, ScoreImporter, ScoreImportResult } from '@core/interfaces/scoreImporter';
 import {
@@ -15,8 +15,9 @@ import { asPerformanceMicros } from '@core/time/clock';
 import { createRational } from '@core/time/rational';
 import { detectEncodedSystemBreaks, renderScoreWithVerovio } from './verovioEngine';
 
-const MAX_MXL_UNCOMPRESSED_BYTES = 32 * 1024 * 1024;
-const MAX_MXL_ENTRIES = 500;
+export const MAX_MXL_UNCOMPRESSED_BYTES = 32 * 1024 * 1024;
+export const MAX_MXL_ENTRIES = 500;
+const MXL_STREAM_CHUNK_BYTES = 64 * 1024;
 
 const TRACK_PALETTE = ['#38bdf8', '#a855f7', '#34d399', '#fbbf24', '#f472b6', '#fb7185'] as const;
 
@@ -91,35 +92,160 @@ function assertSafeZipPath(entryPath: string): void {
   }
 }
 
-export function extractMusicXmlFromMxl(bytes: Uint8Array): string {
-  let entries: Record<string, Uint8Array>;
-  try {
-    entries = unzipSync(bytes);
-  } catch (err) {
-    throw new Error(`Invalid or corrupted MXL archive: ${(err as Error).message}`);
+/**
+ * Inspects ZIP Central Directory metadata BEFORE inflating any entry so oversized,
+ * high-entry-count, or path-traversal MXL archives are rejected prior to memory allocation.
+ */
+function inspectZipCentralDirectory(bytes: Uint8Array): void {
+  if (bytes.byteLength < 22) {
+    throw new Error('Invalid or corrupted MXL archive: truncated ZIP header');
   }
 
-  const names = Object.keys(entries);
-  if (names.length === 0) {
-    throw new Error('MXL archive is empty');
-  }
-  if (names.length > MAX_MXL_ENTRIES) {
-    throw new Error(`MXL archive exceeds max entry count (${MAX_MXL_ENTRIES})`);
-  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const minOffset = Math.max(0, bytes.byteLength - 65557);
+  let eocdOffset = -1;
 
-  let totalBytes = 0;
-  for (const name of names) {
-    assertSafeZipPath(name);
-    totalBytes += entries[name]?.byteLength ?? 0;
-    if (totalBytes > MAX_MXL_UNCOMPRESSED_BYTES) {
-      throw new Error('MXL archive exceeds maximum uncompressed size limit (32 MB)');
+  for (let pos = bytes.byteLength - 22; pos >= minOffset; pos--) {
+    if (view.getUint32(pos, true) === 0x06054b50) {
+      eocdOffset = pos;
+      break;
     }
   }
 
-  // Check META-INF/container.xml for rootfile path
-  const containerEntry = entries['META-INF/container.xml'];
-  if (containerEntry) {
-    const containerXml = strFromU8(containerEntry);
+  if (eocdOffset < 0) {
+    throw new Error('Invalid or corrupted MXL archive: missing ZIP end-of-central-directory');
+  }
+
+  const totalEntries = view.getUint16(eocdOffset + 10, true);
+  const cdSize = view.getUint32(eocdOffset + 12, true);
+  const cdOffset = view.getUint32(eocdOffset + 16, true);
+
+  if (totalEntries === 0) {
+    throw new Error('MXL archive is empty');
+  }
+  if (totalEntries > MAX_MXL_ENTRIES) {
+    throw new Error(`MXL archive exceeds max entry count (${MAX_MXL_ENTRIES})`);
+  }
+  if (cdOffset + cdSize > bytes.byteLength) {
+    throw new Error('Invalid or corrupted MXL archive: central directory out of bounds');
+  }
+
+  let cursor = cdOffset;
+  let declaredTotalBytes = 0;
+
+  for (let i = 0; i < totalEntries; i++) {
+    if (cursor + 46 > bytes.byteLength || view.getUint32(cursor, true) !== 0x02014b50) {
+      throw new Error('Invalid or corrupted MXL archive: invalid central directory entry');
+    }
+    const uncompressedSize = view.getUint32(cursor + 24, true);
+    const nameLen = view.getUint16(cursor + 28, true);
+    const extraLen = view.getUint16(cursor + 30, true);
+    const commentLen = view.getUint16(cursor + 32, true);
+
+    if (cursor + 46 + nameLen > bytes.byteLength) {
+      throw new Error('Invalid or corrupted MXL archive: entry name out of bounds');
+    }
+    const entryName = strFromU8(bytes.subarray(cursor + 46, cursor + 46 + nameLen));
+    assertSafeZipPath(entryName);
+
+    declaredTotalBytes += uncompressedSize;
+    if (declaredTotalBytes > MAX_MXL_UNCOMPRESSED_BYTES) {
+      throw new Error('MXL archive exceeds maximum uncompressed size limit (32 MB)');
+    }
+
+    cursor += 46 + nameLen + extraLen + commentLen;
+  }
+}
+
+export function extractMusicXmlFromMxl(bytes: Uint8Array): string {
+  inspectZipCentralDirectory(bytes);
+
+  const collected = new Map<string, Uint8Array[]>();
+  const entryNames: string[] = [];
+  let actualTotalBytes = 0;
+  let streamError: Error | null = null;
+
+  const unzip = new Unzip((file) => {
+    if (streamError) return;
+    try {
+      assertSafeZipPath(file.name);
+    } catch (err) {
+      streamError = err as Error;
+      return;
+    }
+
+    entryNames.push(file.name);
+    if (entryNames.length > MAX_MXL_ENTRIES) {
+      streamError = new Error(`MXL archive exceeds max entry count (${MAX_MXL_ENTRIES})`);
+      return;
+    }
+
+    const shouldBuffer =
+      file.name === 'META-INF/container.xml' ||
+      (!file.name.startsWith('META-INF/') && /\.(musicxml|xml)$/i.test(file.name));
+
+    const chunks: Uint8Array[] = [];
+    if (shouldBuffer) {
+      collected.set(file.name, chunks);
+    }
+
+    file.ondata = (err, data, final) => {
+      if (streamError) return;
+      if (err) {
+        streamError = new Error(`Invalid or corrupted MXL archive: ${err.message}`);
+        return;
+      }
+      if (data && data.byteLength > 0) {
+        actualTotalBytes += data.byteLength;
+        if (actualTotalBytes > MAX_MXL_UNCOMPRESSED_BYTES) {
+          collected.clear();
+          streamError = new Error('MXL archive exceeds maximum uncompressed size limit (32 MB)');
+          return;
+        }
+        if (shouldBuffer) {
+          chunks.push(data);
+        }
+      }
+      void final;
+    };
+    file.start();
+  });
+
+  unzip.register(UnzipPassThrough);
+  unzip.register(UnzipInflate);
+
+  for (let offset = 0; offset < bytes.byteLength; offset += MXL_STREAM_CHUNK_BYTES) {
+    const end = Math.min(bytes.byteLength, offset + MXL_STREAM_CHUNK_BYTES);
+    try {
+      unzip.push(bytes.subarray(offset, end), end === bytes.byteLength);
+    } catch (err) {
+      throw new Error(`Invalid or corrupted MXL archive: ${(err as Error).message}`);
+    }
+    if (streamError) {
+      throw streamError;
+    }
+  }
+
+  if (entryNames.length === 0) {
+    throw new Error('MXL archive is empty');
+  }
+
+  const joinChunks = (name: string): Uint8Array | undefined => {
+    const parts = collected.get(name);
+    if (!parts) return undefined;
+    const total = parts.reduce((sum, c) => sum + c.byteLength, 0);
+    const out = new Uint8Array(total);
+    let pos = 0;
+    for (const part of parts) {
+      out.set(part, pos);
+      pos += part.byteLength;
+    }
+    return out;
+  };
+
+  const containerBytes = joinChunks('META-INF/container.xml');
+  if (containerBytes) {
+    const containerXml = strFromU8(containerBytes);
     const parsed = plainParser.parse(containerXml) as {
       container?: {
         rootfiles?: {
@@ -132,7 +258,7 @@ export function extractMusicXmlFromMxl(bytes: Uint8Array): string {
     const fullPath = firstRoot?.['full-path'];
     if (fullPath) {
       assertSafeZipPath(fullPath);
-      const rootBytes = entries[fullPath];
+      const rootBytes = joinChunks(fullPath);
       if (!rootBytes) {
         throw new Error(`MXL container rootfile "${fullPath}" not found in archive`);
       }
@@ -140,14 +266,14 @@ export function extractMusicXmlFromMxl(bytes: Uint8Array): string {
     }
   }
 
-  // Fallback to first XML/MusicXML file outside META-INF
-  const fallbackName = names.find(
+  const fallbackName = entryNames.find(
     (n) => !n.startsWith('META-INF/') && /\.(musicxml|xml)$/i.test(n),
   );
-  if (!fallbackName || !entries[fallbackName]) {
+  const fallbackBytes = fallbackName ? joinChunks(fallbackName) : undefined;
+  if (!fallbackBytes) {
     throw new Error('No MusicXML document found inside MXL archive');
   }
-  return strFromU8(entries[fallbackName]!);
+  return strFromU8(fallbackBytes);
 }
 
 const STEP_TO_SEMITONE: Record<string, number> = {
@@ -175,11 +301,13 @@ interface MeasureExpansionStep {
 
 /**
  * Expands forward/backward repeats and 1st/2nd volta endings into a flat
- * playback sequence of source measure indices.
+ * playback sequence. Tracks backward repeats per section so multiple
+ * independent repeat sections without volta endings reset pass cleanly.
  */
 function expandMeasureSequence(measures: OrderedXmlNode[]): MeasureExpansionStep[] {
   const sequence: MeasureExpansionStep[] = [];
   const visitCounts = new Map<number, number>();
+  const backwardJumpCounts = new Map<number, number>();
   let repeatStartIdx = 0;
   let pass = 1;
   let i = 0;
@@ -192,6 +320,7 @@ function expandMeasureSequence(measures: OrderedXmlNode[]): MeasureExpansionStep
 
     let hasForwardRepeat = false;
     let hasBackwardRepeat = false;
+    let backwardTimes = 2;
     let endingStartNumbers: number[] | null = null;
     let endingEndType: 'stop' | 'discontinue' | undefined;
 
@@ -201,7 +330,16 @@ function expandMeasureSequence(measures: OrderedXmlNode[]): MeasureExpansionStep
       if (rep) {
         const dir = attrOf(rep, 'direction');
         if (dir === 'forward') hasForwardRepeat = true;
-        if (dir === 'backward') hasBackwardRepeat = true;
+        if (dir === 'backward') {
+          hasBackwardRepeat = true;
+          const timesAttr = attrOf(rep, 'times');
+          if (timesAttr) {
+            const parsedTimes = Number.parseInt(timesAttr, 10);
+            if (Number.isFinite(parsedTimes) && parsedTimes >= 2) {
+              backwardTimes = parsedTimes;
+            }
+          }
+        }
       }
       const ending = findChild(blChildren, 'ending');
       if (ending) {
@@ -223,7 +361,6 @@ function expandMeasureSequence(measures: OrderedXmlNode[]): MeasureExpansionStep
       repeatStartIdx = i;
     }
 
-    // If entering an ending that does not include the current pass, skip until ending ends
     if (endingStartNumbers && endingStartNumbers.length > 0 && !endingStartNumbers.includes(pass)) {
       let j = i;
       while (j < measures.length) {
@@ -248,20 +385,211 @@ function expandMeasureSequence(measures: OrderedXmlNode[]): MeasureExpansionStep
       occurrenceIndex: count - 1,
     });
 
-    if (hasBackwardRepeat && pass === 1) {
-      pass = 2;
-      i = repeatStartIdx;
-      continue;
-    }
-
-    if (endingEndType === 'discontinue' || (endingEndType === 'stop' && pass > 1 && !hasBackwardRepeat)) {
+    if (hasBackwardRepeat) {
+      const jumpsTaken = backwardJumpCounts.get(i) ?? 0;
+      if (jumpsTaken < backwardTimes - 1) {
+        backwardJumpCounts.set(i, jumpsTaken + 1);
+        pass = jumpsTaken + 2;
+        i = repeatStartIdx;
+        continue;
+      }
+      // Exiting this repeat section cleanly: reset pass & repeat start for any following section
       pass = 1;
+      repeatStartIdx = i + 1;
+    } else if (endingEndType === 'discontinue' || (endingEndType === 'stop' && pass > 1)) {
+      pass = 1;
+      repeatStartIdx = i + 1;
     }
 
     i++;
   }
 
   return sequence;
+}
+
+interface GlobalTempoSegment {
+  startBeat: number;
+  bpm: number;
+  startMicros: number;
+}
+
+function buildGlobalTempoIntegrator(
+  parts: OrderedXmlNode[],
+  playbackSteps: MeasureExpansionStep[],
+): {
+  stepStartBeats: number[];
+  stepEndBeats: number[];
+  beatToMicros: (globalQuarterBeat: number) => number;
+  tempoEvents: TempoEvent[];
+} {
+  const stepBeatLengths = new Array<number>(playbackSteps.length).fill(0);
+  const rawTempoMarks: Array<{ beat: number; partOrder: number; bpm: number }> = [];
+
+  for (let partIdx = 0; partIdx < parts.length; partIdx++) {
+    const measures = findChildren(childrenOf(parts[partIdx]!, 'part'), 'measure');
+    let divisions = 1;
+    let timeSigQuarterBeats: number | null = null;
+
+    // Pass 1a: discover beat length per step across all parts
+    for (let stepIdx = 0; stepIdx < playbackSteps.length; stepIdx++) {
+      const step = playbackSteps[stepIdx]!;
+      const mNode = measures[step.sourceMeasureIndex];
+      if (!mNode) continue;
+      const mChildren = childrenOf(mNode, 'measure');
+      let cursorDivs = 0;
+      let maxDivs = 0;
+
+      for (const item of mChildren) {
+        const tag = tagNameOf(item);
+        if (!tag) continue;
+        const inner = childrenOf(item, tag);
+        if (tag === 'attributes') {
+          const divText = textOf(inner, 'divisions');
+          if (divText) {
+            const parsed = Number.parseFloat(divText);
+            if (Number.isFinite(parsed) && parsed > 0) divisions = parsed;
+          }
+          const timeNode = findChild(inner, 'time');
+          if (timeNode) {
+            const timeInner = childrenOf(timeNode, 'time');
+            const beats = Number.parseFloat(textOf(timeInner, 'beats') ?? '');
+            const beatType = Number.parseFloat(textOf(timeInner, 'beat-type') ?? '');
+            if (Number.isFinite(beats) && Number.isFinite(beatType) && beats > 0 && beatType > 0) {
+              timeSigQuarterBeats = beats * (4 / beatType);
+            }
+          }
+        } else if (tag === 'backup') {
+          const d = Number.parseFloat(textOf(inner, 'duration') ?? '0');
+          if (Number.isFinite(d) && d > 0) cursorDivs = Math.max(0, cursorDivs - d);
+        } else if (tag === 'forward') {
+          const d = Number.parseFloat(textOf(inner, 'duration') ?? '0');
+          if (Number.isFinite(d) && d > 0) {
+            cursorDivs += d;
+            maxDivs = Math.max(maxDivs, cursorDivs);
+          }
+        } else if (tag === 'note') {
+          const isGrace = findChild(inner, 'grace') !== undefined;
+          const isChord = findChild(inner, 'chord') !== undefined;
+          const d = isGrace ? 0 : Number.parseFloat(textOf(inner, 'duration') ?? '0');
+          if (!isChord && Number.isFinite(d) && d > 0) {
+            cursorDivs += d;
+            maxDivs = Math.max(maxDivs, cursorDivs);
+          }
+        }
+      }
+
+      const partStepBeats = maxDivs > 0 ? maxDivs / divisions : (timeSigQuarterBeats ?? 4);
+      stepBeatLengths[stepIdx] = Math.max(stepBeatLengths[stepIdx] ?? 0, partStepBeats);
+    }
+  }
+
+  const stepStartBeats = new Array<number>(playbackSteps.length).fill(0);
+  const stepEndBeats = new Array<number>(playbackSteps.length).fill(0);
+  let accumBeat = 0;
+  for (let s = 0; s < playbackSteps.length; s++) {
+    stepStartBeats[s] = accumBeat;
+    accumBeat += stepBeatLengths[s]! > 0 ? stepBeatLengths[s]! : 4;
+    stepEndBeats[s] = accumBeat;
+  }
+
+  // Pass 1b: collect all <sound tempo="..."/> events across ALL parts on global beat axis
+  for (let partIdx = 0; partIdx < parts.length; partIdx++) {
+    const measures = findChildren(childrenOf(parts[partIdx]!, 'part'), 'measure');
+    let divisions = 1;
+
+    for (let stepIdx = 0; stepIdx < playbackSteps.length; stepIdx++) {
+      const step = playbackSteps[stepIdx]!;
+      const mNode = measures[step.sourceMeasureIndex];
+      if (!mNode) continue;
+      const mChildren = childrenOf(mNode, 'measure');
+      const stepStartBeat = stepStartBeats[stepIdx]!;
+      let cursorDivs = 0;
+
+      for (const item of mChildren) {
+        const tag = tagNameOf(item);
+        if (!tag) continue;
+        const inner = childrenOf(item, tag);
+        if (tag === 'attributes') {
+          const divText = textOf(inner, 'divisions');
+          if (divText) {
+            const parsed = Number.parseFloat(divText);
+            if (Number.isFinite(parsed) && parsed > 0) divisions = parsed;
+          }
+        } else if (tag === 'direction') {
+          const soundNode = findChild(inner, 'sound');
+          const tempoAttr = soundNode ? attrOf(soundNode, 'tempo') : undefined;
+          if (tempoAttr) {
+            const bpm = Number.parseFloat(tempoAttr);
+            if (Number.isFinite(bpm) && bpm > 0) {
+              rawTempoMarks.push({
+                beat: stepStartBeat + cursorDivs / divisions,
+                partOrder: partIdx,
+                bpm,
+              });
+            }
+          }
+        } else if (tag === 'backup') {
+          const d = Number.parseFloat(textOf(inner, 'duration') ?? '0');
+          if (Number.isFinite(d) && d > 0) cursorDivs = Math.max(0, cursorDivs - d);
+        } else if (tag === 'forward') {
+          const d = Number.parseFloat(textOf(inner, 'duration') ?? '0');
+          if (Number.isFinite(d) && d > 0) cursorDivs += d;
+        } else if (tag === 'note') {
+          const isGrace = findChild(inner, 'grace') !== undefined;
+          const isChord = findChild(inner, 'chord') !== undefined;
+          const d = isGrace ? 0 : Number.parseFloat(textOf(inner, 'duration') ?? '0');
+          if (!isChord && Number.isFinite(d) && d > 0) cursorDivs += d;
+        }
+      }
+    }
+  }
+
+  rawTempoMarks.sort((a, b) => a.beat - b.beat || a.partOrder - b.partOrder);
+
+  const segments: GlobalTempoSegment[] = [];
+  for (const mark of rawTempoMarks) {
+    const prev = segments[segments.length - 1];
+    if (prev && Math.abs(prev.startBeat - mark.beat) < 1e-6) {
+      // Same beat: keep earlier part's tempo if already defined, else update
+      continue;
+    }
+    if (segments.length === 0 && mark.beat > 1e-6) {
+      segments.push({ startBeat: 0, bpm: 120, startMicros: 0 });
+    }
+    const last = segments[segments.length - 1];
+    const startMicros = last
+      ? last.startMicros + ((mark.beat - last.startBeat) * 60_000_000) / last.bpm
+      : 0;
+    segments.push({ startBeat: mark.beat, bpm: mark.bpm, startMicros });
+  }
+
+  if (segments.length === 0) {
+    segments.push({ startBeat: 0, bpm: 120, startMicros: 0 });
+  }
+
+  const beatToMicros = (globalQuarterBeat: number): number => {
+    const b = Math.max(0, globalQuarterBeat);
+    let lo = 0;
+    let hi = segments.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (segments[mid]!.startBeat <= b) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    const seg = segments[lo]!;
+    return Math.round(seg.startMicros + ((b - seg.startBeat) * 60_000_000) / seg.bpm);
+  };
+
+  const tempoEvents: TempoEvent[] = segments.map((s) => ({
+    startMicros: asPerformanceMicros(Math.round(s.startMicros)),
+    bpm: s.bpm,
+    beatUnit: createRational(1, 4),
+  }));
+
+  return { stepStartBeats, stepEndBeats, beatToMicros, tempoEvents };
 }
 
 export interface MusicXmlParseOptions {
@@ -305,14 +633,21 @@ export function parseMusicXmlToTimeline(
     throw new Error('MusicXML document contains no <part> elements');
   }
 
+  const masterMeasures = findChildren(childrenOf(parts[0]!, 'part'), 'measure');
+  const playbackSteps = expandMeasureSequence(masterMeasures);
+  const { stepStartBeats, stepEndBeats, beatToMicros, tempoEvents } = buildGlobalTempoIntegrator(
+    parts,
+    playbackSteps,
+  );
+
   const tracksMap = new Map<string, TrackInfo>();
   const scoreNotes: ScoreNote[] = [];
+  const scoreNotesById = new Map<string, ScoreNote>();
   const performanceNotes: PerformanceNoteEvent[] = [];
-  const tempoMap: TempoEvent[] = [];
   const pedalEvents: PedalEvent[] = [];
   const repeatOccurrences: RepeatOccurrence[] = [];
 
-  let maxDurationMicros = 0;
+  let maxDurationMicros = stepEndBeats.length > 0 ? beatToMicros(stepEndBeats[stepEndBeats.length - 1]!) : 0;
 
   const ensureTrack = (partId: string, partIndex: number, staff: number): TrackInfo => {
     const trackId = `${partId}-staff-${staff}`;
@@ -340,42 +675,35 @@ export function parseMusicXmlToTimeline(
     const measures = findChildren(childrenOf(partNode, 'part'), 'measure');
     if (measures.length === 0) continue;
 
-    const playbackSteps = expandMeasureSequence(measures);
-
     let divisions = 1;
-    let currentBpm = 120;
     let currentDynamics = 80;
-    let measureStartMicros = 0;
-    let activePedalStartMicros: number | null = null;
+    let activePedalStartBeat: number | null = null;
 
-    // Active ties keyed by `${voice}:${midiPitch}`
-    const openTies = new Map<string, PerformanceNoteEvent>();
-    let lastNoteOnsetMicros = 0;
-    let prevScoreNoteId: string | undefined;
-
-    if (partIdx === 0) {
-      tempoMap.push({
-        startMicros: asPerformanceMicros(0),
-        bpm: currentBpm,
-        beatUnit: createRational(1, 4),
-      });
-    }
+    // Active ties keyed by `${partId}:${voice}:${midiPitch}`
+    const openTies = new Map<string, { perf: PerformanceNoteEvent; lastScoreNoteId: string }>();
+    let lastNoteStartDivs = 0;
+    let lastNoteOnsetBeat = 0;
 
     for (let stepIdx = 0; stepIdx < playbackSteps.length; stepIdx++) {
       const step = playbackSteps[stepIdx]!;
-      const measureNode = measures[step.sourceMeasureIndex]!;
+      const measureNode = measures[step.sourceMeasureIndex];
+      const stepStartBeat = stepStartBeats[stepIdx]!;
+      const stepEndBeat = stepEndBeats[stepIdx]!;
+
+      if (partIdx === 0) {
+        repeatOccurrences.push({
+          occurrenceIndex: step.occurrenceIndex,
+          measureStart: step.sourceMeasureIndex,
+          measureEnd: step.sourceMeasureIndex,
+          startMicros: asPerformanceMicros(beatToMicros(stepStartBeat)),
+          endMicros: asPerformanceMicros(beatToMicros(stepEndBeat)),
+        });
+      }
+
+      if (!measureNode) continue;
       const measureChildren = childrenOf(measureNode, 'measure');
-      const measureNumberAttr = attrOf(measureNode, 'number');
-      const measureNumber = measureNumberAttr ? Number.parseInt(measureNumberAttr, 10) || step.sourceMeasureIndex + 1 : step.sourceMeasureIndex + 1;
-
       let cursorDivs = 0;
-      let maxCursorDivs = 0;
-      // Accumulate elapsed microseconds within measure using current BPM
-      const divsToMicros = (divs: number, bpm: number, divPerQuarter: number): number =>
-        Math.round((divs / divPerQuarter) * (60 / bpm) * 1_000_000);
-
-      let cursorMicros = measureStartMicros;
-      let maxMeasureEndMicros = measureStartMicros;
+      let noteIdxInMeasure = 0;
 
       for (const item of measureChildren) {
         const tag = tagNameOf(item);
@@ -398,20 +726,6 @@ export function parseMusicXmlToTimeline(
         } else if (tag === 'direction') {
           const soundNode = findChild(inner, 'sound');
           if (soundNode) {
-            const tempoAttr = attrOf(soundNode, 'tempo');
-            if (tempoAttr) {
-              const bpm = Number.parseFloat(tempoAttr);
-              if (Number.isFinite(bpm) && bpm > 0) {
-                currentBpm = bpm;
-                if (partIdx === 0) {
-                  tempoMap.push({
-                    startMicros: asPerformanceMicros(cursorMicros),
-                    bpm: currentBpm,
-                    beatUnit: createRational(1, 4),
-                  });
-                }
-              }
-            }
             const dynAttr = attrOf(soundNode, 'dynamics');
             if (dynAttr) {
               const dyn = Number.parseFloat(dynAttr);
@@ -426,30 +740,31 @@ export function parseMusicXmlToTimeline(
             const pedalNode = findChild(childrenOf(dt, 'direction-type'), 'pedal');
             if (pedalNode && partIdx === 0) {
               const pType = attrOf(pedalNode, 'type');
+              const curBeat = stepStartBeat + cursorDivs / divisions;
               if (pType === 'start') {
-                if (activePedalStartMicros === null) {
-                  activePedalStartMicros = cursorMicros;
+                if (activePedalStartBeat === null) {
+                  activePedalStartBeat = curBeat;
                 }
               } else if (pType === 'stop') {
-                if (activePedalStartMicros !== null && cursorMicros > activePedalStartMicros) {
+                if (activePedalStartBeat !== null && curBeat > activePedalStartBeat) {
                   pedalEvents.push({
-                    startMicros: asPerformanceMicros(activePedalStartMicros),
-                    endMicros: asPerformanceMicros(cursorMicros),
+                    startMicros: asPerformanceMicros(beatToMicros(activePedalStartBeat)),
+                    endMicros: asPerformanceMicros(beatToMicros(curBeat)),
                     kind: 'sustain',
                     value: 127,
                   });
                 }
-                activePedalStartMicros = null;
+                activePedalStartBeat = null;
               } else if (pType === 'change') {
-                if (activePedalStartMicros !== null && cursorMicros > activePedalStartMicros) {
+                if (activePedalStartBeat !== null && curBeat > activePedalStartBeat) {
                   pedalEvents.push({
-                    startMicros: asPerformanceMicros(activePedalStartMicros),
-                    endMicros: asPerformanceMicros(cursorMicros),
+                    startMicros: asPerformanceMicros(beatToMicros(activePedalStartBeat)),
+                    endMicros: asPerformanceMicros(beatToMicros(curBeat)),
                     kind: 'sustain',
                     value: 127,
                   });
                 }
-                activePedalStartMicros = cursorMicros;
+                activePedalStartBeat = curBeat;
               }
             }
           }
@@ -457,15 +772,11 @@ export function parseMusicXmlToTimeline(
           const durVal = Number.parseFloat(textOf(inner, 'duration') ?? '0');
           if (Number.isFinite(durVal) && durVal > 0) {
             cursorDivs = Math.max(0, cursorDivs - durVal);
-            cursorMicros = measureStartMicros + divsToMicros(cursorDivs, currentBpm, divisions);
           }
         } else if (tag === 'forward') {
           const durVal = Number.parseFloat(textOf(inner, 'duration') ?? '0');
           if (Number.isFinite(durVal) && durVal > 0) {
             cursorDivs += durVal;
-            cursorMicros = measureStartMicros + divsToMicros(cursorDivs, currentBpm, divisions);
-            maxCursorDivs = Math.max(maxCursorDivs, cursorDivs);
-            maxMeasureEndMicros = Math.max(maxMeasureEndMicros, cursorMicros);
           }
         } else if (tag === 'note') {
           const isGrace = findChild(inner, 'grace') !== undefined;
@@ -476,21 +787,14 @@ export function parseMusicXmlToTimeline(
           const voice = Number.parseInt(textOf(inner, 'voice') ?? '1', 10) || 1;
           const track = ensureTrack(partId, partIdx, staff);
 
-          const noteStartDivs = isChord ? Math.max(0, cursorDivs - durVal) : cursorDivs;
-          const noteStartMicros = isChord
-            ? lastNoteOnsetMicros
-            : measureStartMicros + divsToMicros(noteStartDivs, currentBpm, divisions);
-          const noteDurMicros = divsToMicros(durVal, currentBpm, divisions);
-          const noteEndMicros = noteStartMicros + noteDurMicros;
+          const noteStartDivs = isChord ? lastNoteStartDivs : cursorDivs;
+          const noteStartBeat = isChord ? lastNoteOnsetBeat : stepStartBeat + noteStartDivs / divisions;
+          const noteEndBeat = noteStartBeat + durVal / divisions;
 
           if (!isChord) {
-            lastNoteOnsetMicros = noteStartMicros;
+            lastNoteStartDivs = noteStartDivs;
+            lastNoteOnsetBeat = noteStartBeat;
             cursorDivs += durVal;
-            cursorMicros = measureStartMicros + divsToMicros(cursorDivs, currentBpm, divisions);
-            maxCursorDivs = Math.max(maxCursorDivs, cursorDivs);
-            maxMeasureEndMicros = Math.max(maxMeasureEndMicros, noteEndMicros);
-          } else {
-            maxMeasureEndMicros = Math.max(maxMeasureEndMicros, noteEndMicros);
           }
 
           if (isRest) continue;
@@ -508,13 +812,23 @@ export function parseMusicXmlToTimeline(
             Number.parseInt(octText, 10),
           );
 
+          const noteStartMicros = beatToMicros(noteStartBeat);
+          const noteEndMicros = beatToMicros(noteEndBeat);
+          maxDurationMicros = Math.max(maxDurationMicros, noteEndMicros);
+
           const tieNodes = findChildren(inner, 'tie');
           const hasTieStart = tieNodes.some((t) => attrOf(t, 'type') === 'start');
           const hasTieStop = tieNodes.some((t) => attrOf(t, 'type') === 'stop');
 
-          const scoreNoteId = attrOf(item, 'id') ?? `${partId}-m${measureNumber}-s${stepIdx}-n${scoreNotes.length}`;
-          if (step.occurrenceIndex === 0) {
-            scoreNotes.push({
+          const writtenIdx = noteIdxInMeasure++;
+          const scoreNoteId =
+            attrOf(item, 'id') ?? `${partId}-m${step.sourceMeasureIndex}-n${writtenIdx}`;
+
+          const tieKey = `${partId}:${voice}:${midiPitch}`;
+          const existingTie = hasTieStop ? openTies.get(tieKey) : undefined;
+
+          if (!scoreNotesById.has(scoreNoteId)) {
+            const scoreNote: ScoreNote = {
               id: scoreNoteId,
               midiPitch,
               staff,
@@ -525,17 +839,28 @@ export function parseMusicXmlToTimeline(
                 scoreElementId: scoreNoteId,
               },
               durationBeats: createRational(Math.max(1, Math.round(durVal)), Math.round(divisions)),
-              ...(hasTieStop && prevScoreNoteId ? { tiedFromId: prevScoreNoteId } : {}),
-            });
-            prevScoreNoteId = scoreNoteId;
+              ...(existingTie ? { tiedFromId: existingTie.lastScoreNoteId } : {}),
+            };
+            if (existingTie) {
+              const startWritten = scoreNotesById.get(existingTie.lastScoreNoteId);
+              if (startWritten) {
+                startWritten.tiedToId = scoreNoteId;
+              }
+            }
+            scoreNotes.push(scoreNote);
+            scoreNotesById.set(scoreNoteId, scoreNote);
           }
 
-          const tieKey = `${voice}:${midiPitch}`;
-          if (hasTieStop && openTies.has(tieKey)) {
-            const existingPerf = openTies.get(tieKey)!;
-            existingPerf.endMicros = asPerformanceMicros(Math.max(existingPerf.endMicros, noteEndMicros));
-            existingPerf.scoreNoteIds.push(scoreNoteId);
-            if (!hasTieStart) {
+          if (existingTie) {
+            existingTie.perf.endMicros = asPerformanceMicros(
+              Math.max(existingTie.perf.endMicros, noteEndMicros),
+            );
+            if (!existingTie.perf.scoreNoteIds.includes(scoreNoteId)) {
+              existingTie.perf.scoreNoteIds.push(scoreNoteId);
+            }
+            if (hasTieStart) {
+              existingTie.lastScoreNoteId = scoreNoteId;
+            } else {
               openTies.delete(tieKey);
             }
           } else {
@@ -553,36 +878,23 @@ export function parseMusicXmlToTimeline(
             };
             performanceNotes.push(perfEvent);
             if (hasTieStart) {
-              openTies.set(tieKey, perfEvent);
+              openTies.set(tieKey, { perf: perfEvent, lastScoreNoteId: scoreNoteId });
             }
           }
         }
       }
-
-      if (partIdx === 0) {
-        repeatOccurrences.push({
-          occurrenceIndex: step.occurrenceIndex,
-          measureStart: step.sourceMeasureIndex,
-          measureEnd: step.sourceMeasureIndex,
-          startMicros: asPerformanceMicros(measureStartMicros),
-          endMicros: asPerformanceMicros(maxMeasureEndMicros),
-        });
-      }
-
-      measureStartMicros = Math.max(
-        measureStartMicros + divsToMicros(maxCursorDivs, currentBpm, divisions),
-        maxMeasureEndMicros,
-      );
-      maxDurationMicros = Math.max(maxDurationMicros, measureStartMicros);
     }
 
-    if (activePedalStartMicros !== null && measureStartMicros > activePedalStartMicros && partIdx === 0) {
-      pedalEvents.push({
-        startMicros: asPerformanceMicros(activePedalStartMicros),
-        endMicros: asPerformanceMicros(measureStartMicros),
-        kind: 'sustain',
-        value: 127,
-      });
+    if (activePedalStartBeat !== null && partIdx === 0) {
+      const endBeat = stepEndBeats[stepEndBeats.length - 1] ?? activePedalStartBeat;
+      if (endBeat > activePedalStartBeat) {
+        pedalEvents.push({
+          startMicros: asPerformanceMicros(beatToMicros(activePedalStartBeat)),
+          endMicros: asPerformanceMicros(beatToMicros(endBeat)),
+          kind: 'sustain',
+          value: 127,
+        });
+      }
     }
   }
 
@@ -592,7 +904,7 @@ export function parseMusicXmlToTimeline(
     tracks: Array.from(tracksMap.values()),
     scoreNotes,
     performanceNotes,
-    tempoMap,
+    tempoMap: tempoEvents,
     pedalEvents,
     repeatOccurrences,
   });
@@ -609,17 +921,18 @@ export class MusicXmlImporter implements ScoreImporter {
     return this.supportedExtensions.some((ext) => lower.endsWith(ext));
   }
 
-  async importFromBytes(
-    bytes: Uint8Array,
+  async importFromXmlString(
+    rawXml: string,
     fileName: string,
     options: MusicXmlParseOptions = {},
+    sourceFormat: 'musicxml' | 'mxl' = 'musicxml',
+    rawBytes?: Uint8Array,
   ): Promise<ScoreImportResult> {
-    const lower = fileName.toLowerCase();
-    const isMxl = lower.endsWith('.mxl');
-    const rawXml = isMxl ? extractMusicXmlFromMxl(bytes) : new TextDecoder('utf-8').decode(bytes);
     const hasEncodedSystemBreaks = detectEncodedSystemBreaks(rawXml);
-
-    const { timeline } = parseMusicXmlToTimeline(rawXml, fileName.replace(/\.(musicxml|xml|mxl)$/i, ''));
+    const { timeline } = parseMusicXmlToTimeline(
+      rawXml,
+      fileName.replace(/\.(musicxml|xml|mxl)$/i, ''),
+    );
     const warnings: string[] = [];
 
     if (options.includeVerovioTimemap !== false) {
@@ -634,9 +947,9 @@ export class MusicXmlImporter implements ScoreImporter {
     }
 
     const scoreAsset: ScoreAsset = {
-      format: isMxl ? 'mxl' : 'musicxml',
+      format: sourceFormat,
       rawXml,
-      rawBytes: bytes,
+      rawBytes,
       fileName,
       hasEncodedSystemBreaks,
     };
@@ -646,5 +959,22 @@ export class MusicXmlImporter implements ScoreImporter {
       timelineIR: timeline,
       warnings,
     };
+  }
+
+  async importFromBytes(
+    bytes: Uint8Array,
+    fileName: string,
+    options: MusicXmlParseOptions = {},
+  ): Promise<ScoreImportResult> {
+    const lower = fileName.toLowerCase();
+    const isMxl = lower.endsWith('.mxl');
+    const rawXml = isMxl ? extractMusicXmlFromMxl(bytes) : new TextDecoder('utf-8').decode(bytes);
+    return this.importFromXmlString(
+      rawXml,
+      fileName,
+      options,
+      isMxl ? 'mxl' : 'musicxml',
+      bytes,
+    );
   }
 }
