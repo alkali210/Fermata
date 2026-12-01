@@ -15,7 +15,7 @@ import type {
 } from '@core/interfaces/videoExporter';
 import { clampTrimRange, frameIndexToMicros } from '@core/time/clock';
 import { rationalToNumber } from '@core/time/rational';
-import { ensureAacEncoderReady } from './codecProbe';
+import { ensureAacEncoderReady, selectHardwareAcceleration } from './codecProbe';
 
 export interface WebCodecsExporterOptions {
   canvas: OffscreenCanvas | HTMLCanvasElement;
@@ -89,10 +89,14 @@ export class WebCodecsMediabunnyExporter implements VideoExporter {
           : 'avc'
         : 'vp9';
 
+    const resolvedHwAccel =
+      this.options.hardwareAcceleration ??
+      (await selectHardwareAcceleration(videoCodec, expCfg.width, expCfg.height, expCfg.videoBitrate));
+
     const videoSource = new CanvasSource(this.options.canvas, {
       codec: videoCodec,
       quality: new Quality({ bitrate: expCfg.videoBitrate }),
-      hardwareAcceleration: this.options.hardwareAcceleration ?? 'prefer-hardware',
+      hardwareAcceleration: resolvedHwAccel,
     });
     output.addVideoTrack(videoSource, { frameRate: fpsNumber });
 

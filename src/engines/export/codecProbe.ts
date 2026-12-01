@@ -20,6 +20,42 @@ export interface VideoCodecProbeEntry {
   error?: string;
 }
 
+const FULL_CODEC_CANDIDATES: Record<'avc' | 'hevc' | 'vp9', (w: number, h: number) => string> = {
+  avc: (w, h) => (w * h <= 1920 * 1088 ? 'avc1.64002a' : 'avc1.640033'),
+  hevc: (w, h) => (w * h <= 1920 * 1088 ? 'hvc1.1.6.L123.B0' : 'hvc1.1.6.L153.B0'),
+  vp9: (w, h) => (w * h <= 1920 * 1088 ? 'vp09.00.41.08' : 'vp09.00.51.08'),
+};
+
+/**
+ * Probes `VideoEncoder.isConfigSupported` prioritizing hardware acceleration (EXP-02),
+ * falling back to `'no-preference'` / `'prefer-software'` when HW is unsupported for a given codec/resolution.
+ */
+export async function selectHardwareAcceleration(
+  videoCodec: 'avc' | 'hevc' | 'vp9',
+  width: number,
+  height: number,
+  bitrate: number,
+): Promise<HardwareAcceleration> {
+  if (typeof VideoEncoder === 'undefined') return 'no-preference';
+  const codecStr = FULL_CODEC_CANDIDATES[videoCodec](width, height);
+  for (const mode of ['prefer-hardware', 'no-preference', 'prefer-software'] as const) {
+    try {
+      const res = await VideoEncoder.isConfigSupported({
+        codec: codecStr,
+        width,
+        height,
+        framerate: 60,
+        bitrate,
+        hardwareAcceleration: mode,
+      });
+      if (res.supported) return mode;
+    } catch {
+      // Try next acceleration mode
+    }
+  }
+  return 'no-preference';
+}
+
 export interface AudioCodecProbeEntry {
   label: string;
   codec: string;
@@ -195,9 +231,9 @@ export async function runCodecProbe(): Promise<CodecProbeReport> {
   }
 
   const resolutions = [
-    { name: '1080p', width: 1920, height: 1080, avc: 'avc1.64002a', hevc: 'hvc1.1.6.L123.B0', vp9: 'vp09.00.41.08', bitrate: 16_000_000 },
-    { name: '1440p', width: 2560, height: 1440, avc: 'avc1.640033', hevc: 'hvc1.1.6.L150.B0', vp9: 'vp09.00.50.08', bitrate: 28_000_000 },
-    { name: '4K', width: 3840, height: 2160, avc: 'avc1.640033', hevc: 'hvc1.1.6.L153.B0', vp9: 'vp09.00.51.08', bitrate: 48_000_000 },
+    { name: '1080p', width: 1920, height: 1080, avc: 'avc1.64002a', hevc: 'hvc1.1.6.L123.B0', vp9: 'vp09.00.41.08', av1: 'av01.0.08M.08', bitrate: 16_000_000 },
+    { name: '1440p', width: 2560, height: 1440, avc: 'avc1.640033', hevc: 'hvc1.1.6.L150.B0', vp9: 'vp09.00.50.08', av1: 'av01.0.12M.08', bitrate: 28_000_000 },
+    { name: '4K', width: 3840, height: 2160, avc: 'avc1.640033', hevc: 'hvc1.1.6.L153.B0', vp9: 'vp09.00.51.08', av1: 'av01.0.13M.08', bitrate: 48_000_000 },
   ];
 
   for (const res of resolutions) {
@@ -205,9 +241,10 @@ export async function runCodecProbe(): Promise<CodecProbeReport> {
       { label: `H.264 ${res.name}`, codec: res.avc },
       { label: `HEVC ${res.name}`, codec: res.hevc },
       { label: `VP9 ${res.name}`, codec: res.vp9 },
+      { label: `AV1 ${res.name}`, codec: res.av1 },
     ];
     for (const c of candidates) {
-      for (const hw of ['prefer-hardware', 'prefer-software'] as const) {
+      for (const hw of ['prefer-hardware', 'no-preference', 'prefer-software'] as const) {
         try {
           const support = await VideoEncoder.isConfigSupported({
             codec: c.codec,
@@ -289,11 +326,11 @@ export async function runCodecProbe(): Promise<CodecProbeReport> {
   );
   smokeTests.push(
     await runSmokeMuxTest({
-      name: 'WebM VP9 (HW) + Opus',
+      name: 'WebM VP9 (no-preference) + Opus',
       container: 'webm',
       videoCodec: 'vp9',
       audioCodec: 'opus',
-      hardwareAcceleration: 'prefer-hardware',
+      hardwareAcceleration: 'no-preference',
     }),
   );
 

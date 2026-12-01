@@ -363,12 +363,8 @@ export function P0VerificationApp() {
           soundBankList: [{ bankOffset: 0, soundBankBuffer: sf2Buf }],
         });
         const renderedAudioBuf = await offlineAudioCtx.startRendering();
-        const workletOnsets = detectAudioOnsetsMs(
-          renderedAudioBuf.getChannelData(0),
-          sampleRate,
-          0.015,
-          200,
-        );
+        const workletCh0 = renderedAudioBuf.getChannelData(0);
+        const workletOnsets = detectAudioOnsetsMs(workletCh0, sampleRate, 0.01, 200);
 
         let maxOfflineErr = 999;
         let maxWorkletDrift = 999;
@@ -578,7 +574,6 @@ export function P0VerificationApp() {
 
           const exporter = new WebCodecsMediabunnyExporter({
             canvas: renderer.canvas,
-            hardwareAcceleration: 'prefer-hardware',
             overrideFrameCount: spec.frames,
           });
 

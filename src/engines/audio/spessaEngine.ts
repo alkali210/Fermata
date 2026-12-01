@@ -187,9 +187,10 @@ export function detectAudioOnsetsMs(
       sumSq += s * s;
     }
     const rms = Math.sqrt(sumSq / windowSamples);
+    const deltaRms = rms - prevRms;
     if (
-      rms >= thresholdLinear &&
-      prevRms < thresholdLinear * 0.65 &&
+      deltaRms >= thresholdLinear &&
+      rms >= thresholdLinear * 1.2 &&
       start - lastOnsetSample >= minGapSamples
     ) {
       onsets.push((start / sampleRate) * 1000);
