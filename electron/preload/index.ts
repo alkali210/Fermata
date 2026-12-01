@@ -6,15 +6,35 @@ export interface ExportStreamOpenResult {
   targetPath: string;
 }
 
+export type OpenFileKind = 'score' | 'audio' | 'image' | 'soundfont' | 'project' | 'preset';
+
+export interface OpenedFileResult {
+  filePath: string;
+  fileName: string;
+  bytes: Uint8Array;
+}
+
 export interface FermataBridge {
   readonly platform: string;
   getP0Config(): Promise<{
     verifyReportPath: string | null;
+    uiSmokeReportPath: string | null;
     benchOutDir: string;
     appRoot: string;
+    platform: string;
   }>;
   readProjectFile(relativePath: string): Promise<Uint8Array>;
   writeJsonFile(targetPath: string, data: unknown): Promise<void>;
+  openFile(kind: OpenFileKind): Promise<OpenedFileResult | null>;
+  saveTextFile(params: {
+    kind: 'project' | 'preset';
+    defaultName: string;
+    content: string;
+  }): Promise<{ filePath: string } | null>;
+  chooseExportPath(params: {
+    container: 'mp4' | 'webm';
+    defaultName: string;
+  }): Promise<{ targetPath: string } | null>;
   exportStream: {
     open(targetPath: string): Promise<ExportStreamOpenResult>;
     write(streamId: string, chunk: Uint8Array, position: number): Promise<void>;
@@ -31,6 +51,9 @@ const api: FermataBridge = {
     ipcRenderer.invoke('fermata:read-project-file', relativePath),
   writeJsonFile: (targetPath: string, data: unknown) =>
     ipcRenderer.invoke('fermata:write-json-file', targetPath, data),
+  openFile: (kind: OpenFileKind) => ipcRenderer.invoke('fermata:open-file', kind),
+  saveTextFile: (params) => ipcRenderer.invoke('fermata:save-text-file', params),
+  chooseExportPath: (params) => ipcRenderer.invoke('fermata:choose-export-path', params),
   exportStream: {
     open: (targetPath: string) => ipcRenderer.invoke('fermata:export-open', targetPath),
     write: (streamId: string, chunk: Uint8Array, position: number) =>

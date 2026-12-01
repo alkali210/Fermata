@@ -1,8 +1,9 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, type FileFilter } from 'electron';
 import { type FileHandle, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { WindowsPlatformAdapter } from './platform/windowsAdapter';
+import type { OpenFileKind } from '../preload/index';
 
 interface ActiveExportStream {
   streamId: string;
@@ -14,7 +15,17 @@ interface ActiveExportStream {
 }
 
 const activeStreams = new Map<string, ActiveExportStream>();
+const authorizedExportPaths = new Set<string>();
 const platformAdapter = new WindowsPlatformAdapter();
+
+const FILE_FILTERS: Record<OpenFileKind, FileFilter[]> = {
+  score: [{ name: 'MusicXML Scores', extensions: ['musicxml', 'xml', 'mxl'] }],
+  audio: [{ name: 'Audio Files', extensions: ['wav', 'mp3', 'flac', 'ogg', 'm4a'] }],
+  image: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+  soundfont: [{ name: 'SoundFont 2', extensions: ['sf2'] }],
+  project: [{ name: 'Fermata Project', extensions: ['fermata.json', 'json'] }],
+  preset: [{ name: 'Fermata Visual Preset', extensions: ['preset.json', 'json'] }],
+};
 
 function getAppRoot(): string {
   return resolve(app.getAppPath());
@@ -24,13 +35,13 @@ function getBenchOutDir(): string {
   return resolve(getAppRoot(), '.bench-out');
 }
 
-function parseVerifyReportArg(): string | null {
+function parseFlagArg(flagName: string, defaultFileName: string): string | null {
   for (const arg of process.argv) {
-    if (arg.startsWith('--p0-verify=')) {
-      return arg.slice('--p0-verify='.length) || resolve(getBenchOutDir(), 'p0-report.json');
+    if (arg.startsWith(`${flagName}=`)) {
+      return arg.slice(flagName.length + 1) || resolve(getBenchOutDir(), defaultFileName);
     }
-    if (arg === '--p0-verify') {
-      return resolve(getBenchOutDir(), 'p0-report.json');
+    if (arg === flagName) {
+      return resolve(getBenchOutDir(), defaultFileName);
     }
   }
   return null;
@@ -46,12 +57,24 @@ function resolveInsideRoot(root: string, targetPath: string): string {
   return resolved;
 }
 
-function registerIpcHandlers(verifyReportPath: string | null): void {
+function resolveAuthorizedExportTarget(benchOutDir: string, targetPath: string): string {
+  const resolved = isAbsolute(targetPath) ? resolve(targetPath) : resolve(benchOutDir, targetPath);
+  if (authorizedExportPaths.has(resolved)) {
+    return resolved;
+  }
+  return resolveInsideRoot(benchOutDir, targetPath);
+}
+
+function registerIpcHandlers(
+  verifyReportPath: string | null,
+  uiSmokeReportPath: string | null,
+): void {
   const appRoot = getAppRoot();
   const benchOutDir = getBenchOutDir();
 
   ipcMain.handle('fermata:get-p0-config', () => ({
     verifyReportPath,
+    uiSmokeReportPath,
     benchOutDir,
     appRoot,
     platform: platformAdapter.platform,
@@ -69,8 +92,71 @@ function registerIpcHandlers(verifyReportPath: string | null): void {
     await writeFile(safePath, JSON.stringify(data, null, 2), 'utf8');
   });
 
+  ipcMain.handle('fermata:open-file', async (event, kind: OpenFileKind) => {
+    const win = BrowserWindow.fromWebContents(event.sender) ?? undefined;
+    const filters = FILE_FILTERS[kind] ?? [];
+    const res = win
+      ? await dialog.showOpenDialog(win, { properties: ['openFile'], filters })
+      : await dialog.showOpenDialog({ properties: ['openFile'], filters });
+    if (res.canceled || res.filePaths.length === 0) {
+      return null;
+    }
+    const filePath = res.filePaths[0]!;
+    const buf = await readFile(filePath);
+    return {
+      filePath,
+      fileName: basename(filePath),
+      bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+    };
+  });
+
+  ipcMain.handle(
+    'fermata:save-text-file',
+    async (
+      event,
+      params: { kind: 'project' | 'preset'; defaultName: string; content: string },
+    ) => {
+      const win = BrowserWindow.fromWebContents(event.sender) ?? undefined;
+      const filters: FileFilter[] =
+        params.kind === 'project'
+          ? [{ name: 'Fermata Project', extensions: ['json'] }]
+          : [{ name: 'Fermata Visual Preset', extensions: ['json'] }];
+      const opts = {
+        defaultPath: join(platformAdapter.getDefaultExportDir(), params.defaultName),
+        filters,
+      };
+      const res = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts);
+      if (res.canceled || !res.filePath) {
+        return null;
+      }
+      const tmpPath = `${res.filePath}.tmp-${randomUUID()}`;
+      await writeFile(tmpPath, params.content, 'utf8');
+      await rename(tmpPath, res.filePath);
+      return { filePath: res.filePath };
+    },
+  );
+
+  ipcMain.handle(
+    'fermata:choose-export-path',
+    async (event, params: { container: 'mp4' | 'webm'; defaultName: string }) => {
+      const win = BrowserWindow.fromWebContents(event.sender) ?? undefined;
+      const ext = params.container;
+      const opts = {
+        defaultPath: join(platformAdapter.getDefaultExportDir(), params.defaultName),
+        filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
+      };
+      const res = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts);
+      if (res.canceled || !res.filePath) {
+        return null;
+      }
+      const resolved = resolve(res.filePath);
+      authorizedExportPaths.add(resolved);
+      return { targetPath: resolved };
+    },
+  );
+
   ipcMain.handle('fermata:export-open', async (_event, targetPath: string) => {
-    const safeTarget = resolveInsideRoot(benchOutDir, targetPath);
+    const safeTarget = resolveAuthorizedExportTarget(benchOutDir, targetPath);
     await mkdir(dirname(safeTarget), { recursive: true });
     const streamId = randomUUID();
     const tempPath = join(dirname(safeTarget), `.fermata-tmp-${streamId}.part`);
@@ -148,11 +234,11 @@ function registerIpcHandlers(verifyReportPath: string | null): void {
 
 function createMainWindow(): BrowserWindow {
   const mainWindow = new BrowserWindow({
-    width: 1440,
-    height: 920,
-    minWidth: 1024,
-    minHeight: 720,
-    backgroundColor: '#09090b',
+    width: 1520,
+    height: 940,
+    minWidth: 1120,
+    minHeight: 740,
+    backgroundColor: '#0B0D12',
     show: false,
     webPreferences: {
       preload: resolve(__dirname, '../preload/index.js'),
@@ -176,8 +262,9 @@ function createMainWindow(): BrowserWindow {
 }
 
 app.whenReady().then(() => {
-  const verifyReportPath = parseVerifyReportArg();
-  registerIpcHandlers(verifyReportPath);
+  const verifyReportPath = parseFlagArg('--p0-verify', 'p0-report.json');
+  const uiSmokeReportPath = parseFlagArg('--ui-smoke', 'ui-smoke.json');
+  registerIpcHandlers(verifyReportPath, uiSmokeReportPath);
   createMainWindow();
 
   app.on('activate', () => {
