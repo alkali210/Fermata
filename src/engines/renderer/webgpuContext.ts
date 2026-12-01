@@ -56,7 +56,9 @@ export async function initializeWebGpuContext(): Promise<WebGpuDeviceContext> {
   });
 
   device.lost.then((lostInfo) => {
-    console.error('[Fermata WebGPU] Device lost:', lostInfo.reason, lostInfo.message);
+    if (lostInfo.reason !== 'destroyed') {
+      console.error('[Fermata WebGPU] Device lost:', lostInfo.reason, lostInfo.message);
+    }
   });
 
   // Probe rgba16float render-attachment + filterable sampling support for HDR Bloom

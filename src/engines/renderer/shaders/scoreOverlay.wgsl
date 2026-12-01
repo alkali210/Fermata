@@ -71,7 +71,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
   if (uScore.hasScoreTexture != 0u) {
     let sampleUv = uScore.uvRect.xy + in.uv * uScore.uvRect.zw;
     if (sampleUv.x >= 0.0 && sampleUv.x <= 1.0 && sampleUv.y >= 0.0 && sampleUv.y <= 1.0) {
-      let texel = textureSample(scoreTexture, scoreSampler, sampleUv);
+      let texel = textureSampleLevel(scoreTexture, scoreSampler, sampleUv, 0.0);
       let texAlpha = texel.a * clamp(uScore.scoreOpacity, 0.0, 1.0);
       accumRgb = texel.rgb * texAlpha + accumRgb * (1.0 - texAlpha);
       accumAlpha = texAlpha + accumAlpha * (1.0 - texAlpha);

@@ -177,5 +177,6 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
     for (const bmp of scorePageBitmaps) bmp.close();
     bgBitmap?.close();
     renderer.destroy();
+    gpuCtx.device.destroy();
   }
 }
