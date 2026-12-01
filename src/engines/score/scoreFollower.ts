@@ -77,7 +77,10 @@ export interface ScoreFollowState {
 
 const SYSTEM_FADE_MS = 180;
 const SAME_SYSTEM_REPEAT_DROP_THRESHOLD = 0.12;
-const customTimemapRunCache = new WeakMap<NonNullable<TimelineIR['timemap']>, CursorRun[]>();
+const customTimemapRunCache = new WeakMap<
+  ScoreLayoutIndex,
+  WeakMap<NonNullable<TimelineIR['timemap']>, CursorRun[]>
+>();
 
 function parseAttr(tag: string, name: string): string | undefined {
   const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i');
@@ -637,11 +640,16 @@ function getCursorRunsForTimeline(index: ScoreLayoutIndex, timeline: TimelineIR)
   if (!tm || tm.length === 0) {
     return index.cursorRuns;
   }
-  const cached = customTimemapRunCache.get(tm);
+  let byTimemap = customTimemapRunCache.get(index);
+  const cached = byTimemap?.get(tm);
   if (cached) return cached;
 
   const built = buildCursorRuns(index.systems, index.notesById, index.notatedIdMap, tm);
-  customTimemapRunCache.set(tm, built);
+  if (!byTimemap) {
+    byTimemap = new WeakMap<NonNullable<TimelineIR['timemap']>, CursorRun[]>();
+    customTimemapRunCache.set(index, byTimemap);
+  }
+  byTimemap.set(tm, built);
   return built;
 }
 

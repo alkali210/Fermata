@@ -317,4 +317,54 @@ describe('Verovio WASM & MusicXML/MXL importer (P0 Risk #3)', () => {
       expect(useCount).toBeGreaterThanOrEqual(3);
     }
   });
+
+  it('honors direct <measure><sound tempo="..."/> child elements in global tempo integration', async () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>1</divisions>
+        <time><beats>2</beats><beat-type>4</beat-type></time>
+        <clef><sign>G</sign><line>2</line></clef>
+      </attributes>
+      <sound tempo="60"/>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note>
+      <note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note>
+    </measure>
+  </part>
+</score-partwise>`;
+
+    const res = await importer.importFromXmlString(xml, 'direct-sound-tempo.musicxml', {
+      includeVerovioTimemap: true,
+    });
+    expect(res.timelineIR.tempoMap[0]?.bpm).toBe(60);
+    expect(res.timelineIR.performanceNotes.map((n) => n.startMicros)).toEqual([0, 1_000_000]);
+  });
+
+  it('extracts MXL manifest rootfiles even when full-path has no .xml/.musicxml extension', async () => {
+    const scoreXml = `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>
+      <note><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type></note>
+    </measure>
+  </part>
+</score-partwise>`;
+    const containerXml =
+      '<?xml version="1.0" encoding="UTF-8"?><container><rootfiles><rootfile full-path="score_payload"/></rootfiles></container>';
+    const mxl = zipSync({
+      'META-INF/container.xml': strToU8(containerXml),
+      score_payload: strToU8(scoreXml),
+    });
+
+    const res = await importer.importFromBytes(mxl, 'extensionless.mxl', {
+      includeVerovioTimemap: false,
+    });
+    expect(res.scoreAsset.format).toBe('mxl');
+    expect(res.timelineIR.performanceNotes[0]?.midiPitch).toBe(64);
+  });
 });

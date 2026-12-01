@@ -96,7 +96,7 @@ function assertSafeZipPath(entryPath: string): void {
  * Inspects ZIP Central Directory metadata BEFORE inflating any entry so oversized,
  * high-entry-count, or path-traversal MXL archives are rejected prior to memory allocation.
  */
-function inspectZipCentralDirectory(bytes: Uint8Array): void {
+function inspectZipCentralDirectory(bytes: Uint8Array): string[] {
   if (bytes.byteLength < 22) {
     throw new Error('Invalid or corrupted MXL archive: truncated ZIP header');
   }
@@ -132,6 +132,7 @@ function inspectZipCentralDirectory(bytes: Uint8Array): void {
 
   let cursor = cdOffset;
   let declaredTotalBytes = 0;
+  const entryNames: string[] = [];
 
   for (let i = 0; i < totalEntries; i++) {
     if (cursor + 46 > bytes.byteLength || view.getUint32(cursor, true) !== 0x02014b50) {
@@ -147,6 +148,7 @@ function inspectZipCentralDirectory(bytes: Uint8Array): void {
     }
     const entryName = strFromU8(bytes.subarray(cursor + 46, cursor + 46 + nameLen));
     assertSafeZipPath(entryName);
+    entryNames.push(entryName);
 
     declaredTotalBytes += uncompressedSize;
     if (declaredTotalBytes > MAX_MXL_UNCOMPRESSED_BYTES) {
@@ -155,11 +157,17 @@ function inspectZipCentralDirectory(bytes: Uint8Array): void {
 
     cursor += 46 + nameLen + extraLen + commentLen;
   }
+
+  return entryNames;
 }
 
-export function extractMusicXmlFromMxl(bytes: Uint8Array): string {
-  inspectZipCentralDirectory(bytes);
-
+function streamMxlArchive(
+  bytes: Uint8Array,
+  opts: {
+    bufferPredicate: (name: string) => boolean;
+    inflateAll: boolean;
+  },
+): Map<string, Uint8Array[]> {
   const collected = new Map<string, Uint8Array[]>();
   const entryNames: string[] = [];
   let actualTotalBytes = 0;
@@ -180,9 +188,10 @@ export function extractMusicXmlFromMxl(bytes: Uint8Array): string {
       return;
     }
 
-    const shouldBuffer =
-      file.name === 'META-INF/container.xml' ||
-      (!file.name.startsWith('META-INF/') && /\.(musicxml|xml)$/i.test(file.name));
+    const shouldBuffer = opts.bufferPredicate(file.name);
+    if (!opts.inflateAll && !shouldBuffer) {
+      return;
+    }
 
     const chunks: Uint8Array[] = [];
     if (shouldBuffer) {
@@ -230,50 +239,72 @@ export function extractMusicXmlFromMxl(bytes: Uint8Array): string {
     throw new Error('MXL archive is empty');
   }
 
-  const joinChunks = (name: string): Uint8Array | undefined => {
-    const parts = collected.get(name);
-    if (!parts) return undefined;
-    const total = parts.reduce((sum, c) => sum + c.byteLength, 0);
-    const out = new Uint8Array(total);
-    let pos = 0;
-    for (const part of parts) {
-      out.set(part, pos);
-      pos += part.byteLength;
-    }
-    return out;
-  };
+  return collected;
+}
 
-  const containerBytes = joinChunks('META-INF/container.xml');
-  if (containerBytes) {
-    const containerXml = strFromU8(containerBytes);
-    const parsed = plainParser.parse(containerXml) as {
-      container?: {
-        rootfiles?: {
-          rootfile?: { 'full-path'?: string } | Array<{ 'full-path'?: string }>;
+function joinChunks(collected: Map<string, Uint8Array[]>, name: string): Uint8Array | undefined {
+  const parts = collected.get(name);
+  if (!parts) return undefined;
+  const total = parts.reduce((sum, c) => sum + c.byteLength, 0);
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for (const part of parts) {
+    out.set(part, pos);
+    pos += part.byteLength;
+  }
+  return out;
+}
+
+export function extractMusicXmlFromMxl(bytes: Uint8Array): string {
+  const centralEntries = inspectZipCentralDirectory(bytes);
+
+  let targetEntryName: string | undefined;
+  if (centralEntries.includes('META-INF/container.xml')) {
+    const containerCollected = streamMxlArchive(bytes, {
+      bufferPredicate: (n) => n === 'META-INF/container.xml',
+      inflateAll: false,
+    });
+    const containerBytes = joinChunks(containerCollected, 'META-INF/container.xml');
+    if (containerBytes) {
+      const containerXml = strFromU8(containerBytes);
+      const parsed = plainParser.parse(containerXml) as {
+        container?: {
+          rootfiles?: {
+            rootfile?: { 'full-path'?: string } | Array<{ 'full-path'?: string }>;
+          };
         };
       };
-    };
-    const rootfileNode = parsed.container?.rootfiles?.rootfile;
-    const firstRoot = Array.isArray(rootfileNode) ? rootfileNode[0] : rootfileNode;
-    const fullPath = firstRoot?.['full-path'];
-    if (fullPath) {
-      assertSafeZipPath(fullPath);
-      const rootBytes = joinChunks(fullPath);
-      if (!rootBytes) {
-        throw new Error(`MXL container rootfile "${fullPath}" not found in archive`);
+      const rootfileNode = parsed.container?.rootfiles?.rootfile;
+      const firstRoot = Array.isArray(rootfileNode) ? rootfileNode[0] : rootfileNode;
+      const fullPath = firstRoot?.['full-path'];
+      if (fullPath) {
+        assertSafeZipPath(fullPath);
+        if (!centralEntries.includes(fullPath)) {
+          throw new Error(`MXL container rootfile "${fullPath}" not found in archive`);
+        }
+        targetEntryName = fullPath;
       }
-      return strFromU8(rootBytes);
     }
   }
 
-  const fallbackName = entryNames.find(
-    (n) => !n.startsWith('META-INF/') && /\.(musicxml|xml)$/i.test(n),
-  );
-  const fallbackBytes = fallbackName ? joinChunks(fallbackName) : undefined;
-  if (!fallbackBytes) {
+  if (!targetEntryName) {
+    targetEntryName = centralEntries.find(
+      (n) => !n.startsWith('META-INF/') && /\.(musicxml|xml)$/i.test(n),
+    );
+  }
+  if (!targetEntryName) {
     throw new Error('No MusicXML document found inside MXL archive');
   }
-  return strFromU8(fallbackBytes);
+
+  const extracted = streamMxlArchive(bytes, {
+    bufferPredicate: (n) => n === targetEntryName,
+    inflateAll: true,
+  });
+  const targetBytes = joinChunks(extracted, targetEntryName);
+  if (!targetBytes) {
+    throw new Error(`MXL container rootfile "${targetEntryName}" not found in archive`);
+  }
+  return strFromU8(targetBytes);
 }
 
 const STEP_TO_SEMITONE: Record<string, number> = {
@@ -505,6 +536,19 @@ function buildGlobalTempoIntegrator(
       const stepStartBeat = stepStartBeats[stepIdx]!;
       let cursorDivs = 0;
 
+      const recordTempoFromSound = (soundNode: OrderedXmlNode | undefined, beat: number) => {
+        const tempoAttr = soundNode ? attrOf(soundNode, 'tempo') : undefined;
+        if (!tempoAttr) return;
+        const bpm = Number.parseFloat(tempoAttr);
+        if (Number.isFinite(bpm) && bpm > 0) {
+          rawTempoMarks.push({
+            beat,
+            partOrder: partIdx,
+            bpm,
+          });
+        }
+      };
+
       for (const item of mChildren) {
         const tag = tagNameOf(item);
         if (!tag) continue;
@@ -516,18 +560,14 @@ function buildGlobalTempoIntegrator(
             if (Number.isFinite(parsed) && parsed > 0) divisions = parsed;
           }
         } else if (tag === 'direction') {
-          const soundNode = findChild(inner, 'sound');
-          const tempoAttr = soundNode ? attrOf(soundNode, 'tempo') : undefined;
-          if (tempoAttr) {
-            const bpm = Number.parseFloat(tempoAttr);
-            if (Number.isFinite(bpm) && bpm > 0) {
-              rawTempoMarks.push({
-                beat: stepStartBeat + cursorDivs / divisions,
-                partOrder: partIdx,
-                bpm,
-              });
-            }
-          }
+          const offsetText = textOf(inner, 'offset');
+          const offsetDivs = offsetText ? Number.parseFloat(offsetText) || 0 : 0;
+          recordTempoFromSound(
+            findChild(inner, 'sound'),
+            stepStartBeat + Math.max(0, cursorDivs + offsetDivs) / divisions,
+          );
+        } else if (tag === 'sound') {
+          recordTempoFromSound(item, stepStartBeat + cursorDivs / divisions);
         } else if (tag === 'backup') {
           const d = Number.parseFloat(textOf(inner, 'duration') ?? '0');
           if (Number.isFinite(d) && d > 0) cursorDivs = Math.max(0, cursorDivs - d);
@@ -722,6 +762,14 @@ export function parseMusicXmlToTimeline(
           const staveCount = stavesText ? Number.parseInt(stavesText, 10) : 1;
           for (let s = 1; s <= Math.max(1, staveCount); s++) {
             ensureTrack(partId, partIdx, s);
+          }
+        } else if (tag === 'sound') {
+          const dynAttr = attrOf(item, 'dynamics');
+          if (dynAttr) {
+            const dyn = Number.parseFloat(dynAttr);
+            if (Number.isFinite(dyn)) {
+              currentDynamics = Math.max(1, Math.min(127, Math.round((dyn / 100) * 90)));
+            }
           }
         } else if (tag === 'direction') {
           const soundNode = findChild(inner, 'sound');

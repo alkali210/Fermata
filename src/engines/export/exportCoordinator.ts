@@ -60,6 +60,80 @@ export async function rasterizeImageBytesToBitmap(bytes: Uint8Array): Promise<Im
   return await createImageBitmap(blob);
 }
 
+export interface ClosableBitmap {
+  width: number;
+  height: number;
+  close(): void;
+}
+
+/**
+ * Bounded LRU bitmap cache that closes evicted ImageBitmaps promptly so
+ * long 4K exports with many system transitions never retain every page/system in memory.
+ */
+export class BoundedBitmapCache<K = number, T extends ClosableBitmap = ImageBitmap> {
+  private readonly entries = new Map<K, { bitmap: T; bytes: number }>();
+  private totalBytes = 0;
+
+  constructor(
+    private readonly maxEntries = 4,
+    private readonly maxBytes = 48 * 1024 * 1024,
+  ) {}
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  get residentBytes(): number {
+    return this.totalBytes;
+  }
+
+  has(key: K): boolean {
+    return this.entries.has(key);
+  }
+
+  get(key: K): T | undefined {
+    const existing = this.entries.get(key);
+    if (!existing) return undefined;
+    this.entries.delete(key);
+    this.entries.set(key, existing);
+    return existing.bitmap;
+  }
+
+  set(key: K, bitmap: T): void {
+    const bytes = Math.max(1, Math.round(bitmap.width) * Math.round(bitmap.height) * 4);
+    const existing = this.entries.get(key);
+    if (existing) {
+      this.totalBytes -= existing.bytes;
+      if (existing.bitmap !== bitmap) {
+        existing.bitmap.close();
+      }
+      this.entries.delete(key);
+    }
+
+    while (
+      this.entries.size > 0 &&
+      (this.entries.size >= this.maxEntries || this.totalBytes + bytes > this.maxBytes)
+    ) {
+      const oldestKey = this.entries.keys().next().value as K;
+      const oldest = this.entries.get(oldestKey)!;
+      this.entries.delete(oldestKey);
+      this.totalBytes -= oldest.bytes;
+      oldest.bitmap.close();
+    }
+
+    this.entries.set(key, { bitmap, bytes });
+    this.totalBytes += bytes;
+  }
+
+  clear(): void {
+    for (const entry of this.entries.values()) {
+      entry.bitmap.close();
+    }
+    this.entries.clear();
+    this.totalBytes = 0;
+  }
+}
+
 export interface RunFrozenExportParams {
   project: ProjectDocument;
   timeline: TimelineIR;
@@ -116,7 +190,7 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
   let vrvResult: VerovioRenderResult | null = null;
   let bgBitmap: ImageBitmap | null = null;
   let scoreLayoutIndex: ScoreLayoutIndex | null = null;
-  const systemBitmaps = new Map<number, ImageBitmap>();
+  const systemBitmaps = new BoundedBitmapCache<number, ImageBitmap>(4, 48 * 1024 * 1024);
   const systemBitmapMaxWidth = Math.max(1280, Math.min(4096, width));
 
   const ensureExportSystemBitmap = async (sysIdx: number): Promise<ImageBitmap | null> => {
@@ -164,6 +238,8 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
       bgBitmap = await rasterizeImageBytesToBitmap(params.backgroundImageBytes);
       throwIfExportAborted(params.signal);
       renderer.setBackgroundImageBitmap(bgBitmap);
+      bgBitmap.close();
+      bgBitmap = null;
     }
 
     const particleState = createParticleSystemState(snapshotProject.visual.particles.seed);
@@ -213,7 +289,6 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
       },
     });
   } finally {
-    for (const bmp of systemBitmaps.values()) bmp.close();
     systemBitmaps.clear();
     bgBitmap?.close();
     renderer.destroy();

@@ -206,26 +206,46 @@ export class PlaybackAudioEngine {
     return this.externalPcm ?? undefined;
   }
 
-  async decodeExternalAudio(bytes: Uint8Array): Promise<{ durationSeconds: number }> {
+  async decodeAudioToPrepared(
+    bytes: Uint8Array,
+  ): Promise<{ buffer: AudioBuffer; pcm: StereoPcmData; durationSeconds: number }> {
     const ctx = this.ensureContext();
     const copy = bytes.slice().buffer;
     const decoded = await ctx.decodeAudioData(copy);
-    this.externalBuffer = decoded;
-
     const ch0 = decoded.getChannelData(0);
     const ch1 = decoded.numberOfChannels > 1 ? decoded.getChannelData(1) : ch0;
-    this.externalPcm = {
-      sampleRate: decoded.sampleRate,
-      channels: [new Float32Array(ch0), new Float32Array(ch1)],
+    return {
+      buffer: decoded,
+      pcm: {
+        sampleRate: decoded.sampleRate,
+        channels: [new Float32Array(ch0), new Float32Array(ch1)],
+      },
+      durationSeconds: decoded.duration,
     };
-    return { durationSeconds: decoded.duration };
+  }
+
+  setPreparedExternalAudio(
+    prepared: { buffer: AudioBuffer; pcm: StereoPcmData } | null,
+  ): void {
+    this.playRequestId++;
+    this.isPendingPlayStart = false;
+    if (prepared) {
+      this.externalBuffer = prepared.buffer;
+      this.externalPcm = prepared.pcm;
+    } else {
+      this.externalBuffer = null;
+      this.externalPcm = null;
+    }
+  }
+
+  async decodeExternalAudio(bytes: Uint8Array): Promise<{ durationSeconds: number }> {
+    const prepared = await this.decodeAudioToPrepared(bytes);
+    this.setPreparedExternalAudio(prepared);
+    return { durationSeconds: prepared.durationSeconds };
   }
 
   clearExternalAudio(): void {
-    this.playRequestId++;
-    this.isPendingPlayStart = false;
-    this.externalBuffer = null;
-    this.externalPcm = null;
+    this.setPreparedExternalAudio(null);
   }
 
   async ensureSynthBuffer(
@@ -275,23 +295,32 @@ export class PlaybackAudioEngine {
     }
 
     this.isPendingPlayStart = true;
-    const ctx = this.ensureContext();
-    if (ctx.state === 'suspended') {
-      await ctx.resume();
-    }
-    if (requestId !== this.playRequestId) {
-      return;
-    }
-
+    let ctx: AudioContext;
     let bufferToPlay: AudioBuffer | null = null;
     let offsetMs = 0;
 
-    if (audioConfig.source === 'external') {
-      bufferToPlay = this.externalBuffer;
-      offsetMs = audioConfig.audioOffsetMs;
-    } else {
-      bufferToPlay = await this.ensureSynthBuffer(timeline, soundBankBuffer, synthCacheKey);
-      offsetMs = 0;
+    try {
+      ctx = this.ensureContext();
+      if (ctx.state === 'suspended') {
+        await ctx.resume();
+      }
+      if (requestId !== this.playRequestId) {
+        return;
+      }
+
+      if (audioConfig.source === 'external') {
+        bufferToPlay = this.externalBuffer;
+        offsetMs = audioConfig.audioOffsetMs;
+      } else {
+        bufferToPlay = await this.ensureSynthBuffer(timeline, soundBankBuffer, synthCacheKey);
+        offsetMs = 0;
+      }
+    } catch (err) {
+      if (requestId !== this.playRequestId) {
+        return;
+      }
+      this.isPendingPlayStart = false;
+      throw err;
     }
 
     if (requestId !== this.playRequestId) {

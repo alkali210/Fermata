@@ -22,6 +22,10 @@ const MAX_UNDO_HISTORY = 50;
 const importer = new MusicXmlImporter();
 export const sharedAudioEngine = new PlaybackAudioEngine();
 
+let playActionSeq = 0;
+let documentLoadSeq = 0;
+let verovioRenderSeq = 0;
+
 export interface ProjectStoreState {
   project: ProjectDocument;
   timeline: TimelineIR | null;
@@ -153,13 +157,15 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
   exportAbortController: null,
 
   loadScoreBytes: async (bytes, fileName, filePath) => {
+    const loadSeq = ++documentLoadSeq;
+    verovioRenderSeq++;
     set({ scoreError: null, assetWarnings: [] });
     try {
-      get().pausePlayback();
       const imported = await importer.importFromBytes(bytes, fileName, {
         includeVerovioTimemap: true,
         preferEncodedBreaks: get().project.visual.score.preferEncodedSystemBreaks,
       });
+      if (loadSeq !== documentLoadSeq) return;
 
       const currentProj = get().project;
       const nextProj: ProjectDocument = {
@@ -195,8 +201,11 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           highlightColor: nextProj.visual.score.highlightColorHex,
         },
       });
+      if (loadSeq !== documentLoadSeq) return;
       const layoutIndex = buildScoreLayoutIndex(vrv);
 
+      playActionSeq++;
+      sharedAudioEngine.pause();
       sharedAudioEngine.invalidateSynthCache();
       set((s) => ({
         project: nextProj,
@@ -204,6 +213,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         scoreAsset: imported.scoreAsset,
         verovioResult: vrv,
         scoreLayoutIndex: layoutIndex,
+        isPlaying: false,
         currentMicros: 0,
         previewSeekNonce: s.previewSeekNonce + 1,
         scoreBitmapVersion: s.scoreBitmapVersion + 1,
@@ -211,6 +221,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         future: [],
       }));
     } catch (err) {
+      if (loadSeq !== documentLoadSeq) return;
       set({ scoreError: (err as Error).message });
     }
   },
@@ -223,6 +234,8 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
   rerenderVerovioScore: async () => {
     const { scoreAsset, project } = get();
     if (!scoreAsset?.rawXml) return;
+    const renderSeq = ++verovioRenderSeq;
+    const capturedDocLoadSeq = documentLoadSeq;
     try {
       const pageWidth = project.export.height > project.export.width ? 1200 : 1850;
       const vrv = await renderScoreWithVerovio(scoreAsset.rawXml, {
@@ -234,6 +247,9 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           highlightColor: project.visual.score.highlightColorHex,
         },
       });
+      if (renderSeq !== verovioRenderSeq || capturedDocLoadSeq !== documentLoadSeq) {
+        return;
+      }
       const layoutIndex = buildScoreLayoutIndex(vrv);
       set((s) => ({
         verovioResult: vrv,
@@ -241,6 +257,9 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         scoreBitmapVersion: s.scoreBitmapVersion + 1,
       }));
     } catch (err) {
+      if (renderSeq !== verovioRenderSeq || capturedDocLoadSeq !== documentLoadSeq) {
+        return;
+      }
       set({ scoreError: (err as Error).message });
     }
   },
@@ -257,7 +276,8 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
   },
 
   setProjectDocument: async (doc) => {
-    set({ scoreError: null, audioError: null, assetWarnings: [] });
+    const loadSeq = ++documentLoadSeq;
+    verovioRenderSeq++;
     try {
       let imported: Awaited<ReturnType<MusicXmlImporter['importFromBytes']>> | null = null;
       let vrv: VerovioRenderResult | null = null;
@@ -277,6 +297,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           );
         } else if ('sourcePath' in doc.score && doc.score.sourcePath) {
           const scoreFile = await window.fermata?.readAuthorizedFile(doc.score.sourcePath);
+          if (loadSeq !== documentLoadSeq) return;
           if (!scoreFile || !scoreFile.ok) {
             throw new Error(scoreFile?.error ?? `Unable to read score file: ${doc.score.fileName}`);
           }
@@ -294,6 +315,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
             },
           );
         }
+        if (loadSeq !== documentLoadSeq) return;
 
         if (imported?.scoreAsset.rawXml) {
           const pageWidth = doc.export.height > doc.export.width ? 1200 : 1850;
@@ -306,24 +328,23 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
               highlightColor: doc.visual.score.highlightColorHex,
             },
           });
+          if (loadSeq !== documentLoadSeq) return;
           layoutIndex = buildScoreLayoutIndex(vrv);
         }
       }
 
-      // Restore referenced external assets cleanly after score parsing succeeds
+      // Prepare referenced assets into locals without mutating live playback/store until commit
       const warnings: string[] = [];
       let nextSoundFontBuffer: ArrayBuffer | null = null;
       let nextSoundFontName = 'Built-in CC0 Piano SF2';
       let nextExternalAudioName: string | null = null;
+      let preparedExternalAudio: Awaited<ReturnType<PlaybackAudioEngine['decodeAudioToPrepared']>> | null = null;
       let nextBgBytes: Uint8Array | null = null;
       let nextBgName: string | null = null;
 
-      get().pausePlayback();
-      sharedAudioEngine.invalidateSynthCache();
-      sharedAudioEngine.clearExternalAudio();
-
       if (doc.audio.soundFontPath) {
         const res = await window.fermata?.readAuthorizedFile(doc.audio.soundFontPath);
+        if (loadSeq !== documentLoadSeq) return;
         if (res && res.ok) {
           nextSoundFontBuffer = new Uint8Array(res.bytes).slice().buffer;
           nextSoundFontName = res.fileName;
@@ -336,11 +357,14 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
 
       if (doc.audio.externalAudioPath) {
         const res = await window.fermata?.readAuthorizedFile(doc.audio.externalAudioPath);
+        if (loadSeq !== documentLoadSeq) return;
         if (res && res.ok) {
           try {
-            await sharedAudioEngine.decodeExternalAudio(new Uint8Array(res.bytes));
+            preparedExternalAudio = await sharedAudioEngine.decodeAudioToPrepared(new Uint8Array(res.bytes));
+            if (loadSeq !== documentLoadSeq) return;
             nextExternalAudioName = res.fileName;
           } catch (err) {
+            if (loadSeq !== documentLoadSeq) return;
             warnings.push(
               `External audio "${doc.audio.externalAudioPath}" failed to decode: ${(err as Error).message}`,
             );
@@ -352,17 +376,31 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         }
       }
 
-      if (doc.visual.background.kind === 'image' && doc.visual.background.sourcePath) {
-        const res = await window.fermata?.readAuthorizedFile(doc.visual.background.sourcePath);
-        if (res && res.ok) {
-          nextBgBytes = new Uint8Array(res.bytes);
-          nextBgName = res.fileName;
-        } else {
-          warnings.push(
-            `Background image "${doc.visual.background.sourcePath}" could not be reloaded (${res?.error ?? 'missing'}).`,
-          );
+      if (doc.visual.background.kind === 'image') {
+        if (doc.visual.background.bytesBase64) {
+          try {
+            nextBgBytes = decodeBase64ToBytes(doc.visual.background.bytesBase64);
+            nextBgName = doc.visual.background.sourcePath || 'Background image';
+          } catch (err) {
+            warnings.push(
+              `Embedded background image failed to decode: ${(err as Error).message}`,
+            );
+          }
+        } else if (doc.visual.background.sourcePath) {
+          const res = await window.fermata?.readAuthorizedFile(doc.visual.background.sourcePath);
+          if (loadSeq !== documentLoadSeq) return;
+          if (res && res.ok) {
+            nextBgBytes = new Uint8Array(res.bytes);
+            nextBgName = res.fileName;
+          } else {
+            warnings.push(
+              `Background image "${doc.visual.background.sourcePath}" could not be reloaded (${res?.error ?? 'missing'}).`,
+            );
+          }
         }
       }
+
+      if (loadSeq !== documentLoadSeq) return;
 
       const nextDoc: ProjectDocument = {
         ...doc,
@@ -373,6 +411,12 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
               ? structuredClone(imported.timelineIR.tracks)
               : [],
       };
+
+      // Atomically replace audio engine state and store state only when this request is still current
+      playActionSeq++;
+      sharedAudioEngine.pause();
+      sharedAudioEngine.invalidateSynthCache();
+      sharedAudioEngine.setPreparedExternalAudio(preparedExternalAudio);
 
       set((s) => ({
         project: nextDoc,
@@ -385,6 +429,8 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         externalAudioName: nextExternalAudioName,
         backgroundImageBytes: nextBgBytes,
         backgroundImageName: nextBgName,
+        scoreError: null,
+        audioError: null,
         assetWarnings: warnings,
         isPlaying: false,
         past: [],
@@ -395,6 +441,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         previewSeekNonce: s.previewSeekNonce + 1,
       }));
     } catch (err) {
+      if (loadSeq !== documentLoadSeq) return;
       set({ scoreError: `Failed to open project: ${(err as Error).message}` });
     }
   },
@@ -526,7 +573,8 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     get().updateProject((draft) => {
       draft.visual.background = {
         kind: 'image',
-        sourcePath: filePath ?? name,
+        sourcePath: filePath || name,
+        ...(filePath ? {} : { bytesBase64: encodeBytesToBase64(bytes) }),
         fit: 'cover',
         dimOpacity: 0.35,
         blurPx: 0,
@@ -540,6 +588,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     const effective = getEffectiveTimeline(timeline, project);
     if (!effective) return;
 
+    const reqSeq = ++playActionSeq;
     const currentPos = sharedAudioEngine.pause();
     set({ currentMicros: currentPos, audioError: null });
     try {
@@ -551,6 +600,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         synthCacheKey: computeSynthCacheKey(project, soundFontName),
       });
     } catch (err) {
+      if (reqSeq !== playActionSeq) return;
       sharedAudioEngine.pause();
       set({
         isPlaying: false,
@@ -565,11 +615,13 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     if (!effective) return;
 
     if (isPlaying) {
+      playActionSeq++;
       const stoppedAt = sharedAudioEngine.pause();
       set({ isPlaying: false, currentMicros: stoppedAt });
       return;
     }
 
+    const reqSeq = ++playActionSeq;
     const startUs = currentMicros >= effective.durationMicros ? 0 : currentMicros;
     set({ isPlaying: true, currentMicros: startUs, audioError: null });
     try {
@@ -581,6 +633,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         synthCacheKey: computeSynthCacheKey(project, soundFontName),
       });
     } catch (err) {
+      if (reqSeq !== playActionSeq) return;
       sharedAudioEngine.pause();
       set({
         isPlaying: false,
@@ -592,6 +645,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
 
   pausePlayback: () => {
     if (!get().isPlaying) return;
+    playActionSeq++;
     const pos = sharedAudioEngine.pause();
     set({ isPlaying: false, currentMicros: pos });
   },
@@ -600,6 +654,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     const { isPlaying, timeline, project } = get();
     const clamped = Math.max(0, Math.min(timeline?.durationMicros ?? 0, Math.round(micros)));
     if (isPlaying) {
+      playActionSeq++;
       sharedAudioEngine.pause();
       set((s) => ({
         isPlaying: false,

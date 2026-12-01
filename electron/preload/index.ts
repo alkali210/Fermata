@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
 export interface ExportStreamOpenResult {
   streamId: string;
@@ -30,6 +30,7 @@ export interface FermataBridge {
   readProjectFile(relativePath: string): Promise<Uint8Array>;
   writeJsonFile(targetPath: string, data: unknown): Promise<void>;
   openFile(kind: OpenFileKind): Promise<OpenedFileResult | null>;
+  getPathForFile(file: File): string;
   readAuthorizedFile(filePath: string): Promise<AuthorizedReadResult>;
   saveTextFile(params: {
     kind: 'project' | 'preset';
@@ -57,6 +58,13 @@ const api: FermataBridge = {
   writeJsonFile: (targetPath: string, data: unknown) =>
     ipcRenderer.invoke('fermata:write-json-file', targetPath, data),
   openFile: (kind: OpenFileKind) => ipcRenderer.invoke('fermata:open-file', kind),
+  getPathForFile: (file: File) => {
+    try {
+      return webUtils.getPathForFile(file) || '';
+    } catch {
+      return '';
+    }
+  },
   readAuthorizedFile: (filePath: string) =>
     ipcRenderer.invoke('fermata:read-authorized-file', filePath),
   saveTextFile: (params) => ipcRenderer.invoke('fermata:save-text-file', params),

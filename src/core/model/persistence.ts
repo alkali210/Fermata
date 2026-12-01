@@ -174,9 +174,11 @@ function validateBackground(raw: unknown, path: string): BackgroundConfig {
     if (fit !== 'cover' && fit !== 'contain') {
       throw new Error(`Invalid field "${path}.fit": expected "cover" or "contain"`);
     }
+    const bytesBase64 = expectOptionalString(obj['bytesBase64'], `${path}.bytesBase64`);
     return {
       kind: 'image',
       sourcePath: expectString(obj['sourcePath'], `${path}.sourcePath`),
+      ...(bytesBase64 !== undefined ? { bytesBase64 } : {}),
       fit,
       dimOpacity: expectNumber(obj['dimOpacity'] ?? 0.3, `${path}.dimOpacity`, { min: 0, max: 1 }),
       blurPx: expectNumber(obj['blurPx'] ?? 0, `${path}.blurPx`, { min: 0, max: 64 }),

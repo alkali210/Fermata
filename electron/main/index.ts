@@ -3,6 +3,7 @@ import { type FileHandle, mkdir, open, readFile, rename, rm, writeFile } from 'n
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { WindowsPlatformAdapter } from './platform/windowsAdapter';
+import { ProjectAssetAuthorizer } from './assetAuth';
 import type { OpenFileKind } from '../preload/index';
 
 interface ActiveExportStream {
@@ -16,45 +17,32 @@ interface ActiveExportStream {
 
 const activeStreams = new Map<string, ActiveExportStream>();
 const authorizedExportPaths = new Set<string>();
-const authorizedReadPaths = new Set<string>();
 const platformAdapter = new WindowsPlatformAdapter();
 let activeMainWindow: BrowserWindow | null = null;
+
+const assetAuthorizer = new ProjectAssetAuthorizer({
+  confirmExternalAssets: async (projectFilePath, externalAssets) => {
+    const win = activeMainWindow ?? undefined;
+    const assetList = externalAssets.map((a) => `• [${a.kind}] ${a.resolvedPath}`).join('\n');
+    const opts: Electron.MessageBoxOptions = {
+      type: 'warning',
+      title: 'Allow external project assets?',
+      message: `Project "${basename(projectFilePath)}" references files outside its folder.`,
+      detail: `Only allow reading these paths if you trust this project file:\n\n${assetList}`,
+      buttons: ['Deny', 'Allow'],
+      defaultId: 0,
+      cancelId: 0,
+    };
+    const res = win
+      ? await dialog.showMessageBox(win, opts)
+      : await dialog.showMessageBox(opts);
+    return res.response === 1;
+  },
+});
 
 function assertAuthorizedSender(event: IpcMainInvokeEvent): void {
   if (!activeMainWindow || event.sender !== activeMainWindow.webContents) {
     throw new Error('Unauthorized IPC sender');
-  }
-}
-
-function authorizeProjectReferencedAssets(projectFilePath: string, rawJson: string): void {
-  try {
-    const parsed = JSON.parse(rawJson) as Record<string, unknown> | null;
-    if (!parsed || typeof parsed !== 'object') return;
-    const baseDir = dirname(projectFilePath);
-    const registerMaybePath = (candidate: unknown) => {
-      if (typeof candidate !== 'string' || candidate.trim().length === 0) return;
-      const resolved = isAbsolute(candidate) ? resolve(candidate) : resolve(baseDir, candidate);
-      authorizedReadPaths.add(resolved);
-    };
-
-    const audio = parsed['audio'] as Record<string, unknown> | undefined;
-    if (audio && typeof audio === 'object') {
-      registerMaybePath(audio['soundFontPath']);
-      registerMaybePath(audio['externalAudioPath']);
-    }
-
-    const visual = parsed['visual'] as Record<string, unknown> | undefined;
-    const bg = visual?.['background'] as Record<string, unknown> | undefined;
-    if (bg && typeof bg === 'object' && bg['kind'] === 'image') {
-      registerMaybePath(bg['sourcePath']);
-    }
-
-    const score = parsed['score'] as Record<string, unknown> | undefined;
-    if (score && typeof score === 'object') {
-      registerMaybePath(score['sourcePath']);
-    }
-  } catch {
-    // Project JSON validation errors will be surfaced nicely in the renderer
   }
 }
 
@@ -157,9 +145,9 @@ function registerIpcHandlers(
     }
     const filePath = resolve(res.filePaths[0]!);
     const buf = await readFile(filePath);
-    authorizedReadPaths.add(filePath);
+    assetAuthorizer.authorizeUserPickedPath(filePath);
     if (kind === 'project') {
-      authorizeProjectReferencedAssets(filePath, buf.toString('utf8'));
+      await assetAuthorizer.activateProject(filePath, buf.toString('utf8'));
     }
     return {
       filePath,
@@ -173,30 +161,30 @@ function registerIpcHandlers(
     if (typeof requestedPath !== 'string' || requestedPath.trim().length === 0) {
       return { ok: false, filePath: '', missing: false, error: 'Invalid file path' };
     }
-    const resolved = resolve(requestedPath);
-    if (!authorizedReadPaths.has(resolved)) {
+    const auth = await assetAuthorizer.resolveAuthorizedRead(requestedPath);
+    if (!auth.ok) {
       return {
         ok: false,
-        filePath: resolved,
+        filePath: auth.resolvedPath,
         missing: false,
-        error: 'Path is not authorized (re-import file from disk to grant access)',
+        error: auth.error,
       };
     }
     try {
-      const buf = await readFile(resolved);
+      const buf = await readFile(auth.resolvedPath);
       return {
         ok: true,
-        filePath: resolved,
-        fileName: basename(resolved),
+        filePath: auth.resolvedPath,
+        fileName: basename(auth.resolvedPath),
         bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
       };
     } catch (err) {
       const missing = (err as NodeJS.ErrnoException)?.code === 'ENOENT';
       return {
         ok: false,
-        filePath: resolved,
+        filePath: auth.resolvedPath,
         missing,
-        error: missing ? `Missing asset file: ${basename(resolved)}` : (err as Error).message,
+        error: missing ? `Missing asset file: ${basename(auth.resolvedPath)}` : (err as Error).message,
       };
     }
   });
@@ -225,10 +213,7 @@ function registerIpcHandlers(
       await writeFile(tmpPath, params.content, 'utf8');
       await rename(tmpPath, res.filePath);
       const resolvedSave = resolve(res.filePath);
-      authorizedReadPaths.add(resolvedSave);
-      if (params.kind === 'project') {
-        authorizeProjectReferencedAssets(resolvedSave, params.content);
-      }
+      assetAuthorizer.authorizeUserPickedPath(resolvedSave);
       return { filePath: resolvedSave };
     },
   );

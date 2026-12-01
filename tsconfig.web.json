@@ -29,6 +29,7 @@
     "src/engines/**/*.ts",
     "src/renderer/**/*.ts",
     "src/renderer/**/*.tsx",
-    "electron/preload/**/*.d.ts"
+    "electron/preload/**/*.d.ts",
+    "tests/renderer/**/*.ts"
   ]
 }

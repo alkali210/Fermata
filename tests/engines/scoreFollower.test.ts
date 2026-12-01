@@ -141,4 +141,41 @@ describe('Score follower & bounding-box index (SCO-05)', () => {
     expect(fadeStart.systemFadeAlpha).toBeLessThan(0.5);
     expect(fadeEnd.systemFadeAlpha).toBe(1);
   });
+
+  it('invalidates cursor run cache across landscape/portrait relayouts sharing the same timemap', async () => {
+    const demoSource = await readFile(resolve(process.cwd(), 'src/renderer/demo/demoScore.ts'), 'utf8');
+    const demoXml = demoSource.match(/export const DEMO_PIANO_MUSICXML = `([\s\S]*?)`;/)![1]!;
+    const importer = new MusicXmlImporter();
+    const res = await importer.importFromBytes(new TextEncoder().encode(demoXml), 'demo.musicxml', {
+      includeVerovioTimemap: true,
+      preferEncodedBreaks: false,
+    });
+
+    const landscapeVrv = await renderScoreWithVerovio(demoXml, {
+      preferEncodedBreaks: false,
+      pageWidth: 1850,
+      scale: 48,
+    });
+    const portraitVrv = await renderScoreWithVerovio(demoXml, {
+      preferEncodedBreaks: false,
+      pageWidth: 1200,
+      scale: 48,
+    });
+
+    const landscapeIdx = buildScoreLayoutIndex(landscapeVrv);
+    const portraitIdx = buildScoreLayoutIndex(portraitVrv);
+    expect(portraitIdx.systems.length).toBeGreaterThan(landscapeIdx.systems.length);
+
+    // Evaluate landscape first with res.timelineIR (which populates the cache for that timemap object),
+    // then evaluate portrait with the exact same timeline object: portrait MUST use its own system layout!
+    const probeUs = 4_286_000;
+    const landscapeState = evaluateScoreStateAt(landscapeIdx, res.timelineIR, probeUs, false);
+    const portraitState = evaluateScoreStateAt(portraitIdx, res.timelineIR, probeUs, false);
+    const freshPortraitIdx = buildScoreLayoutIndex(portraitVrv);
+    const expectedPortraitState = evaluateScoreStateAt(freshPortraitIdx, res.timelineIR, probeUs, false);
+
+    expect(landscapeState.currentSystemIndex).toBe(0);
+    expect(portraitState.currentSystemIndex).toBe(expectedPortraitState.currentSystemIndex);
+    expect(portraitState.currentSystemIndex).toBeGreaterThan(landscapeState.currentSystemIndex);
+  });
 });

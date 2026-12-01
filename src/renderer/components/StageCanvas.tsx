@@ -318,17 +318,18 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
     setIsDragging(false);
     const file = e.dataTransfer.files[0];
     if (!file) return;
+    const droppedPath = window.fermata?.getPathForFile?.(file) || undefined;
     const buf = new Uint8Array(await file.arrayBuffer());
     const lower = file.name.toLowerCase();
     if (lower.endsWith('.musicxml') || lower.endsWith('.xml') || lower.endsWith('.mxl')) {
-      await loadScoreBytes(buf, file.name);
+      await loadScoreBytes(buf, file.name, droppedPath);
     } else if (
       lower.endsWith('.png') ||
       lower.endsWith('.jpg') ||
       lower.endsWith('.jpeg') ||
       lower.endsWith('.webp')
     ) {
-      loadBackgroundImageBytes(buf, file.name);
+      loadBackgroundImageBytes(buf, file.name, droppedPath);
     }
   };
 

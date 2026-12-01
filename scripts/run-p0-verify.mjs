@@ -1,11 +1,14 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 const ROOT = process.cwd();
 const ELECTRON_EXE = resolve(ROOT, 'node_modules/electron/dist/electron.exe');
-const REPORT_REL = '.bench-out/p0-report.json';
-const REPORT_ABS = resolve(ROOT, REPORT_REL);
+const REPORT_ABS = resolve(
+  ROOT,
+  `.bench-out/p0-report-${Date.now()}-${randomUUID().slice(0, 8)}.json`,
+);
 
 async function verifyBinaryContainer(filePath, container) {
   const s = await stat(filePath);
@@ -29,6 +32,18 @@ async function main() {
     child.on('error', rejectExit);
     child.on('close', (code) => resolveExit(code ?? 1));
   });
+
+  if (exitCode !== 0) {
+    let diag = '';
+    try {
+      const errReport = JSON.parse(await readFile(REPORT_ABS, 'utf8'));
+      if (errReport?.error) diag = ` (${errReport.error})`;
+    } catch {
+      // Electron exited before writing report for this run
+    }
+    console.error(`Electron exited with code ${exitCode}${diag}; aborting P0 verification.`);
+    process.exit(exitCode);
+  }
 
   const reportRaw = await readFile(REPORT_ABS, 'utf8');
   const report = JSON.parse(reportRaw);
