@@ -1,0 +1,313 @@
+import type { AudioConfig } from '@core/model/project';
+import type { TimelineIR } from '@core/model/timeline';
+import { renderTimelineOfflinePcm } from './spessaEngine';
+
+export interface StereoPcmData {
+  sampleRate: number;
+  channels: [Float32Array, Float32Array];
+}
+
+/**
+ * Slices and time-shifts stereo PCM according to trim bounds and `offsetMs`.
+ * Positive `offsetMs` delays audio relative to composition time t=0;
+ * negative `offsetMs` skips ahead into the source audio.
+ */
+export function sliceAndShiftStereoPcm(params: {
+  channels: [Float32Array, Float32Array];
+  sampleRate: number;
+  trimStartMicros: number;
+  trimEndMicros: number;
+  offsetMs?: number;
+  gain?: number;
+}): StereoPcmData {
+  const { channels, sampleRate, trimStartMicros, trimEndMicros } = params;
+  const offsetMs = params.offsetMs ?? 0;
+  const gain = Math.max(0, params.gain ?? 1);
+
+  const durationMicros = Math.max(0, trimEndMicros - trimStartMicros);
+  const outSamples = Math.max(1, Math.round((durationMicros / 1_000_000) * sampleRate));
+  const outL = new Float32Array(outSamples);
+  const outR = new Float32Array(outSamples);
+
+  const srcL = channels[0];
+  const srcR = channels[1];
+  const srcLen = Math.min(srcL.length, srcR.length);
+
+  // Source sample corresponding to outIdx = 0
+  const startSourceSec = trimStartMicros / 1_000_000 - offsetMs / 1000;
+  const startSourceSample = Math.round(startSourceSec * sampleRate);
+
+  for (let i = 0; i < outSamples; i++) {
+    const srcIdx = startSourceSample + i;
+    if (srcIdx >= 0 && srcIdx < srcLen) {
+      outL[i] = (srcL[srcIdx] ?? 0) * gain;
+      outR[i] = (srcR[srcIdx] ?? 0) * gain;
+    }
+  }
+
+  return {
+    sampleRate,
+    channels: [outL, outR],
+  };
+}
+
+function linearResampleChannel(
+  input: Float32Array,
+  srcRate: number,
+  dstRate: number,
+): Float32Array {
+  if (srcRate === dstRate) return input;
+  const outLen = Math.max(1, Math.round((input.length * dstRate) / srcRate));
+  const out = new Float32Array(outLen);
+  const ratio = srcRate / dstRate;
+  for (let i = 0; i < outLen; i++) {
+    const pos = i * ratio;
+    const i0 = Math.floor(pos);
+    const i1 = Math.min(input.length - 1, i0 + 1);
+    const frac = pos - i0;
+    const s0 = input[i0] ?? 0;
+    const s1 = input[i1] ?? s0;
+    out[i] = s0 + (s1 - s0) * frac;
+  }
+  return out;
+}
+
+export async function prepareExportAudioPcm(params: {
+  timeline: TimelineIR;
+  audioConfig: AudioConfig;
+  trimStartMicros: number;
+  trimEndMicros: number;
+  soundBankBuffer?: ArrayBuffer;
+  externalPcm?: StereoPcmData;
+}): Promise<StereoPcmData | undefined> {
+  const { timeline, audioConfig, trimStartMicros, trimEndMicros, soundBankBuffer, externalPcm } =
+    params;
+
+  if (audioConfig.source === 'silent' || audioConfig.muted || audioConfig.volume <= 0) {
+    return undefined;
+  }
+
+  const targetSampleRate = 48000;
+
+  if (audioConfig.source === 'external') {
+    if (!externalPcm) return undefined;
+    const chL = linearResampleChannel(
+      externalPcm.channels[0],
+      externalPcm.sampleRate,
+      targetSampleRate,
+    );
+    const chR = linearResampleChannel(
+      externalPcm.channels[1],
+      externalPcm.sampleRate,
+      targetSampleRate,
+    );
+    return sliceAndShiftStereoPcm({
+      channels: [chL, chR],
+      sampleRate: targetSampleRate,
+      trimStartMicros,
+      trimEndMicros,
+      offsetMs: audioConfig.audioOffsetMs,
+      gain: audioConfig.volume,
+    });
+  }
+
+  const synthResult = await renderTimelineOfflinePcm(timeline, {
+    sampleRate: targetSampleRate,
+    soundBankBuffer,
+    tailSeconds: 0.6,
+    masterGain: 1.0,
+  });
+
+  return sliceAndShiftStereoPcm({
+    channels: synthResult.channels,
+    sampleRate: synthResult.sampleRate,
+    trimStartMicros,
+    trimEndMicros,
+    offsetMs: 0,
+    gain: audioConfig.volume,
+  });
+}
+
+/**
+ * Web Audio playback engine using the AudioContext hardware clock as master (AUD-03).
+ */
+export class PlaybackAudioEngine {
+  private audioCtx: AudioContext | null = null;
+  private gainNode: GainNode | null = null;
+  private activeSource: AudioBufferSourceNode | null = null;
+
+  private synthBuffer: AudioBuffer | null = null;
+  private synthCacheKey = '';
+
+  private externalBuffer: AudioBuffer | null = null;
+  private externalPcm: StereoPcmData | null = null;
+
+  private isAudioClockActive = false;
+  private playOriginCompMicros = 0;
+  private playOriginAudioCtxTime = 0;
+  private playOriginPerfMs = 0;
+
+  private ensureContext(): AudioContext {
+    if (!this.audioCtx) {
+      this.audioCtx = new AudioContext({ sampleRate: 48000 });
+      this.gainNode = this.audioCtx.createGain();
+      this.gainNode.connect(this.audioCtx.destination);
+    }
+    return this.audioCtx;
+  }
+
+  invalidateSynthCache(): void {
+    this.synthBuffer = null;
+    this.synthCacheKey = '';
+  }
+
+  getExternalPcm(): StereoPcmData | undefined {
+    return this.externalPcm ?? undefined;
+  }
+
+  async decodeExternalAudio(bytes: Uint8Array): Promise<{ durationSeconds: number }> {
+    const ctx = this.ensureContext();
+    const copy = bytes.slice().buffer;
+    const decoded = await ctx.decodeAudioData(copy);
+    this.externalBuffer = decoded;
+
+    const ch0 = decoded.getChannelData(0);
+    const ch1 = decoded.numberOfChannels > 1 ? decoded.getChannelData(1) : ch0;
+    this.externalPcm = {
+      sampleRate: decoded.sampleRate,
+      channels: [new Float32Array(ch0), new Float32Array(ch1)],
+    };
+    return { durationSeconds: decoded.duration };
+  }
+
+  clearExternalAudio(): void {
+    this.externalBuffer = null;
+    this.externalPcm = null;
+  }
+
+  async ensureSynthBuffer(
+    timeline: TimelineIR,
+    soundBankBuffer?: ArrayBuffer,
+    cacheKey = 'default',
+  ): Promise<AudioBuffer> {
+    if (this.synthBuffer && this.synthCacheKey === cacheKey) {
+      return this.synthBuffer;
+    }
+    const ctx = this.ensureContext();
+    const rendered = await renderTimelineOfflinePcm(timeline, {
+      sampleRate: ctx.sampleRate,
+      soundBankBuffer,
+      tailSeconds: 0.6,
+    });
+    const buf = ctx.createBuffer(2, rendered.channels[0].length, rendered.sampleRate);
+    buf.getChannelData(0).set(rendered.channels[0]);
+    buf.getChannelData(1).set(rendered.channels[1]);
+    this.synthBuffer = buf;
+    this.synthCacheKey = cacheKey;
+    return buf;
+  }
+
+  async play(params: {
+    startCompMicros: number;
+    audioConfig: AudioConfig;
+    timeline: TimelineIR;
+    soundBankBuffer?: ArrayBuffer;
+    synthCacheKey: string;
+  }): Promise<void> {
+    this.stopSourceOnly();
+
+    const { startCompMicros, audioConfig, timeline, soundBankBuffer, synthCacheKey } = params;
+    this.playOriginCompMicros = startCompMicros;
+    this.playOriginPerfMs = performance.now();
+
+    if (audioConfig.source === 'silent' || audioConfig.muted || audioConfig.volume <= 0) {
+      this.isAudioClockActive = false;
+      return;
+    }
+
+    const ctx = this.ensureContext();
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+    if (this.gainNode) {
+      this.gainNode.gain.setValueAtTime(audioConfig.volume, ctx.currentTime);
+    }
+
+    let bufferToPlay: AudioBuffer | null = null;
+    let offsetMs = 0;
+
+    if (audioConfig.source === 'external') {
+      bufferToPlay = this.externalBuffer;
+      offsetMs = audioConfig.audioOffsetMs;
+    } else {
+      bufferToPlay = await this.ensureSynthBuffer(timeline, soundBankBuffer, synthCacheKey);
+      offsetMs = 0;
+    }
+
+    if (!bufferToPlay || !this.gainNode) {
+      this.isAudioClockActive = false;
+      return;
+    }
+
+    const sourceTimeSec = startCompMicros / 1_000_000 - offsetMs / 1000;
+    const srcNode = ctx.createBufferSource();
+    srcNode.buffer = bufferToPlay;
+    srcNode.connect(this.gainNode);
+
+    const now = ctx.currentTime;
+    if (sourceTimeSec >= 0) {
+      if (sourceTimeSec < bufferToPlay.duration) {
+        srcNode.start(now, sourceTimeSec);
+      }
+    } else {
+      srcNode.start(now + Math.abs(sourceTimeSec), 0);
+    }
+
+    this.activeSource = srcNode;
+    this.playOriginAudioCtxTime = now;
+    this.isAudioClockActive = true;
+  }
+
+  setVolumeAndMute(volume: number, muted: boolean): void {
+    if (this.audioCtx && this.gainNode) {
+      this.gainNode.gain.setValueAtTime(muted ? 0 : Math.max(0, volume), this.audioCtx.currentTime);
+    }
+  }
+
+  getCurrentCompositionMicros(): number {
+    if (this.isAudioClockActive && this.audioCtx) {
+      const elapsedSec = Math.max(0, this.audioCtx.currentTime - this.playOriginAudioCtxTime);
+      return this.playOriginCompMicros + Math.round(elapsedSec * 1_000_000);
+    }
+    const elapsedMs = Math.max(0, performance.now() - this.playOriginPerfMs);
+    return this.playOriginCompMicros + Math.round(elapsedMs * 1000);
+  }
+
+  private stopSourceOnly(): void {
+    if (this.activeSource) {
+      try {
+        this.activeSource.stop();
+        this.activeSource.disconnect();
+      } catch {
+        // Ignore already-stopped source
+      }
+      this.activeSource = null;
+    }
+    this.isAudioClockActive = false;
+  }
+
+  pause(): number {
+    const pos = this.getCurrentCompositionMicros();
+    this.stopSourceOnly();
+    return pos;
+  }
+
+  dispose(): void {
+    this.stopSourceOnly();
+    if (this.audioCtx) {
+      void this.audioCtx.close().catch(() => {});
+      this.audioCtx = null;
+      this.gainNode = null;
+    }
+  }
+}
