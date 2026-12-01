@@ -11,7 +11,10 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",
     "test:watch": "vitest",
-    "p0:verify": "node scripts/run-p0-verify.mjs"
+    "p0:verify": "node scripts/run-p0-verify.mjs",
+    "ui:smoke": "node scripts/run-ui-smoke.mjs",
+    "dist:win:dir": "electron-vite build && electron-builder --win --dir",
+    "dist:win": "electron-vite build && electron-builder --win"
   },
   "dependencies": {
     "@mediabunny/aac-encoder": "^1.66.5",
