@@ -2,30 +2,98 @@ import {
   createDefaultProjectDocument,
   createDefaultVisualPreset,
   SCHEMA_VERSION,
+  type AudioConfig,
+  type BackgroundConfig,
+  type ExportConfig,
+  type LayoutConfig,
   type ProjectDocument,
   type VisualPreset,
 } from './project';
+import { asCompositionMicros } from '../time/clock';
+import type { RationalFps } from '../time/rational';
+import type { TrackInfo } from './timeline';
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function mergeDefaults<T>(defaults: T, incoming: unknown): T {
-  if (!isPlainObject(defaults) || !isPlainObject(incoming)) {
-    return (incoming !== undefined ? incoming : defaults) as T;
+function assertObject(value: unknown, path: string): Record<string, unknown> {
+  if (!isPlainObject(value)) {
+    throw new Error(`Invalid field "${path}": expected object`);
   }
-  const result: Record<string, unknown> = { ...defaults };
-  for (const key of Object.keys(incoming)) {
-    const inVal = incoming[key];
-    if (inVal === undefined) continue;
-    const defVal = result[key];
-    if (isPlainObject(defVal) && isPlainObject(inVal)) {
-      result[key] = mergeDefaults(defVal, inVal);
-    } else {
-      result[key] = inVal;
-    }
+  return value;
+}
+
+function readOptionalField<T>(
+  obj: Record<string, unknown>,
+  key: string,
+  fallback: T,
+  validator: (val: unknown, path: string) => T,
+  pathPrefix: string,
+): T {
+  if (!(key in obj) || obj[key] === undefined) {
+    return fallback;
   }
-  return result as T;
+  return validator(obj[key], `${pathPrefix}.${key}`);
+}
+
+function expectBoolean(val: unknown, path: string): boolean {
+  if (typeof val !== 'boolean') {
+    throw new Error(`Invalid field "${path}": expected boolean`);
+  }
+  return val;
+}
+
+function expectString(val: unknown, path: string): string {
+  if (typeof val !== 'string') {
+    throw new Error(`Invalid field "${path}": expected string`);
+  }
+  return val;
+}
+
+function expectOptionalString(val: unknown, path: string): string | undefined {
+  if (val === undefined) return undefined;
+  return expectString(val, path);
+}
+
+function expectNumber(
+  val: unknown,
+  path: string,
+  opts?: { min?: number; max?: number; integer?: boolean; exclusiveMin?: number },
+): number {
+  if (typeof val !== 'number' || !Number.isFinite(val)) {
+    throw new Error(`Invalid field "${path}": expected finite number`);
+  }
+  if (opts?.integer && !Number.isInteger(val)) {
+    throw new Error(`Invalid field "${path}": expected integer`);
+  }
+  if (opts?.min !== undefined && val < opts.min) {
+    throw new Error(`Invalid field "${path}": expected >= ${opts.min}`);
+  }
+  if (opts?.exclusiveMin !== undefined && val <= opts.exclusiveMin) {
+    throw new Error(`Invalid field "${path}": expected > ${opts.exclusiveMin}`);
+  }
+  if (opts?.max !== undefined && val > opts.max) {
+    throw new Error(`Invalid field "${path}": expected <= ${opts.max}`);
+  }
+  return val;
+}
+
+function expectRangeTuple(
+  val: unknown,
+  path: string,
+  minAllowed: number,
+  allowEqual = true,
+): [number, number] {
+  if (!Array.isArray(val) || val.length !== 2) {
+    throw new Error(`Invalid field "${path}": expected 2-element number tuple`);
+  }
+  const lo = expectNumber(val[0], `${path}[0]`, { min: minAllowed });
+  const hi = expectNumber(val[1], `${path}[1]`, { min: minAllowed });
+  if (allowEqual ? lo > hi : lo >= hi) {
+    throw new Error(`Invalid field "${path}": min (${lo}) exceeds max (${hi})`);
+  }
+  return [lo, hi];
 }
 
 function validateSchemaVersion(raw: Record<string, unknown>, label: string): void {
@@ -38,6 +106,681 @@ function validateSchemaVersion(raw: Record<string, unknown>, label: string): voi
       `Unsupported ${label} schemaVersion ${ver} (current supported version is ${SCHEMA_VERSION})`,
     );
   }
+}
+
+function validateLayoutZone(
+  raw: unknown,
+  fallback: LayoutConfig['score'],
+  path: string,
+): LayoutConfig['score'] {
+  const obj = assertObject(raw, path);
+  return {
+    visible: readOptionalField(obj, 'visible', fallback.visible, expectBoolean, path),
+    heightRatio: readOptionalField(
+      obj,
+      'heightRatio',
+      fallback.heightRatio,
+      (v, p) => expectNumber(v, p, { min: 0, max: 1 }),
+      path,
+    ),
+    offsetYRatio: readOptionalField(
+      obj,
+      'offsetYRatio',
+      fallback.offsetYRatio,
+      (v, p) => expectNumber(v, p, { min: -1, max: 1 }),
+      path,
+    ),
+  };
+}
+
+function validateBackground(raw: unknown, path: string): BackgroundConfig {
+  const obj = assertObject(raw, path);
+  const kind = expectString(obj['kind'], `${path}.kind`);
+
+  if (kind === 'solid') {
+    return {
+      kind: 'solid',
+      colorHex: expectString(obj['colorHex'], `${path}.colorHex`),
+    };
+  }
+  if (kind === 'linear-gradient' || kind === 'radial-gradient') {
+    if (!Array.isArray(obj['stops']) || obj['stops'].length === 0) {
+      throw new Error(`Invalid field "${path}.stops": expected non-empty array`);
+    }
+    const stops = obj['stops'].map((s, idx) => {
+      const stopObj = assertObject(s, `${path}.stops[${idx}]`);
+      return {
+        position: expectNumber(stopObj['position'], `${path}.stops[${idx}].position`, {
+          min: 0,
+          max: 1,
+        }),
+        colorHex: expectString(stopObj['colorHex'], `${path}.stops[${idx}].colorHex`),
+      };
+    });
+    if (kind === 'linear-gradient') {
+      return {
+        kind: 'linear-gradient',
+        angleDegrees: expectNumber(obj['angleDegrees'] ?? 0, `${path}.angleDegrees`),
+        stops,
+      };
+    }
+    return {
+      kind: 'radial-gradient',
+      stops,
+    };
+  }
+  if (kind === 'image') {
+    const fit = obj['fit'];
+    if (fit !== 'cover' && fit !== 'contain') {
+      throw new Error(`Invalid field "${path}.fit": expected "cover" or "contain"`);
+    }
+    return {
+      kind: 'image',
+      sourcePath: expectString(obj['sourcePath'], `${path}.sourcePath`),
+      fit,
+      dimOpacity: expectNumber(obj['dimOpacity'] ?? 0.3, `${path}.dimOpacity`, { min: 0, max: 1 }),
+      blurPx: expectNumber(obj['blurPx'] ?? 0, `${path}.blurPx`, { min: 0, max: 64 }),
+    };
+  }
+
+  throw new Error(`Invalid field "${path}.kind": unsupported background kind "${kind}"`);
+}
+
+function validateVisualPresetObject(parsed: Record<string, unknown>, pathPrefix: string): VisualPreset {
+  const d = createDefaultVisualPreset();
+
+  const layout =
+    parsed['layout'] === undefined
+      ? d.layout
+      : (() => {
+          const lObj = assertObject(parsed['layout'], `${pathPrefix}.layout`);
+          const lp = `${pathPrefix}.layout`;
+          return {
+            score:
+              lObj['score'] === undefined
+                ? d.layout.score
+                : validateLayoutZone(lObj['score'], d.layout.score, `${lp}.score`),
+            waterfall:
+              lObj['waterfall'] === undefined
+                ? d.layout.waterfall
+                : validateLayoutZone(lObj['waterfall'], d.layout.waterfall, `${lp}.waterfall`),
+            keyboard:
+              lObj['keyboard'] === undefined
+                ? d.layout.keyboard
+                : validateLayoutZone(lObj['keyboard'], d.layout.keyboard, `${lp}.keyboard`),
+            gapPx: readOptionalField(lObj, 'gapPx', d.layout.gapPx, (v, p) => expectNumber(v, p, { min: 0 }), lp),
+            paddingPx: readOptionalField(
+              lObj,
+              'paddingPx',
+              d.layout.paddingPx,
+              (v, p) => expectNumber(v, p, { min: 0 }),
+              lp,
+            ),
+          };
+        })();
+
+  const background =
+    parsed['background'] === undefined
+      ? d.background
+      : validateBackground(parsed['background'], `${pathPrefix}.background`);
+
+  const score =
+    parsed['score'] === undefined
+      ? d.score
+      : (() => {
+          const sObj = assertObject(parsed['score'], `${pathPrefix}.score`);
+          const sp = `${pathPrefix}.score`;
+          const backplate =
+            sObj['backplate'] === undefined
+              ? d.score.backplate
+              : (() => {
+                  const bObj = assertObject(sObj['backplate'], `${sp}.backplate`);
+                  const bp = `${sp}.backplate`;
+                  return {
+                    enabled: readOptionalField(bObj, 'enabled', d.score.backplate.enabled, expectBoolean, bp),
+                    colorHex: readOptionalField(bObj, 'colorHex', d.score.backplate.colorHex, expectString, bp),
+                    opacity: readOptionalField(
+                      bObj,
+                      'opacity',
+                      d.score.backplate.opacity,
+                      (v, p) => expectNumber(v, p, { min: 0, max: 1 }),
+                      bp,
+                    ),
+                    cornerRadiusPx: readOptionalField(
+                      bObj,
+                      'cornerRadiusPx',
+                      d.score.backplate.cornerRadiusPx,
+                      (v, p) => expectNumber(v, p, { min: 0 }),
+                      bp,
+                    ),
+                    blurPx: readOptionalField(
+                      bObj,
+                      'blurPx',
+                      d.score.backplate.blurPx,
+                      (v, p) => expectNumber(v, p, { min: 0 }),
+                      bp,
+                    ),
+                  };
+                })();
+          return {
+            colorHex: readOptionalField(sObj, 'colorHex', d.score.colorHex, expectString, sp),
+            inverted: readOptionalField(sObj, 'inverted', d.score.inverted, expectBoolean, sp),
+            opacity: readOptionalField(
+              sObj,
+              'opacity',
+              d.score.opacity,
+              (v, p) => expectNumber(v, p, { min: 0, max: 1 }),
+              sp,
+            ),
+            scale: readOptionalField(
+              sObj,
+              'scale',
+              d.score.scale,
+              (v, p) => expectNumber(v, p, { exclusiveMin: 0 }),
+              sp,
+            ),
+            marginPx: readOptionalField(
+              sObj,
+              'marginPx',
+              d.score.marginPx,
+              (v, p) => expectNumber(v, p, { min: 0 }),
+              sp,
+            ),
+            preferEncodedSystemBreaks: readOptionalField(
+              sObj,
+              'preferEncodedSystemBreaks',
+              d.score.preferEncodedSystemBreaks,
+              expectBoolean,
+              sp,
+            ),
+            highlightEnabled: readOptionalField(
+              sObj,
+              'highlightEnabled',
+              d.score.highlightEnabled,
+              expectBoolean,
+              sp,
+            ),
+            highlightColorHex: readOptionalField(
+              sObj,
+              'highlightColorHex',
+              d.score.highlightColorHex,
+              expectString,
+              sp,
+            ),
+            cursorEnabled: readOptionalField(sObj, 'cursorEnabled', d.score.cursorEnabled, expectBoolean, sp),
+            cursorColorHex: readOptionalField(sObj, 'cursorColorHex', d.score.cursorColorHex, expectString, sp),
+            followPlayback: readOptionalField(sObj, 'followPlayback', d.score.followPlayback, expectBoolean, sp),
+            smoothScroll: readOptionalField(sObj, 'smoothScroll', d.score.smoothScroll, expectBoolean, sp),
+            backplate,
+          };
+        })();
+
+  const waterfall =
+    parsed['waterfall'] === undefined
+      ? d.waterfall
+      : (() => {
+          const wObj = assertObject(parsed['waterfall'], `${pathPrefix}.waterfall`);
+          const wp = `${pathPrefix}.waterfall`;
+          const keyboard =
+            wObj['keyboard'] === undefined
+              ? d.waterfall.keyboard
+              : (() => {
+                  const kObj = assertObject(wObj['keyboard'], `${wp}.keyboard`);
+                  const kp = `${wp}.keyboard`;
+                  const minMidiPitch = readOptionalField(
+                    kObj,
+                    'minMidiPitch',
+                    d.waterfall.keyboard.minMidiPitch,
+                    (v, p) => expectNumber(v, p, { integer: true, min: 0, max: 127 }),
+                    kp,
+                  );
+                  const maxMidiPitch = readOptionalField(
+                    kObj,
+                    'maxMidiPitch',
+                    d.waterfall.keyboard.maxMidiPitch,
+                    (v, p) => expectNumber(v, p, { integer: true, min: 0, max: 127 }),
+                    kp,
+                  );
+                  if (minMidiPitch >= maxMidiPitch) {
+                    throw new Error(
+                      `Invalid field "${kp}": minMidiPitch (${minMidiPitch}) must be < maxMidiPitch (${maxMidiPitch})`,
+                    );
+                  }
+                  return {
+                    minMidiPitch,
+                    maxMidiPitch,
+                    whiteKeyColorHex: readOptionalField(
+                      kObj,
+                      'whiteKeyColorHex',
+                      d.waterfall.keyboard.whiteKeyColorHex,
+                      expectString,
+                      kp,
+                    ),
+                    blackKeyColorHex: readOptionalField(
+                      kObj,
+                      'blackKeyColorHex',
+                      d.waterfall.keyboard.blackKeyColorHex,
+                      expectString,
+                      kp,
+                    ),
+                    activeKeyIntensity: readOptionalField(
+                      kObj,
+                      'activeKeyIntensity',
+                      d.waterfall.keyboard.activeKeyIntensity,
+                      (v, p) => expectNumber(v, p, { min: 0 }),
+                      kp,
+                    ),
+                    pedalIndicatorEnabled: readOptionalField(
+                      kObj,
+                      'pedalIndicatorEnabled',
+                      d.waterfall.keyboard.pedalIndicatorEnabled,
+                      expectBoolean,
+                      kp,
+                    ),
+                  };
+                })();
+
+          const hitLine =
+            wObj['hitLine'] === undefined
+              ? d.waterfall.hitLine
+              : (() => {
+                  const hObj = assertObject(wObj['hitLine'], `${wp}.hitLine`);
+                  const hp = `${wp}.hitLine`;
+                  return {
+                    enabled: readOptionalField(hObj, 'enabled', d.waterfall.hitLine.enabled, expectBoolean, hp),
+                    colorHex: readOptionalField(hObj, 'colorHex', d.waterfall.hitLine.colorHex, expectString, hp),
+                    thicknessPx: readOptionalField(
+                      hObj,
+                      'thicknessPx',
+                      d.waterfall.hitLine.thicknessPx,
+                      (v, p) => expectNumber(v, p, { exclusiveMin: 0 }),
+                      hp,
+                    ),
+                    glowIntensity: readOptionalField(
+                      hObj,
+                      'glowIntensity',
+                      d.waterfall.hitLine.glowIntensity,
+                      (v, p) => expectNumber(v, p, { min: 0 }),
+                      hp,
+                    ),
+                  };
+                })();
+
+          return {
+            speedPxPerSecond: readOptionalField(
+              wObj,
+              'speedPxPerSecond',
+              d.waterfall.speedPxPerSecond,
+              (v, p) => expectNumber(v, p, { exclusiveMin: 0 }),
+              wp,
+            ),
+            noteGapPx: readOptionalField(
+              wObj,
+              'noteGapPx',
+              d.waterfall.noteGapPx,
+              (v, p) => expectNumber(v, p, { min: 0 }),
+              wp,
+            ),
+            noteCornerRadiusPx: readOptionalField(
+              wObj,
+              'noteCornerRadiusPx',
+              d.waterfall.noteCornerRadiusPx,
+              (v, p) => expectNumber(v, p, { min: 0 }),
+              wp,
+            ),
+            noteOpacity: readOptionalField(
+              wObj,
+              'noteOpacity',
+              d.waterfall.noteOpacity,
+              (v, p) => expectNumber(v, p, { min: 0, max: 1 }),
+              wp,
+            ),
+            noteGradientEnabled: readOptionalField(
+              wObj,
+              'noteGradientEnabled',
+              d.waterfall.noteGradientEnabled,
+              expectBoolean,
+              wp,
+            ),
+            emissiveIntensity: readOptionalField(
+              wObj,
+              'emissiveIntensity',
+              d.waterfall.emissiveIntensity,
+              (v, p) => expectNumber(v, p, { min: 0 }),
+              wp,
+            ),
+            velocityResponsive: readOptionalField(
+              wObj,
+              'velocityResponsive',
+              d.waterfall.velocityResponsive,
+              expectBoolean,
+              wp,
+            ),
+            hitPulseIntensity: readOptionalField(
+              wObj,
+              'hitPulseIntensity',
+              d.waterfall.hitPulseIntensity,
+              (v, p) => expectNumber(v, p, { min: 0 }),
+              wp,
+            ),
+            releaseDecaySeconds: readOptionalField(
+              wObj,
+              'releaseDecaySeconds',
+              d.waterfall.releaseDecaySeconds,
+              (v, p) => expectNumber(v, p, { min: 0 }),
+              wp,
+            ),
+            keyboard,
+            hitLine,
+          };
+        })();
+
+  const particles =
+    parsed['particles'] === undefined
+      ? d.particles
+      : (() => {
+          const pObj = assertObject(parsed['particles'], `${pathPrefix}.particles`);
+          const pp = `${pathPrefix}.particles`;
+          const paletteRaw = pObj['palette'];
+          let palette = d.particles.palette;
+          if (paletteRaw !== undefined) {
+            if (!Array.isArray(paletteRaw) || paletteRaw.some((c) => typeof c !== 'string')) {
+              throw new Error(`Invalid field "${pp}.palette": expected string[]`);
+            }
+            palette = [...paletteRaw];
+          }
+          return {
+            enabled: readOptionalField(pObj, 'enabled', d.particles.enabled, expectBoolean, pp),
+            seed: readOptionalField(pObj, 'seed', d.particles.seed, (v, p) => expectNumber(v, p, { integer: true }), pp),
+            palette,
+            maxParticles: readOptionalField(
+              pObj,
+              'maxParticles',
+              d.particles.maxParticles,
+              (v, p) => expectNumber(v, p, { integer: true, min: 0 }),
+              pp,
+            ),
+            particlesPerTrigger: readOptionalField(
+              pObj,
+              'particlesPerTrigger',
+              d.particles.particlesPerTrigger,
+              (v, p) => expectNumber(v, p, { min: 0 }),
+              pp,
+            ),
+            velocityResponsive: readOptionalField(
+              pObj,
+              'velocityResponsive',
+              d.particles.velocityResponsive,
+              expectBoolean,
+              pp,
+            ),
+            lifeSeconds: readOptionalField(
+              pObj,
+              'lifeSeconds',
+              d.particles.lifeSeconds,
+              (v, p) => expectRangeTuple(v, p, 0.01),
+              pp,
+            ),
+            size: readOptionalField(
+              pObj,
+              'size',
+              d.particles.size,
+              (v, p) => expectRangeTuple(v, p, 0.1),
+              pp,
+            ),
+            speed: readOptionalField(
+              pObj,
+              'speed',
+              d.particles.speed,
+              (v, p) => expectRangeTuple(v, p, 0),
+              pp,
+            ),
+            gravity: readOptionalField(pObj, 'gravity', d.particles.gravity, (v, p) => expectNumber(v, p), pp),
+            damping: readOptionalField(
+              pObj,
+              'damping',
+              d.particles.damping,
+              (v, p) => expectNumber(v, p, { min: 0 }),
+              pp,
+            ),
+          };
+        })();
+
+  const bloom =
+    parsed['bloom'] === undefined
+      ? d.bloom
+      : (() => {
+          const bObj = assertObject(parsed['bloom'], `${pathPrefix}.bloom`);
+          const bp = `${pathPrefix}.bloom`;
+          return {
+            enabled: readOptionalField(bObj, 'enabled', d.bloom.enabled, expectBoolean, bp),
+            threshold: readOptionalField(
+              bObj,
+              'threshold',
+              d.bloom.threshold,
+              (v, p) => expectNumber(v, p, { min: 0 }),
+              bp,
+            ),
+            intensity: readOptionalField(
+              bObj,
+              'intensity',
+              d.bloom.intensity,
+              (v, p) => expectNumber(v, p, { min: 0 }),
+              bp,
+            ),
+            radiusPx: readOptionalField(
+              bObj,
+              'radiusPx',
+              d.bloom.radiusPx,
+              (v, p) => expectNumber(v, p, { min: 0 }),
+              bp,
+            ),
+          };
+        })();
+
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    name: readOptionalField(parsed, 'name', d.name, expectString, pathPrefix),
+    layout,
+    background,
+    score,
+    waterfall,
+    particles,
+    bloom,
+  };
+}
+
+function validateTracks(raw: unknown, path: string): TrackInfo[] {
+  if (!Array.isArray(raw)) {
+    throw new Error(`Invalid field "${path}": expected array`);
+  }
+  return raw.map((item, idx) => {
+    const tObj = assertObject(item, `${path}[${idx}]`);
+    const tp = `${path}[${idx}]`;
+    return {
+      id: expectString(tObj['id'], `${tp}.id`),
+      name: expectString(tObj['name'], `${tp}.name`),
+      staff: expectNumber(tObj['staff'], `${tp}.staff`, { integer: true, min: 1 }),
+      visible: expectBoolean(tObj['visible'], `${tp}.visible`),
+      muted: expectBoolean(tObj['muted'], `${tp}.muted`),
+      colorHex: expectString(tObj['colorHex'], `${tp}.colorHex`),
+    };
+  });
+}
+
+function validateAudioConfig(raw: unknown, fallback: AudioConfig, path: string): AudioConfig {
+  const obj = assertObject(raw, path);
+  const source = readOptionalField(
+    obj,
+    'source',
+    fallback.source,
+    (v, p) => {
+      if (v !== 'synth' && v !== 'external' && v !== 'silent') {
+        throw new Error(`Invalid field "${p}": expected synth | external | silent`);
+      }
+      return v;
+    },
+    path,
+  );
+  return {
+    source,
+    soundFontPath: readOptionalField(obj, 'soundFontPath', fallback.soundFontPath, expectOptionalString, path),
+    externalAudioPath: readOptionalField(
+      obj,
+      'externalAudioPath',
+      fallback.externalAudioPath,
+      expectOptionalString,
+      path,
+    ),
+    volume: readOptionalField(
+      obj,
+      'volume',
+      fallback.volume,
+      (v, p) => expectNumber(v, p, { min: 0, max: 4 }),
+      path,
+    ),
+    muted: readOptionalField(obj, 'muted', fallback.muted, expectBoolean, path),
+    audioOffsetMs: readOptionalField(
+      obj,
+      'audioOffsetMs',
+      fallback.audioOffsetMs,
+      (v, p) => expectNumber(v, p),
+      path,
+    ),
+  };
+}
+
+function validateRationalFps(raw: unknown, fallback: RationalFps, path: string): RationalFps {
+  const obj = assertObject(raw, path);
+  return {
+    numerator: readOptionalField(
+      obj,
+      'numerator',
+      fallback.numerator,
+      (v, p) => expectNumber(v, p, { integer: true, exclusiveMin: 0 }),
+      path,
+    ),
+    denominator: readOptionalField(
+      obj,
+      'denominator',
+      fallback.denominator,
+      (v, p) => expectNumber(v, p, { integer: true, exclusiveMin: 0 }),
+      path,
+    ),
+  };
+}
+
+function validateExportConfig(raw: unknown, fallback: ExportConfig, path: string): ExportConfig {
+  const obj = assertObject(raw, path);
+  const width = readOptionalField(
+    obj,
+    'width',
+    fallback.width,
+    (v, p) => expectNumber(v, p, { integer: true, min: 16 }),
+    path,
+  );
+  const height = readOptionalField(
+    obj,
+    'height',
+    fallback.height,
+    (v, p) => expectNumber(v, p, { integer: true, min: 16 }),
+    path,
+  );
+  const fps =
+    obj['fps'] === undefined
+      ? fallback.fps
+      : validateRationalFps(obj['fps'], fallback.fps, `${path}.fps`);
+  const videoBitrate = readOptionalField(
+    obj,
+    'videoBitrate',
+    fallback.videoBitrate,
+    (v, p) => expectNumber(v, p, { exclusiveMin: 0 }),
+    path,
+  );
+  const audioBitrate = readOptionalField(
+    obj,
+    'audioBitrate',
+    fallback.audioBitrate,
+    (v, p) => expectNumber(v, p, { exclusiveMin: 0 }),
+    path,
+  );
+
+  const container = readOptionalField(
+    obj,
+    'container',
+    fallback.container,
+    (v, p) => {
+      if (v !== 'mp4' && v !== 'webm') {
+        throw new Error(`Invalid field "${p}": expected "mp4" or "webm"`);
+      }
+      return v;
+    },
+    path,
+  );
+
+  if (container === 'mp4') {
+    const videoCodec = obj['videoCodec'] ?? (fallback.container === 'mp4' ? fallback.videoCodec : 'h264');
+    const audioCodec = obj['audioCodec'] ?? 'aac';
+    if (videoCodec !== 'h264' && videoCodec !== 'h265') {
+      throw new Error(`Invalid field "${path}.videoCodec": MP4 requires "h264" or "h265"`);
+    }
+    if (audioCodec !== 'aac') {
+      throw new Error(`Invalid field "${path}.audioCodec": MP4 requires "aac"`);
+    }
+    return {
+      width,
+      height,
+      fps,
+      videoBitrate,
+      audioBitrate,
+      container: 'mp4',
+      videoCodec,
+      audioCodec: 'aac',
+    };
+  }
+
+  const videoCodec = obj['videoCodec'] ?? 'vp9';
+  const audioCodec = obj['audioCodec'] ?? 'opus';
+  if (videoCodec !== 'vp9') {
+    throw new Error(`Invalid field "${path}.videoCodec": WebM requires "vp9"`);
+  }
+  if (audioCodec !== 'opus') {
+    throw new Error(`Invalid field "${path}.audioCodec": WebM requires "opus"`);
+  }
+  return {
+    width,
+    height,
+    fps,
+    videoBitrate,
+    audioBitrate,
+    container: 'webm',
+    videoCodec: 'vp9',
+    audioCodec: 'opus',
+  };
+}
+
+function validateProjectScore(raw: unknown, path: string): NonNullable<ProjectDocument['score']> {
+  const obj = assertObject(raw, path);
+  const format = obj['format'];
+  if (format !== 'musicxml' && format !== 'xml' && format !== 'mxl') {
+    throw new Error(`Invalid field "${path}.format": expected musicxml | xml | mxl`);
+  }
+  const fileName = expectString(obj['fileName'], `${path}.fileName`);
+
+  const hasRawXml = typeof obj['rawXml'] === 'string';
+  const hasSourcePath = typeof obj['sourcePath'] === 'string';
+  const hasBase64 = typeof obj['bytesBase64'] === 'string';
+  if (!hasRawXml && !hasSourcePath && !hasBase64) {
+    throw new Error(`Invalid field "${path}": missing score payload (rawXml, sourcePath, or bytesBase64)`);
+  }
+
+  return {
+    format,
+    fileName,
+    ...(hasRawXml ? { rawXml: obj['rawXml'] as string } : {}),
+    ...(hasSourcePath ? { sourcePath: obj['sourcePath'] as string } : {}),
+    ...(hasBase64 ? { bytesBase64: obj['bytesBase64'] as string } : {}),
+  } as NonNullable<ProjectDocument['score']>;
 }
 
 export function serializeVisualPreset(preset: VisualPreset): string {
@@ -55,15 +798,7 @@ export function parseVisualPreset(json: string): VisualPreset {
     throw new Error('Invalid visual preset: root value must be a JSON object');
   }
   validateSchemaVersion(parsed, 'visual preset');
-
-  const defaults = createDefaultVisualPreset();
-  const merged = mergeDefaults(defaults, parsed);
-  // Preserve discriminated union replacement for background when kind changes
-  if (isPlainObject(parsed['background']) && typeof parsed['background']['kind'] === 'string') {
-    merged.background = parsed['background'] as VisualPreset['background'];
-  }
-  merged.schemaVersion = SCHEMA_VERSION;
-  return merged;
+  return validateVisualPresetObject(parsed, 'visual');
 }
 
 export function serializeProjectDocument(doc: ProjectDocument): string {
@@ -82,18 +817,60 @@ export function parseProjectDocument(json: string): ProjectDocument {
   }
   validateSchemaVersion(parsed, 'project document');
 
-  const title = typeof parsed['title'] === 'string' ? parsed['title'] : 'Untitled';
+  const title = readOptionalField(parsed, 'title', 'Untitled', expectString, 'project');
   const defaults = createDefaultProjectDocument(title);
-  const merged = mergeDefaults(defaults, parsed);
-  if (isPlainObject(parsed['visual'])) {
-    merged.visual = parseVisualPreset(JSON.stringify({ schemaVersion: SCHEMA_VERSION, ...parsed['visual'] }));
-  }
-  if (Array.isArray(parsed['tracks'])) {
-    merged.tracks = parsed['tracks'] as ProjectDocument['tracks'];
-  }
-  if (isPlainObject(parsed['export'])) {
-    merged.export = mergeDefaults(defaults.export, parsed['export']) as unknown as ProjectDocument['export'];
-  }
-  merged.schemaVersion = SCHEMA_VERSION;
-  return merged;
+
+  const visual =
+    parsed['visual'] === undefined
+      ? defaults.visual
+      : validateVisualPresetObject(assertObject(parsed['visual'], 'project.visual'), 'project.visual');
+
+  const tracks =
+    parsed['tracks'] === undefined ? defaults.tracks : validateTracks(parsed['tracks'], 'project.tracks');
+
+  const audio =
+    parsed['audio'] === undefined
+      ? defaults.audio
+      : validateAudioConfig(parsed['audio'], defaults.audio, 'project.audio');
+
+  const exportCfg =
+    parsed['export'] === undefined
+      ? defaults.export
+      : validateExportConfig(parsed['export'], defaults.export, 'project.export');
+
+  const trim =
+    parsed['trim'] === undefined
+      ? defaults.trim
+      : (() => {
+          const tObj = assertObject(parsed['trim'], 'project.trim');
+          const startMicros = asCompositionMicros(
+            readOptionalField(
+              tObj,
+              'startMicros',
+              defaults.trim.startMicros,
+              (v, p) => expectNumber(v, p, { min: 0 }),
+              'project.trim',
+            ),
+          );
+          const rawEnd = tObj['endMicros'];
+          const endMicros =
+            rawEnd === undefined || rawEnd === null
+              ? null
+              : asCompositionMicros(expectNumber(rawEnd, 'project.trim.endMicros', { exclusiveMin: startMicros }));
+          return { startMicros, endMicros };
+        })();
+
+  const score =
+    parsed['score'] === undefined ? undefined : validateProjectScore(parsed['score'], 'project.score');
+
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    title,
+    ...(score ? { score } : {}),
+    tracks,
+    visual,
+    audio,
+    export: exportCfg,
+    trim,
+  };
 }

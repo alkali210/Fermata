@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, type FileFilter } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, screen, type FileFilter, type IpcMainInvokeEvent } from 'electron';
 import { type FileHandle, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -16,7 +16,47 @@ interface ActiveExportStream {
 
 const activeStreams = new Map<string, ActiveExportStream>();
 const authorizedExportPaths = new Set<string>();
+const authorizedReadPaths = new Set<string>();
 const platformAdapter = new WindowsPlatformAdapter();
+let activeMainWindow: BrowserWindow | null = null;
+
+function assertAuthorizedSender(event: IpcMainInvokeEvent): void {
+  if (!activeMainWindow || event.sender !== activeMainWindow.webContents) {
+    throw new Error('Unauthorized IPC sender');
+  }
+}
+
+function authorizeProjectReferencedAssets(projectFilePath: string, rawJson: string): void {
+  try {
+    const parsed = JSON.parse(rawJson) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== 'object') return;
+    const baseDir = dirname(projectFilePath);
+    const registerMaybePath = (candidate: unknown) => {
+      if (typeof candidate !== 'string' || candidate.trim().length === 0) return;
+      const resolved = isAbsolute(candidate) ? resolve(candidate) : resolve(baseDir, candidate);
+      authorizedReadPaths.add(resolved);
+    };
+
+    const audio = parsed['audio'] as Record<string, unknown> | undefined;
+    if (audio && typeof audio === 'object') {
+      registerMaybePath(audio['soundFontPath']);
+      registerMaybePath(audio['externalAudioPath']);
+    }
+
+    const visual = parsed['visual'] as Record<string, unknown> | undefined;
+    const bg = visual?.['background'] as Record<string, unknown> | undefined;
+    if (bg && typeof bg === 'object' && bg['kind'] === 'image') {
+      registerMaybePath(bg['sourcePath']);
+    }
+
+    const score = parsed['score'] as Record<string, unknown> | undefined;
+    if (score && typeof score === 'object') {
+      registerMaybePath(score['sourcePath']);
+    }
+  } catch {
+    // Project JSON validation errors will be surfaced nicely in the renderer
+  }
+}
 
 const FILE_FILTERS: Record<OpenFileKind, FileFilter[]> = {
   score: [{ name: 'MusicXML Scores', extensions: ['musicxml', 'xml', 'mxl'] }],
@@ -71,28 +111,42 @@ function registerIpcHandlers(
 ): void {
   const appRoot = getAppRoot();
   const benchOutDir = getBenchOutDir();
+  const isVerificationMode = Boolean(verifyReportPath || uiSmokeReportPath);
 
-  ipcMain.handle('fermata:get-p0-config', () => ({
-    verifyReportPath,
-    uiSmokeReportPath,
-    benchOutDir,
-    appRoot,
-    platform: platformAdapter.platform,
-  }));
-
-  ipcMain.handle('fermata:read-project-file', async (_event, relativePath: string) => {
-    const safePath = resolveInsideRoot(appRoot, relativePath);
-    const buf = await readFile(safePath);
-    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  ipcMain.handle('fermata:get-p0-config', (event) => {
+    assertAuthorizedSender(event);
+    return {
+      verifyReportPath,
+      uiSmokeReportPath,
+      benchOutDir,
+      appRoot,
+      platform: platformAdapter.platform,
+    };
   });
 
-  ipcMain.handle('fermata:write-json-file', async (_event, targetPath: string, data: unknown) => {
-    const safePath = resolveInsideRoot(benchOutDir, targetPath);
-    await mkdir(dirname(safePath), { recursive: true });
-    await writeFile(safePath, JSON.stringify(data, null, 2), 'utf8');
-  });
+  if (isVerificationMode) {
+    ipcMain.handle('fermata:read-project-file', async (event, relativePath: string) => {
+      assertAuthorizedSender(event);
+      const safePath = resolveInsideRoot(appRoot, relativePath);
+      const buf = await readFile(safePath);
+      return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    });
+
+    ipcMain.handle('fermata:write-json-file', async (event, targetPath: string, data: unknown) => {
+      assertAuthorizedSender(event);
+      const safePath = resolveInsideRoot(benchOutDir, targetPath);
+      await mkdir(dirname(safePath), { recursive: true });
+      await writeFile(safePath, JSON.stringify(data, null, 2), 'utf8');
+    });
+
+    ipcMain.handle('fermata:quit-with-code', (event, exitCode: number) => {
+      assertAuthorizedSender(event);
+      app.exit(exitCode);
+    });
+  }
 
   ipcMain.handle('fermata:open-file', async (event, kind: OpenFileKind) => {
+    assertAuthorizedSender(event);
     const win = BrowserWindow.fromWebContents(event.sender) ?? undefined;
     const filters = FILE_FILTERS[kind] ?? [];
     const res = win
@@ -101,13 +155,50 @@ function registerIpcHandlers(
     if (res.canceled || res.filePaths.length === 0) {
       return null;
     }
-    const filePath = res.filePaths[0]!;
+    const filePath = resolve(res.filePaths[0]!);
     const buf = await readFile(filePath);
+    authorizedReadPaths.add(filePath);
+    if (kind === 'project') {
+      authorizeProjectReferencedAssets(filePath, buf.toString('utf8'));
+    }
     return {
       filePath,
       fileName: basename(filePath),
       bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
     };
+  });
+
+  ipcMain.handle('fermata:read-authorized-file', async (event, requestedPath: string) => {
+    assertAuthorizedSender(event);
+    if (typeof requestedPath !== 'string' || requestedPath.trim().length === 0) {
+      return { ok: false, filePath: '', missing: false, error: 'Invalid file path' };
+    }
+    const resolved = resolve(requestedPath);
+    if (!authorizedReadPaths.has(resolved)) {
+      return {
+        ok: false,
+        filePath: resolved,
+        missing: false,
+        error: 'Path is not authorized (re-import file from disk to grant access)',
+      };
+    }
+    try {
+      const buf = await readFile(resolved);
+      return {
+        ok: true,
+        filePath: resolved,
+        fileName: basename(resolved),
+        bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+      };
+    } catch (err) {
+      const missing = (err as NodeJS.ErrnoException)?.code === 'ENOENT';
+      return {
+        ok: false,
+        filePath: resolved,
+        missing,
+        error: missing ? `Missing asset file: ${basename(resolved)}` : (err as Error).message,
+      };
+    }
   });
 
   ipcMain.handle(
@@ -116,6 +207,7 @@ function registerIpcHandlers(
       event,
       params: { kind: 'project' | 'preset'; defaultName: string; content: string },
     ) => {
+      assertAuthorizedSender(event);
       const win = BrowserWindow.fromWebContents(event.sender) ?? undefined;
       const filters: FileFilter[] =
         params.kind === 'project'
@@ -132,13 +224,19 @@ function registerIpcHandlers(
       const tmpPath = `${res.filePath}.tmp-${randomUUID()}`;
       await writeFile(tmpPath, params.content, 'utf8');
       await rename(tmpPath, res.filePath);
-      return { filePath: res.filePath };
+      const resolvedSave = resolve(res.filePath);
+      authorizedReadPaths.add(resolvedSave);
+      if (params.kind === 'project') {
+        authorizeProjectReferencedAssets(resolvedSave, params.content);
+      }
+      return { filePath: resolvedSave };
     },
   );
 
   ipcMain.handle(
     'fermata:choose-export-path',
     async (event, params: { container: 'mp4' | 'webm'; defaultName: string }) => {
+      assertAuthorizedSender(event);
       const win = BrowserWindow.fromWebContents(event.sender) ?? undefined;
       const ext = params.container;
       const opts = {
@@ -155,7 +253,8 @@ function registerIpcHandlers(
     },
   );
 
-  ipcMain.handle('fermata:export-open', async (_event, targetPath: string) => {
+  ipcMain.handle('fermata:export-open', async (event, targetPath: string) => {
+    assertAuthorizedSender(event);
     const safeTarget = resolveAuthorizedExportTarget(benchOutDir, targetPath);
     await mkdir(dirname(safeTarget), { recursive: true });
     const streamId = randomUUID();
@@ -174,7 +273,8 @@ function registerIpcHandlers(
 
   ipcMain.handle(
     'fermata:export-write',
-    async (_event, streamId: string, chunk: Uint8Array, position: number) => {
+    async (event, streamId: string, chunk: Uint8Array, position: number) => {
+      assertAuthorizedSender(event);
       const entry = activeStreams.get(streamId);
       if (!entry) {
         throw new Error(`Unknown export stream: ${streamId}`);
@@ -200,19 +300,27 @@ function registerIpcHandlers(
     },
   );
 
-  ipcMain.handle('fermata:export-finalize', async (_event, streamId: string) => {
+  ipcMain.handle('fermata:export-finalize', async (event, streamId: string) => {
+    assertAuthorizedSender(event);
     const entry = activeStreams.get(streamId);
     if (!entry) {
       throw new Error(`Unknown export stream: ${streamId}`);
     }
     activeStreams.delete(streamId);
-    await entry.writeQueue;
-    await entry.handle.close();
-    await rename(entry.tempPath, entry.targetPath);
-    return { targetPath: entry.targetPath, bytesWritten: entry.bytesWritten };
+    try {
+      await entry.writeQueue;
+      await entry.handle.close();
+      await rename(entry.tempPath, entry.targetPath);
+      return { targetPath: entry.targetPath, bytesWritten: entry.bytesWritten };
+    } catch (err) {
+      await entry.handle.close().catch(() => {});
+      await rm(entry.tempPath, { force: true }).catch(() => {});
+      throw err;
+    }
   });
 
-  ipcMain.handle('fermata:export-abort', async (_event, streamId: string) => {
+  ipcMain.handle('fermata:export-abort', async (event, streamId: string) => {
+    assertAuthorizedSender(event);
     const entry = activeStreams.get(streamId);
     if (!entry) {
       return;
@@ -226,18 +334,20 @@ function registerIpcHandlers(
     await entry.handle.close().catch(() => {});
     await rm(entry.tempPath, { force: true });
   });
-
-  ipcMain.handle('fermata:quit-with-code', (_event, exitCode: number) => {
-    app.exit(exitCode);
-  });
 }
 
 function createMainWindow(): BrowserWindow {
+  const workArea = screen.getPrimaryDisplay().workAreaSize;
+  const width = Math.min(1520, Math.max(800, Math.round(workArea.width * 0.92)));
+  const height = Math.min(940, Math.max(540, Math.round(workArea.height * 0.92)));
+  const minWidth = Math.min(1120, Math.max(760, Math.round(workArea.width * 0.72)));
+  const minHeight = Math.min(740, Math.max(520, Math.round(workArea.height * 0.72)));
+
   const mainWindow = new BrowserWindow({
-    width: 1520,
-    height: 940,
-    minWidth: 1120,
-    minHeight: 740,
+    width,
+    height,
+    minWidth,
+    minHeight,
     backgroundColor: '#0B0D12',
     show: false,
     webPreferences: {
@@ -246,6 +356,13 @@ function createMainWindow(): BrowserWindow {
       nodeIntegration: false,
       sandbox: false,
     },
+  });
+
+  activeMainWindow = mainWindow;
+  mainWindow.on('closed', () => {
+    if (activeMainWindow === mainWindow) {
+      activeMainWindow = null;
+    }
   });
 
   mainWindow.once('ready-to-show', () => {

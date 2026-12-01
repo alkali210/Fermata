@@ -57,4 +57,41 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
       parseVisualPreset(JSON.stringify({ schemaVersion: 99, name: 'Future' })),
     ).toThrow(/Unsupported visual preset schemaVersion 99/i);
   });
+
+  it('rejects malformed field types, inverted bounds, and inconsistent codec combinations', () => {
+    expect(() =>
+      parseProjectDocument(JSON.stringify({ schemaVersion: 1, visual: null })),
+    ).toThrow(/project\.visual/i);
+
+    expect(() =>
+      parseProjectDocument(JSON.stringify({ schemaVersion: 1, tracks: 'not-an-array' })),
+    ).toThrow(/project\.tracks/i);
+
+    expect(() =>
+      parseVisualPreset(
+        JSON.stringify({
+          schemaVersion: 1,
+          waterfall: { keyboard: { minMidiPitch: 90, maxMidiPitch: 60 } },
+        }),
+      ),
+    ).toThrow(/minMidiPitch/i);
+
+    expect(() =>
+      parseProjectDocument(
+        JSON.stringify({
+          schemaVersion: 1,
+          export: { container: 'mp4', videoCodec: 'vp9', audioCodec: 'aac' },
+        }),
+      ),
+    ).toThrow(/videoCodec/i);
+
+    expect(() =>
+      parseVisualPreset(
+        JSON.stringify({
+          schemaVersion: 1,
+          particles: { size: [12, 3] },
+        }),
+      ),
+    ).toThrow(/size/i);
+  });
 });

@@ -14,6 +14,10 @@ export interface OpenedFileResult {
   bytes: Uint8Array;
 }
 
+export type AuthorizedReadResult =
+  | { ok: true; filePath: string; fileName: string; bytes: Uint8Array }
+  | { ok: false; filePath: string; missing: boolean; error: string };
+
 export interface FermataBridge {
   readonly platform: string;
   getP0Config(): Promise<{
@@ -26,6 +30,7 @@ export interface FermataBridge {
   readProjectFile(relativePath: string): Promise<Uint8Array>;
   writeJsonFile(targetPath: string, data: unknown): Promise<void>;
   openFile(kind: OpenFileKind): Promise<OpenedFileResult | null>;
+  readAuthorizedFile(filePath: string): Promise<AuthorizedReadResult>;
   saveTextFile(params: {
     kind: 'project' | 'preset';
     defaultName: string;
@@ -52,6 +57,8 @@ const api: FermataBridge = {
   writeJsonFile: (targetPath: string, data: unknown) =>
     ipcRenderer.invoke('fermata:write-json-file', targetPath, data),
   openFile: (kind: OpenFileKind) => ipcRenderer.invoke('fermata:open-file', kind),
+  readAuthorizedFile: (filePath: string) =>
+    ipcRenderer.invoke('fermata:read-authorized-file', filePath),
   saveTextFile: (params) => ipcRenderer.invoke('fermata:save-text-file', params),
   chooseExportPath: (params) => ipcRenderer.invoke('fermata:choose-export-path', params),
   exportStream: {
