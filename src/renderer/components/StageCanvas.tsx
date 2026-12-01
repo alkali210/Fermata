@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, FileMusic, ImagePlus, Sparkles } from 'lucide-react';
 import { createParticleSystemState, type ParticleSystemState } from '@core/model/visualState';
-import { asCompositionMicros, compositionToPerformanceMicros } from '@core/time/clock';
+import { asCompositionMicros } from '@core/time/clock';
 import { rasterizeImageBytesToBitmap, rasterizeSvgToImageBitmap } from '@engines/export/exportCoordinator';
 import { WebGpuOffscreenRenderer } from '@engines/renderer/offscreenRenderer';
 import { initializeWebGpuContext, type WebGpuDeviceContext } from '@engines/renderer/webgpuContext';
@@ -24,12 +24,16 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
 
   const [gpuError, setGpuError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [gpuReadyNonce, setGpuReadyNonce] = useState(0);
+  const [textureReadyNonce, setTextureReadyNonce] = useState(0);
 
   const project = useProjectStore((s) => s.project);
   const timeline = useProjectStore((s) => s.timeline);
   const verovioResult = useProjectStore((s) => s.verovioResult);
   const scoreLayoutIndex = useProjectStore((s) => s.scoreLayoutIndex);
   const scoreError = useProjectStore((s) => s.scoreError);
+  const audioError = useProjectStore((s) => s.audioError);
+  const assetWarnings = useProjectStore((s) => s.assetWarnings);
   const isPlaying = useProjectStore((s) => s.isPlaying);
   const currentMicros = useProjectStore((s) => s.currentMicros);
   const previewSeekNonce = useProjectStore((s) => s.previewSeekNonce);
@@ -57,7 +61,15 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
       .then((ctx) => {
         if (disposed) return;
         gpuCtxRef.current = ctx;
-        rendererRef.current = new WebGpuOffscreenRenderer(ctx, previewW, previewH, canvas);
+        const latestProj = useProjectStore.getState().project;
+        const port = latestProj.export.height > latestProj.export.width;
+        rendererRef.current = new WebGpuOffscreenRenderer(
+          ctx,
+          port ? 720 : 1280,
+          port ? 1280 : 720,
+          canvas,
+        );
+        setGpuReadyNonce((n) => n + 1);
         onGpuReady?.(ctx);
       })
       .catch((err) => {
@@ -75,16 +87,23 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
     };
   }, []);
 
-  // Resize preview render target cleanly when aspect ratio changes (DPI independent)
+  // Resize preview render target cleanly when aspect ratio or GPU readiness changes
   useEffect(() => {
     rendererRef.current?.resize(previewW, previewH);
-  }, [previewW, previewH]);
+  }, [previewW, previewH, gpuReadyNonce]);
 
-  // Upload rasterized Verovio SVG pages whenever score or ink/breaks change
+  // Upload rasterized Verovio SVG pages whenever score, ink/breaks, or GPU readiness change
   useEffect(() => {
     let cancelled = false;
     const renderer = rendererRef.current;
-    if (!renderer || !verovioResult) return;
+    if (!renderer) return;
+    if (!verovioResult) {
+      for (const old of scoreBitmapsRef.current) old.close();
+      scoreBitmapsRef.current = [];
+      renderer.setScoreImageBitmap(null);
+      setTextureReadyNonce((n) => n + 1);
+      return;
+    }
 
     const texW = 2048;
     const texH = Math.round(texW * 0.68);
@@ -99,20 +118,22 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
       scoreBitmapsRef.current = bitmaps;
       lastPageIdxRef.current = 0;
       renderer.setScoreImageBitmap(bitmaps[0] ?? null);
+      setTextureReadyNonce((n) => n + 1);
     });
 
     return () => {
       cancelled = true;
     };
-  }, [verovioResult, scoreBitmapVersion]);
+  }, [verovioResult, scoreBitmapVersion, gpuReadyNonce]);
 
-  // Upload background image texture when changed
+  // Upload background image texture when changed or once GPU initializes
   useEffect(() => {
     let cancelled = false;
     const renderer = rendererRef.current;
     if (!renderer) return;
     if (!backgroundImageBytes) {
       renderer.setBackgroundImageBitmap(null);
+      setTextureReadyNonce((n) => n + 1);
       return;
     }
     void rasterizeImageBytesToBitmap(backgroundImageBytes).then((bmp) => {
@@ -122,11 +143,12 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
       }
       renderer.setBackgroundImageBitmap(bmp);
       bmp.close();
+      setTextureReadyNonce((n) => n + 1);
     });
     return () => {
       cancelled = true;
     };
-  }, [backgroundImageBytes, backgroundBitmapVersion]);
+  }, [backgroundImageBytes, backgroundBitmapVersion, gpuReadyNonce]);
 
   // Render helper shared for paused updates and rAF playback loop
   const drawFrameAt = (compMicros: number, dtSeconds: number) => {
@@ -147,16 +169,11 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
       particleStateRef.current = createParticleSystemState(project.visual.particles.seed);
     }
 
-    const perfMicros = compositionToPerformanceMicros(
-      asCompositionMicros(compMicros),
-      project.audio.source === 'external' ? project.audio.audioOffsetMs : 0,
-    );
-
     const followState = scoreLayoutIndex
       ? evaluateScoreStateAt(
           scoreLayoutIndex,
           effectiveTimeline,
-          perfMicros,
+          asCompositionMicros(compMicros),
           project.visual.score.smoothScroll,
         )
       : undefined;
@@ -179,12 +196,23 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
     });
   };
 
-  // Single-frame render on paused scrub or visual parameter changes
+  // Single-frame render on paused scrub, texture uploads, or GPU init completion
   useEffect(() => {
     if (!isPlaying && timeline) {
       drawFrameAt(currentMicros, 0);
     }
-  });
+  }, [
+    isPlaying,
+    timeline,
+    project,
+    scoreLayoutIndex,
+    currentMicros,
+    previewSeekNonce,
+    gpuReadyNonce,
+    textureReadyNonce,
+    previewW,
+    previewH,
+  ]);
 
   // Real-time playback animation loop synced to Web Audio clock
   useEffect(() => {
@@ -283,7 +311,7 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
                 type="button"
                 onClick={async () => {
                   const file = await window.fermata.openFile('score');
-                  if (file) await loadScoreBytes(new Uint8Array(file.bytes), file.fileName);
+                  if (file) await loadScoreBytes(new Uint8Array(file.bytes), file.fileName, file.filePath);
                 }}
                 className="rounded-md bg-[#5BC0EB] px-3.5 py-1.5 text-xs font-semibold text-[#0B0D12] transition hover:bg-[#77CCE0]"
               >
@@ -310,9 +338,25 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
           </div>
         )}
 
-        {scoreError && (
-          <div className="absolute bottom-3 left-3 right-3 rounded-md border border-rose-500/40 bg-rose-950/90 px-3 py-2 text-xs text-rose-200">
-            {scoreError}
+        {(scoreError || audioError || assetWarnings.length > 0) && (
+          <div className="absolute bottom-3 left-3 right-3 flex flex-col gap-1.5">
+            {scoreError && (
+              <div className="rounded-md border border-rose-500/40 bg-rose-950/90 px-3 py-2 text-xs text-rose-200">
+                {scoreError}
+              </div>
+            )}
+            {audioError && (
+              <div className="rounded-md border border-rose-500/40 bg-rose-950/90 px-3 py-2 text-xs text-rose-200">
+                {audioError}
+              </div>
+            )}
+            {assetWarnings.length > 0 && (
+              <div className="rounded-md border border-amber-500/40 bg-amber-950/90 px-3 py-2 text-xs text-amber-200">
+                {assetWarnings.map((w, idx) => (
+                  <div key={idx}>{w}</div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>

@@ -23,7 +23,7 @@ export function TransportBar() {
   const trimEndUs = project.trim.endMicros ?? durationUs;
 
   return (
-    <footer className="flex h-[74px] shrink-0 items-center gap-4 border-t border-[#222838] bg-[#11141C] px-4 select-none">
+    <footer className="flex min-h-[70px] shrink-0 flex-wrap items-center gap-3 border-t border-[#222838] bg-[#11141C] px-3 py-1.5 select-none">
       <div className="flex items-center gap-1.5">
         <button
           type="button"
@@ -77,12 +77,12 @@ export function TransportBar() {
                   d.trim.startMicros = asCompositionMicros(v);
                 }, false);
               }}
-              className="h-1 w-24 cursor-pointer accent-[#E8B86D]"
+              className="h-1 w-16 xl:w-24 cursor-pointer accent-[#E8B86D]"
             />
             <span className="font-mono text-[#C8D0E0]">{formatTimecode(trimStartUs)}</span>
           </label>
 
-          <span className="text-[#667085]">
+          <span className="hidden md:inline text-[#667085]">
             Clock: {project.audio.source === 'silent' || project.audio.muted ? 'Frame wall' : 'Web Audio master'}
             {project.audio.source === 'external' ? ` (${project.audio.audioOffsetMs >= 0 ? '+' : ''}${project.audio.audioOffsetMs} ms)` : ''}
           </span>
@@ -102,7 +102,7 @@ export function TransportBar() {
                   d.trim.endMicros = asCompositionMicros(v);
                 }, false);
               }}
-              className="h-1 w-24 cursor-pointer accent-[#E8B86D]"
+              className="h-1 w-16 xl:w-24 cursor-pointer accent-[#E8B86D]"
             />
             <span className="font-mono text-[#C8D0E0]">{formatTimecode(trimEndUs)}</span>
           </label>

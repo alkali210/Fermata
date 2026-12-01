@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
   Eye,
   EyeOff,
@@ -10,6 +10,7 @@ import {
   VolumeX,
   Waves,
 } from 'lucide-react';
+import { probeExactExportConfig, type ExactExportProbeResult } from '@engines/export/codecProbe';
 import { sharedAudioEngine, useProjectStore } from '../store/useProjectStore';
 
 export type InspectorTabId = 'stage' | 'score' | 'waterfall' | 'fx' | 'audio' | 'export';
@@ -145,12 +146,76 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
   const loadSoundFontBytes = useProjectStore((s) => s.loadSoundFontBytes);
   const loadExternalAudioBytes = useProjectStore((s) => s.loadExternalAudioBytes);
   const loadBackgroundImageBytes = useProjectStore((s) => s.loadBackgroundImageBytes);
+  const resyncLiveAudio = useProjectStore((s) => s.resyncLiveAudio);
   const probeCodecs = useProjectStore((s) => s.probeCodecs);
   const startExport = useProjectStore((s) => s.startExport);
   const cancelExport = useProjectStore((s) => s.cancelExport);
 
+  const [codecMatrix, setCodecMatrix] = useState<
+    Record<'mp4:h264' | 'mp4:h265' | 'webm:vp9', ExactExportProbeResult | undefined>
+  >({
+    'mp4:h264': undefined,
+    'mp4:h265': undefined,
+    'webm:vp9': undefined,
+  });
+
   const v = project.visual;
   const isPortrait = project.export.height > project.export.width;
+
+  useEffect(() => {
+    let cancelled = false;
+    const baseSettings = {
+      width: project.export.width,
+      height: project.export.height,
+      fps: project.export.fps,
+      videoBitrate: project.export.videoBitrate,
+      audioBitrate: project.export.audioBitrate,
+    };
+    void Promise.all([
+      probeExactExportConfig({
+        ...baseSettings,
+        container: 'mp4',
+        videoCodec: 'h264',
+        audioCodec: 'aac',
+      }),
+      probeExactExportConfig({
+        ...baseSettings,
+        container: 'mp4',
+        videoCodec: 'h265',
+        audioCodec: 'aac',
+      }),
+      probeExactExportConfig({
+        ...baseSettings,
+        container: 'webm',
+        videoCodec: 'vp9',
+        audioCodec: 'opus',
+      }),
+    ]).then(([h264, h265, vp9]) => {
+      if (!cancelled) {
+        setCodecMatrix({
+          'mp4:h264': h264,
+          'mp4:h265': h265,
+          'webm:vp9': vp9,
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    project.export.width,
+    project.export.height,
+    project.export.fps.numerator,
+    project.export.fps.denominator,
+    project.export.videoBitrate,
+    project.export.audioBitrate,
+  ]);
+
+  const activeCodecKey = `${project.export.container}:${project.export.videoCodec}` as
+    | 'mp4:h264'
+    | 'mp4:h265'
+    | 'webm:vp9';
+  const activeCodecSupport = codecMatrix[activeCodecKey];
 
   const handleStartExport = async () => {
     if (!timeline) return;
@@ -164,7 +229,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
   };
 
   return (
-    <aside className="flex w-[360px] shrink-0 flex-col border-l border-[#222838] bg-[#11141C]">
+    <aside className="flex w-[310px] lg:w-[340px] xl:w-[360px] shrink-0 flex-col border-l border-[#222838] bg-[#11141C]">
       <nav className="grid grid-cols-6 border-b border-[#222838] bg-[#0E1118]">
         {TABS.map((t) => (
           <button
@@ -395,7 +460,12 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                       type="button"
                       onClick={async () => {
                         const file = await window.fermata.openFile('image');
-                        if (file) loadBackgroundImageBytes(new Uint8Array(file.bytes), file.fileName);
+                        if (file)
+                          loadBackgroundImageBytes(
+                            new Uint8Array(file.bytes),
+                            file.fileName,
+                            file.filePath,
+                          );
                       }}
                       className="shrink-0 rounded border border-[#2B3346] bg-[#181C27] px-2.5 py-1 text-xs text-[#ECEFF7] hover:bg-[#222838]"
                     >
@@ -616,6 +686,19 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                     onChange={(val) =>
                       updateProject((d) => {
                         d.visual.score.backplate.cornerRadiusPx = val;
+                      })
+                    }
+                  />
+                  <SliderRow
+                    label="Backplate blur"
+                    value={v.score.backplate.blurPx}
+                    min={0}
+                    max={24}
+                    step={1}
+                    suffix=" px"
+                    onChange={(val) =>
+                      updateProject((d) => {
+                        d.visual.score.backplate.blurPx = val;
                       })
                     }
                   />
@@ -1024,11 +1107,12 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   <button
                     key={src}
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
                       updateProject((d) => {
                         d.audio.source = src;
-                      })
-                    }
+                      });
+                      void resyncLiveAudio();
+                    }}
                     className={`rounded py-1 capitalize transition ${
                       project.audio.source === src
                         ? 'bg-[#252D40] font-medium text-[#ECEFF7]'
@@ -1074,7 +1158,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   type="button"
                   onClick={async () => {
                     const file = await window.fermata.openFile('soundfont');
-                    if (file) loadSoundFontBytes(new Uint8Array(file.bytes), file.fileName);
+                    if (file) loadSoundFontBytes(new Uint8Array(file.bytes), file.fileName, file.filePath);
                   }}
                   className="shrink-0 rounded border border-[#2B3346] bg-[#181C27] px-2.5 py-1 text-xs text-[#ECEFF7] hover:bg-[#222838]"
                 >
@@ -1092,7 +1176,12 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   type="button"
                   onClick={async () => {
                     const file = await window.fermata.openFile('audio');
-                    if (file) await loadExternalAudioBytes(new Uint8Array(file.bytes), file.fileName);
+                    if (file)
+                      await loadExternalAudioBytes(
+                        new Uint8Array(file.bytes),
+                        file.fileName,
+                        file.filePath,
+                      );
                   }}
                   className="shrink-0 rounded border border-[#2B3346] bg-[#181C27] px-2.5 py-1 text-xs text-[#ECEFF7] hover:bg-[#222838]"
                 >
@@ -1106,11 +1195,14 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 max={2000}
                 step={1}
                 suffix=" ms"
-                onChange={(val) =>
+                onChange={(val) => {
                   updateProject((d) => {
                     d.audio.audioOffsetMs = val;
-                  })
-                }
+                  });
+                  if (project.audio.source === 'external') {
+                    void resyncLiveAudio();
+                  }
+                }}
               />
             </Section>
           </>
@@ -1223,9 +1315,24 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   }}
                   className="rounded border border-[#2B3346] bg-[#181C27] px-2 py-1 text-xs text-[#E2E7F2]"
                 >
-                  <option value="mp4:h264">MP4 (H.264 + AAC)</option>
-                  <option value="mp4:h265">MP4 (HEVC + AAC)</option>
-                  <option value="webm:vp9">WebM (VP9 + Opus)</option>
+                  <option
+                    value="mp4:h264"
+                    disabled={codecMatrix['mp4:h264']?.supported === false}
+                  >
+                    MP4 (H.264 + AAC){codecMatrix['mp4:h264']?.supported === false ? ' [Unsupported]' : ''}
+                  </option>
+                  <option
+                    value="mp4:h265"
+                    disabled={codecMatrix['mp4:h265']?.supported === false}
+                  >
+                    MP4 (HEVC + AAC){codecMatrix['mp4:h265']?.supported === false ? ' [Unsupported]' : ''}
+                  </option>
+                  <option
+                    value="webm:vp9"
+                    disabled={codecMatrix['webm:vp9']?.supported === false}
+                  >
+                    WebM (VP9 + Opus){codecMatrix['webm:vp9']?.supported === false ? ' [Unsupported]' : ''}
+                  </option>
                 </select>
               </div>
 
@@ -1262,10 +1369,16 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 </button>
               </div>
 
+              {activeCodecSupport && !activeCodecSupport.supported && (
+                <p className="rounded bg-amber-950/60 px-2.5 py-1.5 text-xs text-amber-200">
+                  {activeCodecSupport.reason ?? 'Selected codec configuration is unsupported on this GPU.'}
+                </p>
+              )}
+
               {!isExporting ? (
                 <button
                   type="button"
-                  disabled={!timeline}
+                  disabled={!timeline || activeCodecSupport?.supported === false}
                   onClick={() => void handleStartExport()}
                   className="w-full rounded-md bg-[#5BC0EB] py-2 text-xs font-semibold text-[#0B0D12] transition hover:bg-[#77CCE0] disabled:opacity-40"
                 >

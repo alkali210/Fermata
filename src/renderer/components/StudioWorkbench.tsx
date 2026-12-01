@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
+import { strToU8, zipSync } from 'fflate';
 import { parseProjectDocument, serializeProjectDocument } from '@core/model/persistence';
+import { asCompositionMicros } from '@core/time/clock';
 import { useProjectStore } from '../store/useProjectStore';
 import { InspectorPanel, type InspectorTabId } from './InspectorPanel';
 import { StageCanvas } from './StageCanvas';
@@ -60,6 +62,26 @@ export function StudioWorkbench() {
 
       const store = useProjectStore.getState();
       try {
+        // Verify MXL import -> project JSON save -> project JSON reopen round-trip
+        const mxlContainer =
+          '<?xml version="1.0" encoding="UTF-8"?><container><rootfiles><rootfile full-path="score.musicxml"/></rootfiles></container>';
+        const mxlDemo = await (async () => {
+          await store.loadDemoScore();
+          const demoXml = useProjectStore.getState().scoreAsset?.rawXml ?? '';
+          return zipSync({
+            'META-INF/container.xml': strToU8(mxlContainer),
+            'score.musicxml': strToU8(demoXml),
+          });
+        })();
+        await store.loadScoreBytes(mxlDemo, 'smoke_roundtrip.mxl');
+        const mxlProjectJson = serializeProjectDocument(useProjectStore.getState().project);
+        await store.setProjectDocument(parseProjectDocument(mxlProjectJson));
+        const mxlReopenVerified = Boolean(
+          useProjectStore.getState().timeline?.performanceNotes.length &&
+            useProjectStore.getState().scoreAsset?.format === 'mxl' &&
+            !useProjectStore.getState().scoreError,
+        );
+
         await store.loadDemoScore();
         await store.probeCodecs();
 
@@ -76,32 +98,43 @@ export function StudioWorkbench() {
           serializeProjectDocument(useProjectStore.getState().project),
         );
 
-        // Seek halfway so StageCanvas draws an active frame
-        store.seekToMicros(2_000_000);
+        // Trim exact 1.000s range so both video and audio match cleanly without overrides
+        store.updateProject((d) => {
+          d.trim = {
+            startMicros: asCompositionMicros(0),
+            endMicros: asCompositionMicros(1_000_000),
+          };
+        }, false);
+
+        // Seek into active note range so StageCanvas draws an active frame
+        store.seekToMicros(500_000);
         await new Promise((r) => setTimeout(r, 250));
 
-        // 16:9 export smoke (60 frames = 1s)
+        // 16:9 export smoke (trimmed 1.000s = 60 frames)
         store.setAspectRatioPreset('16:9', '1080p');
         const res16x9 = await useProjectStore
           .getState()
-          .startExport('ui-smoke-16x9.mp4', 60);
+          .startExport('ui-smoke-16x9.mp4');
 
-        // 9:16 vertical export smoke (60 frames = 1s)
+        // 9:16 vertical export smoke (trimmed 1.000s = 60 frames)
         useProjectStore.getState().setAspectRatioPreset('9:16', '1080p');
         const res9x16 = await useProjectStore
           .getState()
-          .startExport('ui-smoke-9x16.mp4', 60);
+          .startExport('ui-smoke-9x16.mp4');
 
         const passed = Boolean(
           useProjectStore.getState().timeline &&
             useProjectStore.getState().scoreLayoutIndex &&
+            mxlReopenVerified &&
             modifiedIntensity === 1.25 &&
             undoneIntensity === 0.7 &&
             redoneIntensity === 1.25 &&
             roundTripDoc.visual.bloom.intensity === 1.25 &&
             res16x9 &&
+            res16x9.totalFrames === 60 &&
             res16x9.bytesWritten > 1024 &&
             res9x16 &&
+            res9x16.totalFrames === 60 &&
             res9x16.bytesWritten > 1024,
         );
 
@@ -110,6 +143,7 @@ export function StudioWorkbench() {
           title: useProjectStore.getState().project.title,
           tracks: useProjectStore.getState().project.tracks.length,
           systems: useProjectStore.getState().scoreLayoutIndex?.systems.length ?? 0,
+          mxlReopenVerified,
           undoRedoVerified: undoneIntensity === 0.7 && redoneIntensity === 1.25,
           export16x9: res16x9,
           export9x16: res9x16,

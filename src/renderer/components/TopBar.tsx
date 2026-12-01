@@ -38,7 +38,7 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
   const handleOpenScore = async () => {
     const file = await window.fermata.openFile('score');
     if (file) {
-      await loadScoreBytes(new Uint8Array(file.bytes), file.fileName);
+      await loadScoreBytes(new Uint8Array(file.bytes), file.fileName, file.filePath);
     }
   };
 
@@ -55,13 +55,17 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
   };
 
   const handleSaveProject = async () => {
-    const content = serializeProjectDocument(project);
-    const safeName = `${(project.title || 'fermata-project').replace(/[^a-z0-9_-]+/gi, '_')}.fermata.json`;
-    await window.fermata.saveTextFile({
-      kind: 'project',
-      defaultName: safeName,
-      content,
-    });
+    try {
+      const content = serializeProjectDocument(project);
+      const safeName = `${(project.title || 'fermata-project').replace(/[^a-z0-9_-]+/gi, '_')}.fermata.json`;
+      await window.fermata.saveTextFile({
+        kind: 'project',
+        defaultName: safeName,
+        content,
+      });
+    } catch (err) {
+      useProjectStore.setState({ scoreError: `Failed to save project: ${(err as Error).message}` });
+    }
   };
 
   const handleLoadPreset = async () => {
@@ -86,7 +90,7 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
   };
 
   return (
-    <header className="flex h-12 shrink-0 items-center justify-between border-b border-[#222838] bg-[#11141C] px-4 select-none">
+    <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#222838] bg-[#11141C] px-3 py-1.5 select-none">
       <div className="flex items-center gap-3">
         <div className="flex items-center gap-2">
           <span className="flex h-6 w-6 items-center justify-center rounded-md bg-[#5BC0EB]/15 text-[#5BC0EB]">
