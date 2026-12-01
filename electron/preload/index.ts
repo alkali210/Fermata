@@ -1,0 +1,44 @@
+import { contextBridge, ipcRenderer } from 'electron';
+
+export interface ExportStreamOpenResult {
+  streamId: string;
+  tempPath: string;
+  targetPath: string;
+}
+
+export interface FermataBridge {
+  readonly platform: string;
+  getP0Config(): Promise<{
+    verifyReportPath: string | null;
+    benchOutDir: string;
+    appRoot: string;
+  }>;
+  readProjectFile(relativePath: string): Promise<Uint8Array>;
+  writeJsonFile(targetPath: string, data: unknown): Promise<void>;
+  exportStream: {
+    open(targetPath: string): Promise<ExportStreamOpenResult>;
+    write(streamId: string, chunk: Uint8Array, position: number): Promise<void>;
+    finalize(streamId: string): Promise<{ targetPath: string; bytesWritten: number }>;
+    abort(streamId: string): Promise<void>;
+  };
+  quitWithCode(exitCode: number): Promise<void>;
+}
+
+const api: FermataBridge = {
+  platform: process.platform,
+  getP0Config: () => ipcRenderer.invoke('fermata:get-p0-config'),
+  readProjectFile: (relativePath: string) =>
+    ipcRenderer.invoke('fermata:read-project-file', relativePath),
+  writeJsonFile: (targetPath: string, data: unknown) =>
+    ipcRenderer.invoke('fermata:write-json-file', targetPath, data),
+  exportStream: {
+    open: (targetPath: string) => ipcRenderer.invoke('fermata:export-open', targetPath),
+    write: (streamId: string, chunk: Uint8Array, position: number) =>
+      ipcRenderer.invoke('fermata:export-write', streamId, chunk, position),
+    finalize: (streamId: string) => ipcRenderer.invoke('fermata:export-finalize', streamId),
+    abort: (streamId: string) => ipcRenderer.invoke('fermata:export-abort', streamId),
+  },
+  quitWithCode: (exitCode: number) => ipcRenderer.invoke('fermata:quit-with-code', exitCode),
+};
+
+contextBridge.exposeInMainWorld('fermata', api);

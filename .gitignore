@@ -1,0 +1,10 @@
+node_modules/
+out/
+dist/
+.bench-out/
+*.log
+.vite/
+coverage/
+*.tsbuildinfo
+.DS_Store
+Thumbs.db
