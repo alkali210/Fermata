@@ -30,8 +30,8 @@ importers:
         specifier: ^19.3.1
         version: 19.3.1(react@19.3.1)
       spessasynth_core:
-        specifier: ^4.4.14
-        version: 4.4.14
+        specifier: 4.4.13
+        version: 4.4.13
       spessasynth_lib:
         specifier: ^4.4.11
         version: 4.4.11
@@ -1711,9 +1711,6 @@ packages:
 
   spessasynth_core@4.4.13:
     resolution: {integrity: sha512-FDOVltU2nG3UiNCZFfxpOfyF0684saZ5phvBthFwNtSgXY/U8r2NpmCuAKTasRJTj0tSD/7ndqnTeMLOHhwnEA==}
-
-  spessasynth_core@4.4.14:
-    resolution: {integrity: sha512-1n0viX1YCsCBcPM1W0XFd0kA3rcuzZ/rBcdQiPxAQT4mrvxG3OPB15hpuRGO2NS5wtrdJHUpD88AwK9mlZBefg==}
 
   spessasynth_lib@4.4.11:
     resolution: {integrity: sha512-5NzljzCTMx4A9bs02ZI150EjlwjrWgsMgDui7iQG3n+Jwd4KdBHtHwUz/71/PsDK/n8/2N2lbEGiy/UBwkFRWQ==}
@@ -3685,11 +3682,6 @@ snapshots:
   source-map@0.6.1: {}
 
   spessasynth_core@4.4.13:
-    dependencies:
-      fflate: 0.8.3
-      stb-vorbis: 0.0.8
-
-  spessasynth_core@4.4.14:
     dependencies:
       fflate: 0.8.3
       stb-vorbis: 0.0.8

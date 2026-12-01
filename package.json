@@ -21,7 +21,7 @@
     "mediabunny": "^1.66.5",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "spessasynth_core": "^4.4.14",
+    "spessasynth_core": "4.4.13",
     "spessasynth_lib": "^4.4.11",
     "verovio": "^6.4.1",
     "zustand": "^5.1.0"
