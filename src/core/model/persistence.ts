@@ -496,7 +496,7 @@ function validateVisualPresetObject(parsed: Record<string, unknown>, pathPrefix:
               wObj,
               'noteStyle',
               d.waterfall.noteStyle,
-              (v, p) => expectChoice(v, p, WATERFALL_NOTE_STYLES),
+              (v, p) => v === 'capsule' ? 'flat' : expectChoice(v, p, WATERFALL_NOTE_STYLES),
               wp,
             ),
             noteGradientEnabled: readOptionalField(

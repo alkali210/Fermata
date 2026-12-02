@@ -13,13 +13,16 @@ import {
 } from '@core/model/persistence';
 
 describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
-  it('round-trips ProjectDocument and VisualPreset losslessly', () => {
+  it.each([
+    ['neon', 'floating'],
+    ['opal', 'filament'],
+  ] as const)('round-trips projects and presets with %s notes and a %s beam', (noteStyle, beamStyle) => {
     const doc = createDefaultProjectDocument('Nocturne Op.9');
     doc.audio.audioOffsetMs = -42;
     doc.visual.bloom.intensity = 1.15;
-    doc.visual.waterfall.noteStyle = 'neon';
+    doc.visual.waterfall.noteStyle = noteStyle;
     Object.assign(doc.visual.waterfall.hitLine, {
-      beamStyle: 'floating',
+      beamStyle,
       beamSpeed: 1.6,
       beamLiftPx: 32,
       contactStyle: 'shockwave',
@@ -49,7 +52,7 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     expect(restored.title).toBe('Nocturne Op.9');
     expect(restored.audio.audioOffsetMs).toBe(-42);
     expect(restored.visual.bloom.intensity).toBe(1.15);
-    expect(restored.visual.waterfall.noteStyle).toBe('neon');
+    expect(restored.visual.waterfall.noteStyle).toBe(noteStyle);
     expect(restored.visual.waterfall.hitLine).toEqual(doc.visual.waterfall.hitLine);
     expect(restored.visual.particles).toEqual(doc.visual.particles);
     expect(restored.visual.waterfall.keyboard.whiteKeyColorHex).toBe('#DCE6F8');
@@ -84,6 +87,14 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     Object.assign(preset.waterfall.hitLine, { beamStyle: 'floating', beamSpeed: 0, beamLiftPx: 0 });
     const restored = parseVisualPreset(serializeVisualPreset(preset));
     expect(restored.waterfall.hitLine).toMatchObject({ beamStyle: 'floating', beamSpeed: 0, beamLiftPx: 0 });
+  });
+
+  it('opens legacy capsule notes as flat notes without resetting the waterfall settings', () => {
+    const visual = { schemaVersion: SCHEMA_VERSION, waterfall: { noteStyle: 'capsule', noteOpacity: 0.42 } };
+    const expected = { noteStyle: 'flat', noteOpacity: 0.42 };
+    expect(parseVisualPreset(JSON.stringify(visual)).waterfall).toMatchObject(expected);
+    expect(parseProjectDocument(JSON.stringify({ schemaVersion: SCHEMA_VERSION, visual })).visual.waterfall)
+      .toMatchObject(expected);
   });
 
   it.each(['braided', 'prismatic'])('opens a saved %s beam as a floating wave', (beamStyle) => {

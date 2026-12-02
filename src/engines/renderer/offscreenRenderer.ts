@@ -16,6 +16,7 @@ import backgroundWgsl from './shaders/background.wgsl?raw';
 import bgBlurWgsl from './shaders/bgBlur.wgsl?raw';
 import beamLightWgsl from './shaders/beamLight.wgsl?raw';
 import instancedRectWgsl from './shaders/instancedRect.wgsl?raw';
+import keyboardLayerWgsl from './shaders/keyboardLayer.wgsl?raw';
 import hitLineWgsl from './shaders/hitLine.wgsl?raw';
 import particleWgsl from './shaders/particle.wgsl?raw';
 import scoreOverlayWgsl from './shaders/scoreOverlay.wgsl?raw';
@@ -32,7 +33,7 @@ const BLACK_KEY_SEMITONES = new Set([1, 3, 6, 8, 10]);
 const CONTACT_PULSE_MICROS = 280_000;
 const CONTACT_SHOCKWAVE_MICROS = 420_000;
 const NOTE_STYLE_KIND = {
-  flat: 0, glossy: 6, neon: 7, capsule: 8, outline: 9,
+  flat: 0, glossy: 6, neon: 7, outline: 9, opal: 16,
 } satisfies Record<VisualPreset['waterfall']['noteStyle'], number>;
 const CONTACT_STYLE_KIND = {
   off: 0, soft: 4, pulse: 10, shockwave: 13, current: 14,
@@ -156,6 +157,7 @@ export class WebGpuOffscreenRenderer {
   private readonly bgPipeline: GPURenderPipeline;
   private readonly bgBlurPipeline: GPURenderPipeline;
   private readonly rectPipeline: GPURenderPipeline;
+  private readonly keyboardLayerPipeline: GPURenderPipeline;
   private readonly flarePipeline: GPURenderPipeline;
   private readonly hitLinePipeline: GPURenderPipeline;
   private readonly particlePipeline: GPURenderPipeline;
@@ -198,6 +200,7 @@ export class WebGpuOffscreenRenderer {
   // Bind groups
   private readonly bloomBindGroupLayout: GPUBindGroupLayout;
   private readonly sceneBindGroup: GPUBindGroup;
+  private keyboardLayerBindGroup!: GPUBindGroup;
   private readonly hitLineBindGroup: GPUBindGroup;
   private readonly particleBindGroup: GPUBindGroup;
   private bgBindGroup: GPUBindGroup;
@@ -345,14 +348,13 @@ export class WebGpuOffscreenRenderer {
       entries: [
         { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
         { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
-        { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       ],
     });
     const scenePipelineLayout = this.device.createPipelineLayout({
       bindGroupLayouts: [sceneBindGroupLayout],
     });
 
-    const rectMod = this.device.createShaderModule({ code: `${beamLightWgsl}\n${instancedRectWgsl}` });
+    const rectMod = this.device.createShaderModule({ code: instancedRectWgsl });
     this.rectPipeline = this.device.createRenderPipeline({
       layout: scenePipelineLayout,
       vertex: { module: rectMod, entryPoint: 'vsMain' },
@@ -362,6 +364,19 @@ export class WebGpuOffscreenRenderer {
         targets: [{ format: this.hdrFormat, blend: alphaBlend }],
       },
       primitive: { topology: 'triangle-list' },
+    });
+
+    const keyLayer = this.device.createShaderModule({ code: keyboardLayerWgsl });
+    this.keyboardLayerPipeline = this.device.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module: keyLayer, entryPoint: 'vsMain' },
+      fragment: {
+        module: keyLayer, entryPoint: 'fsMain',
+        targets: [{ format: this.hdrFormat, blend: {
+          color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+          alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+        } }],
+      },
     });
 
     this.flarePipeline = this.device.createRenderPipeline({
@@ -470,7 +485,6 @@ export class WebGpuOffscreenRenderer {
       entries: [
         { binding: 0, resource: { buffer: this.sceneUniformBuf } },
         { binding: 1, resource: { buffer: this.rectStorageBuf } },
-        { binding: 2, resource: { buffer: this.hitLineUniformBuf } },
       ],
     });
     this.hitLineBindGroup = this.device.createBindGroup({
@@ -504,6 +518,13 @@ export class WebGpuOffscreenRenderer {
         GPUTextureUsage.COPY_SRC,
     });
     this.bgHdrView = this.bgHdrTexture.createView();
+    this.keyboardLayerBindGroup = this.device.createBindGroup({
+      layout: this.keyboardLayerPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: this.sceneUniformBuf } },
+        { binding: 1, resource: this.bgHdrView },
+      ],
+    });
 
     const blurW = Math.max(1, Math.floor(width / 2));
     const blurH = Math.max(1, Math.floor(height / 2));
@@ -821,7 +842,8 @@ export class WebGpuOffscreenRenderer {
     this.sceneUniformData[0] = W;
     this.sceneUniformData[1] = H;
     this.sceneUniformData[2] = uiScale;
-    this.sceneUniformData[3] = Number(drawHitLine);
+    const kbdOpacity = visual.waterfall.keyboard.opacity;
+    this.sceneUniformData[3] = kbdOpacity;
     this.sceneUniformData[4] = pad;
     this.sceneUniformData[5] = Math.max(pad, waterfallTop);
     this.sceneUniformData[6] = W - pad;
@@ -937,8 +959,9 @@ export class WebGpuOffscreenRenderer {
 
     const keyboardVisible = visual.layout.keyboard.visible && kbdH > 2;
     const contactCenterY = Math.min(waterfallBottom, H - pad - 0.5);
-    const kbdOpacity = visual.waterfall.keyboard.opacity;
-    const drawKeys = keyboardVisible && kbdOpacity > 0.001;
+    const drawKeys = keyboardVisible && kbdOpacity > 0;
+    const filament = drawHitLine && hitLine.beamStyle === 'filament';
+    const lineTint = drawHitLine ? parseHexToLinearRgba(hitLine.colorHex) : null;
     const contactKind =
       waterfallVisible && hitLine.contactIntensity > 0
         ? CONTACT_STYLE_KIND[hitLine.contactStyle]
@@ -988,6 +1011,7 @@ export class WebGpuOffscreenRenderer {
 
     // 5c. Waterfall note instances
     const noteStartIdx = rectCount;
+    let spillNoteCount = 0;
     const pxPerSec = visual.waterfall.speedPxPerSecond * uiScale;
     const lookAheadMicros = Math.ceil((waterfallH / Math.max(10 * uiScale, pxPerSec)) * 1_000_000);
     const visibleNotes = waterfallVisible
@@ -998,6 +1022,8 @@ export class WebGpuOffscreenRenderer {
     const cornerR = visual.waterfall.noteCornerRadiusPx * uiScale;
     const noteStyleKind = NOTE_STYLE_KIND[visual.waterfall.noteStyle];
     const noteGlowPx = (noteStyleKind === NOTE_STYLE_KIND.neon ? 12 : 4.2) * uiScale;
+    const opal = noteStyleKind === NOTE_STYLE_KIND.opal;
+    const pearlPhase = opal ? (compositionMicros % 6_000_000) * (2 * Math.PI / 6_000_000) : 0;
 
     for (const note of visibleNotes) {
       if (rectCount >= maxNoteInstances) break;
@@ -1017,6 +1043,7 @@ export class WebGpuOffscreenRenderer {
       const clampedBottom = Math.min(waterfallBottom, yBottom);
       const h = clampedBottom - clampedTop;
       if (h <= 0.5) continue;
+      if (waterfallBottom - clampedBottom < 24 * uiScale) spillNoteCount = rectCount - noteStartIdx + 1;
 
       const baseCol = trackColorMap.get(note.trackId) ?? [0.22, 0.74, 0.97, 0.95];
       const isStruck = perfMicros >= note.startMicros && perfMicros < note.endMicros;
@@ -1045,42 +1072,30 @@ export class WebGpuOffscreenRenderer {
         cornerR,
         emissive,
         noteGlowPx,
-        isStruck ? 1.0 : 0.45,
+        opal ? (yBottom - clampedBottom) / uiScale : (isStruck ? 1.0 : 0.45),
         noteStyleKind,
         velScale,
         hitPulse,
-        key.isBlack ? 1 : 0,
+        opal ? pearlPhase + note.midiPitch * 2.39996 : Number(key.isBlack),
       );
     }
     const noteInstanceCount = rectCount - noteStartIdx;
 
     // 5d. Sculpted 3D keyboard + black-key cast shadows + felt rail + sustain pedal bar
     const keyStartIdx = rectCount;
-    if (keyboardVisible) {
-      const whiteBase = parseHexToLinearRgba(visual.waterfall.keyboard.whiteKeyColorHex, kbdOpacity);
-      const blackBase = parseHexToLinearRgba(visual.waterfall.keyboard.blackKeyColorHex, kbdOpacity);
+    if (drawKeys) {
+      const whiteBase = parseHexToLinearRgba(visual.waterfall.keyboard.whiteKeyColorHex);
+      const blackBase = parseHexToLinearRgba(visual.waterfall.keyboard.blackKeyColorHex);
       const pedalVal = visual.waterfall.keyboard.pedalIndicatorEnabled
         ? getPedalStateAt(timeline, perfMicros) / 127
         : 0;
 
       // Subtle dark fallboard felt rail at top edge of keyboard
-      if (drawKeys) {
-        const railH = Math.max(2, 4 * uiScale);
-        this.writeRectInstance(
-          rectCount++,
-          pad,
-          kbdTop - railH * 0.4,
-          innerW,
-          railH,
-          [0.03, 0.008, 0.012, 0.92 * kbdOpacity],
-          [0.01, 0.01, 0.014, 0.96 * kbdOpacity],
-          0,
-          0,
-          1.0,
-          0,
-          3,
-        );
-      }
+      const railH = Math.max(2, 4 * uiScale);
+      this.writeRectInstance(
+        rectCount++, pad, kbdTop - railH * 0.4, innerW, railH,
+        [0.03, 0.008, 0.012, 0.92], [0.01, 0.01, 0.014, 0.96], 0, 0, 1, 0, 3,
+      );
 
       const keyPad = 1 * uiScale;
       // Pass 1: White keys (styleKind = 1)
@@ -1100,68 +1115,43 @@ export class WebGpuOffscreenRenderer {
           whiteBase[0] * 0.88,
           whiteBase[1] * 0.88,
           whiteBase[2] * 0.89,
-          kbdOpacity,
+          1,
         ];
         let emissive = pedalVal * 0.04;
 
         if (litNote && (activeNote || glow > 0.02)) {
-          const hitCol = trackColorMap.get(litNote.trackId)!;
+          const hitCol = filament ? lineTint! : trackColorMap.get(litNote.trackId)!;
           topC = [
             topC[0] * (1 - press * 0.88) + hitCol[0] * press * 0.88,
             topC[1] * (1 - press * 0.88) + hitCol[1] * press * 0.88,
             topC[2] * (1 - press * 0.88) + hitCol[2] * press * 0.88,
-            kbdOpacity,
+            1,
           ];
           botC = [
             botC[0] * (1 - press * 0.48) + hitCol[0] * press * 0.48,
             botC[1] * (1 - press * 0.48) + hitCol[1] * press * 0.48,
             botC[2] * (1 - press * 0.48) + hitCol[2] * press * 0.48,
-            kbdOpacity,
+            1,
           ];
           emissive += press * visual.waterfall.keyboard.activeKeyIntensity * 0.95;
         }
 
-        if (drawKeys) {
-          this.writeRectInstance(
-            rectCount++,
-            kx,
-            kbdTop + pressOffsetY,
-            kw,
-            kh,
-            topC,
-            botC,
-            3.5 * uiScale,
-            emissive,
-            2.0 * uiScale,
-            0.25,
-            1,
-            press,
-          );
-        }
+        this.writeRectInstance(
+          rectCount++, kx, kbdTop + pressOffsetY, kw, kh, topC, botC,
+          3.5 * uiScale, emissive, 2.0 * uiScale, 0.25, 1, press,
+        );
       }
 
       // Pass 2: Soft cast shadows under black keys (styleKind = 3)
-      if (drawKeys) {
-        for (const k of this.cachedKeys) {
-          if (!k.isBlack) continue;
-          const kx = pad + k.xNorm * innerW;
-          const kw = Math.max(2 * uiScale, k.wNorm * innerW);
-          const kh = kbdH * 0.62;
-          this.writeRectInstance(
-            rectCount++,
-            kx + 1.5 * uiScale,
-            kbdTop + 1 * uiScale,
-            kw + 2.5 * uiScale,
-            kh + 3.5 * uiScale,
-            [0, 0, 0, 0.36 * kbdOpacity],
-            [0, 0, 0, 0.42 * kbdOpacity],
-            3.5 * uiScale,
-            0,
-            3.0 * uiScale,
-            0,
-            3,
-          );
-        }
+      for (const k of this.cachedKeys) {
+        if (!k.isBlack) continue;
+        const kx = pad + k.xNorm * innerW;
+        const kw = Math.max(2 * uiScale, k.wNorm * innerW);
+        const kh = kbdH * 0.62;
+        this.writeRectInstance(
+          rectCount++, kx + 1.5 * uiScale, kbdTop + uiScale, kw + 2.5 * uiScale, kh + 3.5 * uiScale,
+          [0, 0, 0, 0.36], [0, 0, 0, 0.42], 3.5 * uiScale, 0, 3.0 * uiScale, 0, 3,
+        );
       }
 
       // Pass 3: Black keys (styleKind = 2)
@@ -1181,40 +1171,27 @@ export class WebGpuOffscreenRenderer {
         let emissive = pedalVal * 0.04;
 
         if (litNote && (activeNote || glow > 0.02)) {
-          const hitCol = trackColorMap.get(litNote.trackId)!;
+          const hitCol = filament ? lineTint! : trackColorMap.get(litNote.trackId)!;
           topC = [
             topC[0] * (1 - press) + hitCol[0] * press,
             topC[1] * (1 - press) + hitCol[1] * press,
             topC[2] * (1 - press) + hitCol[2] * press,
-            kbdOpacity,
+            1,
           ];
           botC = topC;
           emissive += press * visual.waterfall.keyboard.activeKeyIntensity;
         }
 
-        if (drawKeys) {
-          this.writeRectInstance(
-            rectCount++,
-            kx,
-            kbdTop + pressOffsetY,
-            kw,
-            kh,
-            topC,
-            botC,
-            2.8 * uiScale,
-            emissive,
-            3.0 * uiScale,
-            0.35,
-            2,
-            press,
-          );
-        }
+        this.writeRectInstance(
+          rectCount++, kx, kbdTop + pressOffsetY, kw, kh, topC, botC,
+          2.8 * uiScale, emissive, 3.0 * uiScale, 0.35, 2, press,
+        );
       }
 
-      if (drawKeys && pedalVal > 0.05) {
+      if (pedalVal > 0.05) {
         const pedCol = parseHexToLinearRgba(
           visual.waterfall.hitLine.colorHex,
-          0.85 * pedalVal * kbdOpacity,
+          0.85 * pedalVal,
         );
         const pedH = Math.max(2, 4 * uiScale);
         this.writeRectInstance(
@@ -1389,7 +1366,7 @@ export class WebGpuOffscreenRenderer {
       );
 
       const ribbonClip = visual.particles.style === 'ribbon'
-        ? { left: pad, top: Math.max(pad, waterfallTop), right: W - pad, bottom: Math.min(H - pad, waterfallBottom) }
+        ? { left: pad, top: Math.max(pad, waterfallTop), right: W - pad, bottom: H - pad }
         : undefined;
       for (const p of evaluatedParticles) {
         if (particleCount === MAX_PARTICLE_INSTANCES) break;
@@ -1431,17 +1408,17 @@ export class WebGpuOffscreenRenderer {
       this.hitUniformData[1] = H;
       this.hitUniformData[2] = contactCenterY;
       this.hitUniformData[3] = Math.max(0.45, hitLine.thicknessPx * uiScale * 0.5);
-      this.hitUniformData.set(parseHexToLinearRgba(hitLine.colorHex), 4);
+      this.hitUniformData.set(lineTint!, 4);
       this.hitUniformData[8] = hitLine.glowIntensity;
       this.hitUniformData[9] = uiScale;
       this.hitUniformData[10] = pad;
       this.hitUniformData[11] = W - pad;
-      const floatingBeam = hitLine.beamStyle === 'floating';
-      this.hitUniformData[12] = Number(floatingBeam);
-      // A bounded phase preserves precision on long timelines; all harmonics wrap together.
-      this.hitUniformData[13] = floatingBeam
-        ? ((compositionMicros * hitLine.beamSpeed / 4_000_000) % 1) * 2 * Math.PI : 0;
-      this.hitUniformData[14] = floatingBeam ? hitLine.beamLiftPx * uiScale : 0;
+      const animated = hitLine.beamStyle !== 'steady';
+      this.hitUniformData[12] = filament ? 2 : Number(animated);
+      // Filament knots evolve over 16 turns. Bound the clock without resetting them every turn.
+      const turns = animated ? (compositionMicros * hitLine.beamSpeed / 4_000_000) % (filament ? 16 : 1) : 0;
+      this.hitUniformData[13] = turns * 2 * Math.PI;
+      this.hitUniformData[14] = animated ? hitLine.beamLiftPx * uiScale : 0;
       this.hitUniformData[15] = Math.max(pad, waterfallTop);
       const field = this.hitUniformData;
       field.fill(0, BEAM_HEADER_FLOATS);
@@ -1457,7 +1434,9 @@ export class WebGpuOffscreenRenderer {
         const gain = envelope * noteVelocityScale(note.velocity, velocityResponsive);
         const color = trackColorMap.get(note.trackId)!;
         const center = (key.xNorm + key.wNorm * 0.5) * lastSample;
-        const sigma = Math.max(43 * uiScale / innerW, key.wNorm * 1.55) * lastSample;
+        // Keep adjacent filament strikes distinct, even on the black keys of a chord.
+        const sigma = filament ? Math.max(1, key.wNorm * 0.58 * lastSample)
+          : Math.max(43 * uiScale / innerW, key.wNorm * 1.55) * lastSample;
         const from = Math.max(0, Math.ceil(center - sigma * 3));
         const to = Math.min(lastSample, Math.floor(center + sigma * 3));
         for (let sample = from; sample <= to; sample++) {
@@ -1573,7 +1552,7 @@ export class WebGpuOffscreenRenderer {
       { width: W, height: H },
     );
 
-    const scenePass = encoder.beginRenderPass({
+    const sceneDescriptor: GPURenderPassDescriptor = {
       colorAttachments: [
         {
           view: this.hdrView,
@@ -1581,12 +1560,16 @@ export class WebGpuOffscreenRenderer {
           storeOp: 'store',
         },
       ],
-    });
+    };
+    let scenePass = encoder.beginRenderPass(sceneDescriptor);
+    const railRow = Math.max(0, Math.min(H, Math.ceil(waterfallBottom - 0.5)));
 
     if (noteInstanceCount > 0) {
+      scenePass.setScissorRect(0, 0, W, railRow);
       scenePass.setPipeline(this.rectPipeline);
       scenePass.setBindGroup(0, this.sceneBindGroup);
       scenePass.draw(6, noteInstanceCount, 0, noteStartIdx);
+      scenePass.setScissorRect(0, 0, W, H);
     }
 
     if (visual.layout.score.visible && scoreH > 12 * uiScale) {
@@ -1596,9 +1579,39 @@ export class WebGpuOffscreenRenderer {
     }
 
     if (keyInstanceCount > 0) {
+      const translucent = kbdOpacity < 1;
+      if (translucent) {
+        // The score was the last reader of the background. Reuse its HDR target as
+        // transparent scratch instead of allocating a second full-resolution layer.
+        scenePass.end();
+        scenePass = encoder.beginRenderPass({ colorAttachments: [{
+          view: this.bgHdrView, clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store',
+        }] });
+      }
       scenePass.setPipeline(this.rectPipeline);
       scenePass.setBindGroup(0, this.sceneBindGroup);
       scenePass.draw(6, keyInstanceCount, 0, keyStartIdx);
+      if (translucent) {
+        scenePass.end();
+        scenePass = encoder.beginRenderPass(sceneDescriptor);
+        // Include the felt rail above the keys and the pedal's soft edge below them.
+        const margin = Math.ceil(8 * uiScale) + 2;
+        const from = Math.max(0, Math.min(H, Math.floor(kbdTop) - margin));
+        const to = Math.max(from, Math.min(H, Math.ceil(kbdTop + kbdH) + margin));
+        scenePass.setScissorRect(0, from, W, to - from);
+        scenePass.setPipeline(this.keyboardLayerPipeline);
+        scenePass.setBindGroup(0, this.keyboardLayerBindGroup);
+        scenePass.draw(3);
+        scenePass.setScissorRect(0, 0, W, H);
+      }
+    }
+
+    if (spillNoteCount && railRow < H) {
+      scenePass.setScissorRect(0, railRow, W, Math.min(H - railRow, Math.ceil(24 * uiScale)));
+      scenePass.setPipeline(this.flarePipeline);
+      scenePass.setBindGroup(0, this.sceneBindGroup);
+      scenePass.draw(6, spillNoteCount, 0, noteStartIdx);
+      scenePass.setScissorRect(0, 0, W, H);
     }
 
     if (drawHitLine) {

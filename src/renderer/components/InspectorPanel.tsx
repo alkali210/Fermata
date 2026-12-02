@@ -832,7 +832,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 label={t('Note style')}
                 value={v.waterfall.noteStyle}
                 options={WATERFALL_NOTE_STYLES}
-                labels={{ flat: 'Flat', glossy: 'Glossy 3D', neon: 'Neon', capsule: 'Capsule', outline: 'Outline' }}
+                labels={{ flat: 'Flat', glossy: 'Glossy 3D', neon: 'Neon', outline: 'Outline', opal: 'Opal glass' }}
                 onChange={(noteStyle) => updateProject((d) => { d.visual.waterfall.noteStyle = noteStyle; })}
               />
               <SliderRow
@@ -1033,7 +1033,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                     label={t('Beam style')}
                     value={v.waterfall.hitLine.beamStyle}
                     options={HIT_LINE_BEAM_STYLES}
-                    labels={{ steady: 'Steady beam', floating: 'Floating wave' }}
+                    labels={{ steady: 'Steady beam', floating: 'Floating wave', filament: 'Filament' }}
                     onChange={(style) => updateProject((d) => { d.visual.waterfall.hitLine.beamStyle = style; })}
                   />
                   <ColorRow

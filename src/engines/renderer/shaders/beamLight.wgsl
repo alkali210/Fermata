@@ -8,7 +8,7 @@ struct HitLineUniforms {
   intensity: f32,
   logicalScale: f32,
   xRange: vec2f,
-  motion: vec4f, // floating flag, phase, halo spread (physical px), waterfall top
+  motion: vec4f, // beam style, phase, halo spread (physical px), waterfall top
   response: array<vec4f, BEAM_SAMPLE_COUNT>, // accumulated linear RGB and weight, sampled along the edge
 };
 
@@ -31,12 +31,3 @@ fn beamActivity(response: vec4f) -> f32 {
   return response.a / (1.0 + response.a);
 }
 
-fn beamReflection(pos: vec2f) -> vec3f {
-  let below = max(0.0, pos.y - uHit.yPos) / uHit.logicalScale;
-  if (below >= 54.0) { return vec3f(0.0); }
-  let x = (pos.x - uHit.xRange.x) / (uHit.xRange.y - uHit.xRange.x);
-  let response = beamResponseAt(x);
-  let activity = beamActivity(response);
-  let falloff = exp(-below / (7.0 + activity * 12.0)) * (1.0 - smoothstep(32.0, 54.0, below));
-  return beamTint(response) * (falloff * (0.10 + 0.72 * activity) * uHit.intensity);
-}

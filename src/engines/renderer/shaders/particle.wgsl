@@ -82,13 +82,14 @@ fn vsMain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) ->
 @fragment
 fn fsMain(in: VsOut) -> @location(0) vec4f {
   let clip = uScene.waterfallClip;
-  if (any(in.pos.xy < clip.xy) || any(in.pos.xy >= clip.zw)) {
+  if (any(in.pos.xy < clip.xy) || in.pos.x >= clip.z || in.pos.y >= uScene.viewportSize.y - clip.x) {
     discard;
   }
 
   let kind = in.styleKind;
   let tint = in.colorAlpha.rgb;
-  let opacity = in.colorAlpha.a;
+  let depth = (in.pos.y - clip.w) / uScene.logicalScale;
+  let opacity = in.colorAlpha.a * (1.0 - smoothstep(0.0, 24.0, depth));
   let x = in.localUv.x;
   let y = in.localUv.y;
   if (kind == 5u) {

@@ -1,7 +1,7 @@
 struct SceneUniforms {
   viewportSize: vec2f,
   logicalScale: f32,
-  hitLineEnabled: f32,
+  keyboardOpacity: f32,
   waterfallClip: vec4f, // left, top, right, hit-line, clipped to the stage
 };
 
@@ -9,11 +9,11 @@ struct RectInstance {
   rect: vec4f,         // x, y, width, height (pixels)
   colorTop: vec4f,     // linear RGBA
   colorBottom: vec4f,  // linear RGBA
-  params: vec4f,       // cornerRadiusPx, emissiveBoost, glowSoftnessPx, borderHighlight
+  params: vec4f,       // radius, emission, glow extent, border highlight (opal: clipped tip length in logical px)
   // Kind: flat=0, whiteKey=1, blackKey=2, softRect=3, softContact=4, glowBand=5,
-  // glossy=6, neon=7, capsule=8, outline=9, pulseContact=10, auroraBand=11, laserBand=12.
-  // shockwave=13, currentContact=14, streamlineBand=15.
-  styleInfo: vec4f,    // styleKind, keypress/note radiance, strike/progress/phase, black-key flag/current phase
+  // glossy=6, neon=7, outline=9, pulseContact=10, auroraBand=11, laserBand=12.
+  // shockwave=13, currentContact=14, streamlineBand=15, opal=16.
+  styleInfo: vec4f,    // kind, press/radiance, strike/progress/phase, black-key flag or material phase
 };
 
 @group(0) @binding(0) var<uniform> uScene: SceneUniforms;
@@ -28,6 +28,14 @@ struct VsOut {
   @location(4) params: vec4f,
   @location(5) styleInfo: vec4f,
 };
+
+fn isWaterfallNote(kind: u32) -> bool {
+  return kind == 0u || kind == 6u || kind == 7u || kind == 9u || kind == 16u;
+}
+
+fn isLightBand(kind: u32) -> bool {
+  return kind == 5u || kind == 11u || kind == 12u || kind == 15u;
+}
 
 @vertex
 fn vsMain(
@@ -47,7 +55,16 @@ fn vsMain(
   );
   let c = corners[vid];
 
-  let expandedPos = inst.rect.xy - vec2f(glow) + c * (inst.rect.zw + vec2f(glow * 2.0));
+  var expandedPos = inst.rect.xy - vec2f(glow) + c * (inst.rect.zw + vec2f(glow * 2.0));
+  let kind = u32(inst.styleInfo.x + 0.5);
+  if (c.y > 0.0) {
+    let end = inst.rect.y + inst.rect.w;
+    if (isWaterfallNote(kind) && end + 24.0 * uScene.logicalScale > uScene.waterfallClip.w) {
+      expandedPos.y = end + max(glow, 24.0 * uScene.logicalScale);
+    } else if (isLightBand(kind)) {
+      expandedPos.y = end + min(45.0 * uScene.logicalScale, inst.rect.w * 0.52);
+    }
+  }
   let ndc = vec2f(
     (expandedPos.x / uScene.viewportSize.x) * 2.0 - 1.0,
     1.0 - (expandedPos.y / uScene.viewportSize.y) * 2.0
@@ -72,16 +89,42 @@ fn sdRoundedBox(p: vec2f, b: vec2f, r: f32) -> f32 {
   return min(max(q.x, q.y), 0.0) + length(max(q, vec2f(0.0))) - r;
 }
 
+// Four shared corner values per patch. Smoothly interpolating in two dimensions
+// gives local pools of colour rather than contours of a single sweeping wave.
+fn nacreCloud(p: vec2f) -> f32 {
+  let cell = bitcast<vec2u>(vec2i(floor(p)));
+  var h = (vec4u(cell.x) + vec4u(0u, 1u, 0u, 1u)) * 0x9e3779b9u
+    + (vec4u(cell.y) + vec4u(0u, 0u, 1u, 1u)) * 0x85ebca6bu;
+  h = (h ^ (h >> vec4u(16u))) * vec4u(0x7feb352du);
+  h = (h ^ (h >> vec4u(15u))) * vec4u(0x846ca68bu);
+  let value = vec4f(h >> vec4u(8u)) / 16777216.0;
+  let f = fract(p);
+  let blend = f * f * (3.0 - 2.0 * f);
+  let rows = mix(value.xz, value.yw, blend.x);
+  return mix(rows.x, rows.y, blend.y);
+}
+
 @fragment
 fn fsMain(in: VsOut) -> @location(0) vec4f {
   let styleKind = u32(in.styleInfo.x + 0.5);
   let isContact = styleKind == 4u || styleKind == 10u || styleKind == 13u || styleKind == 14u;
-  if (isContact || styleKind == 5u || styleKind >= 7u) {
+  let isNote = isWaterfallNote(styleKind);
+  let band = isLightBand(styleKind);
+  if (isContact || isNote || band) {
     let clip = uScene.waterfallClip;
-    // Contact straddles the line; bands and stylized note halos stay above it.
-    let bottom = select(clip.w, uScene.viewportSize.y - clip.x, isContact);
-    if (in.pos.x < clip.x || in.pos.x >= clip.z || in.pos.y < clip.y || in.pos.y >= bottom) {
+    if (any(in.pos.xy < clip.xy) || in.pos.x >= clip.z || in.pos.y >= uScene.viewportSize.y - clip.x) {
       discard;
+    }
+    if (isNote) {
+      let tipDistance = in.localPx.y - in.halfSize.y;
+      if (in.pos.y >= clip.w) {
+        // Only the soft irradiance crosses the rail, never the solid note body.
+        let depth = tipDistance / uScene.logicalScale;
+        let x = in.localPx.x / max(1.0, in.halfSize.x);
+        let falloff = exp(-0.13 * depth - 2.4 * x * x) * (1.0 - smoothstep(16.0, 24.0, depth));
+        return vec4f(in.colorBottom.rgb * (in.styleInfo.y * in.params.y), in.colorBottom.a * 0.7 * falloff);
+      }
+      if (tipDistance > max(1.0, in.params.z)) { discard; }
     }
   }
 
@@ -143,8 +186,15 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     return vec4f(energy * (edge * in.params.y), 1.0);
   }
 
-  if (styleKind == 5u || styleKind == 11u || styleKind == 12u || styleKind == 15u) {
+  if (band) {
     let p = in.localPx / max(in.halfSize, vec2f(1.0));
+    if (in.pos.y >= uScene.waterfallClip.w) {
+      let below = max(0.0, in.localPx.y - in.halfSize.y);
+      let reach = max(0.5, min(45.0 * uScene.logicalScale, in.halfSize.y * 1.04));
+      let reflection = exp(-4.0 * p.x * p.x - 2.8 * below / reach)
+        * (1.0 - smoothstep(0.65, 1.0, below / reach));
+      return vec4f(in.colorTop.rgb * (in.params.y * 0.8 * reflection), 1.0);
+    }
     let height = clamp(0.5 - 0.5 * p.y, 0.0, 1.0);
     let phase = in.styleInfo.z;
     let fade = (1.0 - smoothstep(0.57, 1.0, height)) * (1.0 - smoothstep(0.72, 1.0, abs(p.x)));
@@ -190,7 +240,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
   }
 
   let maxRadius = min(in.halfSize.x, in.halfSize.y);
-  let r = select(min(in.params.x, maxRadius), maxRadius, styleKind == 8u);
+  let r = min(in.params.x, maxRadius);
   let dist = sdRoundedBox(in.localPx, in.halfSize, r);
   let fillAlpha = 1.0 - smoothstep(-0.75, 0.75, dist);
   let glowWidth = max(1.0, in.params.z);
@@ -202,6 +252,38 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
   let press = clamp(in.styleInfo.y, 0.0, 1.0);
   let emissive = in.params.y;
   let noteRadiance = in.styleInfo.y;
+
+  if (styleKind == 16u) {
+    let tint = baseCol.rgb;
+    let halo = 1.0 - smoothstep(0.0, glowWidth, max(0.0, dist));
+    let haloAlpha = 0.09 * halo * min(1.0, emissive);
+    if (fillAlpha == 0.0) { return vec4f(tint * noteRadiance, baseCol.a * haloAlpha); }
+
+    // Keep the grain attached to the falling sheet, even when a sustained note
+    // disappears behind the keys. The illumination, in contrast, belongs to the stage.
+    let tip = (in.halfSize.y - in.localPx.y) / uScene.logicalScale + in.params.w;
+    let p = vec2f(uT * 0.92 + (in.pos.x - in.localPx.x) / (81.0 * uScene.logicalScale), tip / 70.0);
+    let angle = vec2f(cos(in.styleInfo.w), sin(in.styleInfo.w));
+    let cloud = nacreCloud(p + angle * 0.54);
+    let grain = nacreCloud(vec2f(p.y - p.x, p.y + p.x) * 1.65 + vec2f(9.3, 3.7) - angle.yx * 0.31);
+    let lustre = smoothstep(0.22, 0.83, 0.68 * cloud + 0.32 * grain);
+
+    let clip = uScene.waterfallClip;
+    let descent = clamp((in.pos.y - clip.y) / max(1.0, clip.w - clip.y), 0.0, 1.0);
+    let lightHeight = descent + (cloud - 0.5) * 0.16;
+    let blush = mix(vec3f(0.46, 0.37, 0.95), vec3f(0.93, 0.65, 0.77), smoothstep(0.12, 0.67, lightHeight));
+    let light = mix(blush, vec3f(1.0, 0.85, 0.48), smoothstep(0.61, 1.0, lightHeight));
+    let peak = max(tint.r, max(tint.g, tint.b));
+    let film = mix(vec3f(0.74, 0.87, 1.0), vec3f(1.0, 0.91, 0.68), grain);
+    let reflected = mix(tint, vec3f(peak), 0.72) * light * film;
+    let strike = in.styleInfo.z * exp(-7.0 * (1.0 - vT));
+    let face = tint * mix(light, vec3f(1.0), 0.34) * (0.68 + 0.30 * emissive)
+      + reflected * (0.12 + 0.54 * lustre + 0.34 * strike);
+    // Use colour, not oscillating coverage, for the nacre. Background detail
+    // should remain equally visible through neighbouring regions of the note.
+    let alpha = baseCol.a * mix(haloAlpha, 0.44, fillAlpha);
+    return vec4f(mix(tint, face, fillAlpha) * noteRadiance, alpha);
+  }
 
   // Style 3: soft shadow / felt rail / pedal bar
   if (styleKind == 3u) {
@@ -235,9 +317,6 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     let activeRgb = in.colorTop.rgb;
     rgb = mix(rgb, activeRgb * (1.0 + emissive * 0.55), hitWash * 0.85);
     rgb += activeRgb * emissive * exp(-vT * 4.5) * 0.65;
-    if (uScene.hitLineEnabled > 0.0) {
-      rgb += beamReflection(in.pos.xy) * (0.43 + 0.57 * sideEdge);
-    }
 
     return vec4f(rgb, fillAlpha * in.colorTop.a);
   }
@@ -262,9 +341,6 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     let activeBoost = press * (0.45 + 0.55 * plateau) * (1.0 + emissive * 0.65);
     rgb = mix(rgb, glowColor * (1.0 + emissive * 0.65), clamp(activeBoost, 0.0, 0.96));
     rgb += glowColor * press * smoothstep(0.82, 0.98, vT) * 0.45;
-    if (uScene.hitLineEnabled > 0.0) {
-      rgb += beamReflection(in.pos.xy) * (0.29 + 0.35 * plateau);
-    }
 
     let finalRgb = mix(glowColor * (0.4 + emissive * 0.6), rgb, fillAlpha);
     return vec4f(finalRgb, alpha);
@@ -297,18 +373,9 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     return vec4f(finalRgb * noteRadiance, finalAlpha);
   }
 
-  if (styleKind == 7u || styleKind == 8u || styleKind == 9u) {
+  if (styleKind == 7u || styleKind == 9u) {
     let strike = clamp(in.styleInfo.z, 0.0, 2.0) * exp(-(1.0 - vT) * 7.0);
     let litColor = mix(baseCol.rgb, vec3f(1.0), min(0.7, strike * 0.45));
-    if (styleKind == 8u) {
-      // A rounded pill with soft cylindrical shading and a bright leading cap.
-      let crossSection = sin(uT * 3.1415927);
-      let cap = exp(-vT * in.halfSize.y / max(1.0, in.halfSize.x) * 2.0);
-      let rgb = litColor * (0.5 + crossSection * 0.7 + emissive * 0.55)
-        + mix(baseCol.rgb, vec3f(1.0), 0.46) * (cap * 0.23 + crossSection * 0.14);
-      return vec4f(rgb * noteRadiance, fillAlpha * baseCol.a);
-    }
-
     let rimWidth = min(max(0.9, 1.75 * uScene.logicalScale), maxRadius * 0.68);
     let rim = fillAlpha * smoothstep(-rimWidth - 0.65, -rimWidth + 0.65, dist);
     if (styleKind == 9u) {
