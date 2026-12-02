@@ -1,11 +1,13 @@
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import type { LocalePreference } from '../shared/locale';
 import { StudioWorkbench } from './components/StudioWorkbench';
-import { initializeLocale } from './locale';
+import { initializeLocale, setLocalePreference } from './locale';
 import { P0VerificationApp } from './p0/P0VerificationApp';
 import './styles.css';
 
-function RootRouter() {
+function RootRouter({ initialPreference }: { initialPreference: LocalePreference }) {
+  const [localePreference, setPreference] = useState(initialPreference);
   const [mode, setMode] = useState<'loading' | 'studio' | 'p0'>('loading');
 
   useEffect(() => {
@@ -30,15 +32,23 @@ function RootRouter() {
   if (mode === 'p0') {
     return <P0VerificationApp />;
   }
-  return <StudioWorkbench />;
+  return (
+    <StudioWorkbench
+      localePreference={localePreference}
+      onLocalePreferenceChange={async (preference) => {
+        await setLocalePreference(preference);
+        setPreference(preference);
+      }}
+    />
+  );
 }
 
-void initializeLocale().then(() => {
+void initializeLocale().then((initialPreference) => {
   const rootEl = document.getElementById('root');
   if (rootEl) {
     createRoot(rootEl).render(
       <StrictMode>
-        <RootRouter />
+        <RootRouter initialPreference={initialPreference} />
       </StrictMode>,
     );
   }

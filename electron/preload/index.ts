@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { BackgroundVideoFileAccess } from '../../src/core/interfaces/backgroundVideoFileAccess';
-import type { AppLocale } from '../../src/shared/locale';
+import type { AppLocale, LocalePreference, LocaleSettings } from '../../src/shared/locale';
 
 export interface ExportStreamOpenResult {
   streamId: string;
@@ -35,7 +35,8 @@ export type AuthorizedReadResult =
 
 export interface FermataBridge extends BackgroundVideoFileAccess {
   readonly platform: string;
-  getLocale(): Promise<AppLocale>;
+  getLocaleSettings(): Promise<LocaleSettings>;
+  setLocalePreference(preference: LocalePreference): Promise<AppLocale>;
   getP0Config(): Promise<{
     verifyReportPath: string | null;
     uiSmokeReportPath: string | null;
@@ -77,7 +78,8 @@ export interface FermataBridge extends BackgroundVideoFileAccess {
 
 const api: FermataBridge = {
   platform: process.platform,
-  getLocale: () => ipcRenderer.invoke('fermata:get-locale'),
+  getLocaleSettings: () => ipcRenderer.invoke('fermata:get-locale-settings'),
+  setLocalePreference: (preference) => ipcRenderer.invoke('fermata:set-locale-preference', preference),
   getP0Config: () => ipcRenderer.invoke('fermata:get-p0-config'),
   readProjectFile: (relativePath: string) =>
     ipcRenderer.invoke('fermata:read-project-file', relativePath),

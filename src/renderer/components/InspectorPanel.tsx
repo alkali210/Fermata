@@ -58,7 +58,7 @@ function ChoiceRow<T extends string>({
       <select
         value={value}
         onChange={(e) => onChange(options[e.currentTarget.selectedIndex]!)}
-        className="rounded border border-[#2B3346] bg-[#181C27] px-2 py-1 text-xs text-[#E2E7F2]"
+        className="studio-select"
       >
         {options.map((option) => <option key={option} value={option}>{t(labels[option])}</option>)}
       </select>
@@ -947,7 +947,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
             </Section>
 
             <Section title={t('Keyboard & hit line')}>
-              <div className="flex items-center justify-between text-xs">
+              <label className="flex items-center justify-between gap-2 text-xs">
                 <span className="text-[#959FB3]">{t('Key range')}</span>
                 <select
                   value={`${v.waterfall.keyboard.minMidiPitch}-${v.waterfall.keyboard.maxMidiPitch}`}
@@ -960,13 +960,13 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                       });
                     }
                   }}
-                  className="rounded border border-[#2B3346] bg-[#181C27] px-2 py-1 text-xs text-[#E2E7F2]"
+                  className="studio-select"
                 >
                   <option value="21-108">{t('88 keys (A0–C8)')}</option>
                   <option value="28-103">{t('76 keys (E1–G7)')}</option>
                   <option value="36-96">{t('61 keys (C2–C7)')}</option>
                 </select>
-              </div>
+              </label>
               <ColorRow
                 label={t('White key color')}
                 value={v.waterfall.keyboard.whiteKeyColorHex}
@@ -1547,7 +1547,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 </div>
               </div>
 
-              <div className="flex items-center justify-between text-xs">
+              <label className="flex items-center justify-between gap-2 text-xs">
                 <span className="text-[#959FB3]">{t('Container')}</span>
                 <select
                   value={`${project.export.container}:${project.export.videoCodec}`}
@@ -1571,7 +1571,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                       }
                     });
                   }}
-                  className="rounded border border-[#2B3346] bg-[#181C27] px-2 py-1 text-xs text-[#E2E7F2]"
+                  className="studio-select"
                 >
                   <option
                     value="mp4:h264"
@@ -1592,7 +1592,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                     WebM (VP9 + Opus){codecMatrix['webm:vp9']?.supported === false ? t(' [Unsupported]') : ''}
                   </option>
                 </select>
-              </div>
+              </label>
 
               <SliderRow
                 label={t('Video bitrate')}

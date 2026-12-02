@@ -1,12 +1,28 @@
 import type { TimelineIR, TrackInfo } from '@core/model/timeline';
-import { resolveAppLocale, translate, type AppLocale, type MessageValues } from '../shared/locale';
+import { resolveAppLocale, translate, type AppLocale, type LocalePreference, type MessageValues } from '../shared/locale';
 
 let locale: AppLocale = 'en';
 
-export async function initializeLocale(): Promise<void> {
-  const osLocale = await window.fermata?.getLocale?.().catch(() => undefined);
-  locale = osLocale ?? resolveAppLocale(navigator.languages?.[0], navigator.language);
+function browserLocale(): AppLocale {
+  return resolveAppLocale(navigator.languages?.[0], navigator.language);
+}
+
+function applyLocale(nextLocale: AppLocale): void {
+  locale = nextLocale;
   document.documentElement.lang = locale;
+}
+
+export async function initializeLocale(): Promise<LocalePreference> {
+  const settings = await window.fermata?.getLocaleSettings?.().catch(() => undefined);
+  applyLocale(settings?.locale ?? browserLocale());
+  return settings?.preference ?? 'system';
+}
+
+export async function setLocalePreference(preference: LocalePreference): Promise<void> {
+  const effective = window.fermata?.setLocalePreference
+    ? await window.fermata.setLocalePreference(preference)
+    : preference === 'system' ? browserLocale() : preference;
+  applyLocale(effective);
 }
 
 export function t(message: string, values?: MessageValues): string {

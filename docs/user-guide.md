@@ -1,6 +1,6 @@
 # Fermata v0.1 User Guide
 
-Fermata uses Simplified Chinese when the system language is Chinese (including Traditional Chinese locales), and English otherwise.
+Use the **Interface language** menu next to **Export** to choose **System default**, **English**, or **简体中文**. Changes apply immediately and are remembered when you reopen Fermata. **System default** uses Simplified Chinese for Chinese system languages, including Traditional Chinese locales, and English otherwise.
 
 ## 1. Importing a Score
 - Click **Open score** or drop a score onto the stage. Fermata accepts `.musicxml`, `.xml`, `.mxl`, and MuseScore `.mscz` files.

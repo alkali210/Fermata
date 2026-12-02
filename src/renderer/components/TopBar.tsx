@@ -3,6 +3,7 @@ import {
   Download,
   FileAudio,
   FolderOpen,
+  Languages,
   Music,
   Redo2,
   RotateCcw,
@@ -13,15 +14,20 @@ import {
 } from 'lucide-react';
 import { buildDefaultExportFileName, sanitizeFileNameStem } from '@core/model/filename';
 import { parseProjectDocument, parseVisualPreset, serializeProjectDocument, serializeVisualPreset } from '@core/model/persistence';
+import { isLocalePreference, type LocalePreference } from '../../shared/locale';
 import { localizeDiagnostic, t } from '../locale';
 import { useProjectStore } from '../store/useProjectStore';
 
 interface TopBarProps {
   onJumpToExportTab: () => void;
+  localePreference: LocalePreference;
+  onLocalePreferenceChange: (preference: LocalePreference) => Promise<void>;
 }
 
-export function TopBar({ onJumpToExportTab }: TopBarProps) {
+export function TopBar({ onJumpToExportTab, localePreference, onLocalePreferenceChange }: TopBarProps) {
   const [isMaximized, setIsMaximized] = useState(false);
+  const [savingLocale, setSavingLocale] = useState(false);
+  const [localeSaveFailed, setLocaleSaveFailed] = useState(false);
 
   const project = useProjectStore((s) => s.project);
   const timeline = useProjectStore((s) => s.timeline);
@@ -254,6 +260,40 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
             <Download className="h-3.5 w-3.5" />
             {t(isExporting ? 'Exporting...' : 'Export')}
           </button>
+          <div className="relative ml-1 shrink-0">
+            <label className="relative flex size-7 items-center justify-center rounded-md text-[#9BA4B8] hover:bg-[#1B202D] focus-within:ring-1 focus-within:ring-[#5BC0EB]">
+              <Languages className="h-3.5 w-3.5" aria-hidden="true" />
+              <select
+                aria-label={t('Interface language')}
+                title={t('Interface language')}
+                value={localePreference}
+                disabled={savingLocale}
+                onChange={async (event) => {
+                  const preference = event.currentTarget.value;
+                  if (!isLocalePreference(preference) || preference === localePreference) return;
+                  setLocaleSaveFailed(false);
+                  setSavingLocale(true);
+                  try {
+                    await onLocalePreferenceChange(preference);
+                  } catch {
+                    setLocaleSaveFailed(true);
+                  } finally {
+                    setSavingLocale(false);
+                  }
+                }}
+                className="studio-select absolute inset-0 size-full opacity-0"
+              >
+                <option value="system">{t('System default')}</option>
+                <option value="en" lang="en">English</option>
+                <option value="zh-CN" lang="zh-CN">简体中文</option>
+              </select>
+            </label>
+            {localeSaveFailed && (
+              <p role="alert" className="absolute right-0 top-full z-10 mt-1 w-max rounded-md border border-rose-500/40 bg-[#24191F] px-2 py-1 text-xs text-rose-200">
+                {t('Could not save the language setting.')}
+              </p>
+            )}
+          </div>
         </div>
 
         {/* Native-style Windows 11 caption buttons */}

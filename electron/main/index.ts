@@ -7,7 +7,7 @@ import { BACKGROUND_VIDEO_EXTENSIONS, isBackgroundVideoPath, ProjectAssetAuthori
 import { getBackgroundVideoInfo, readBackgroundVideoRange } from './backgroundVideoFile';
 import { convertMuseScore } from './museScoreImport';
 import type { OpenFileKind } from '../preload/index';
-import { resolveAppLocale, translate, type AppLocale, type MessageValues } from '../../src/shared/locale';
+import { isLocalePreference, resolveAppLocale, translate, type AppLocale, type LocalePreference, type LocaleSettings, type MessageValues } from '../../src/shared/locale';
 
 interface ActiveExportStream {
   streamId: string;
@@ -22,10 +22,19 @@ const activeStreams = new Map<string, ActiveExportStream>();
 const authorizedExportPaths = new Set<string>();
 const platformAdapter = new WindowsPlatformAdapter();
 let activeMainWindow: BrowserWindow | null = null;
-let appLocale: AppLocale = 'en';
+let systemLocale: AppLocale = 'en';
+let localePreference: LocalePreference = 'system';
+
+function getAppLocale(): AppLocale {
+  return localePreference === 'system' ? systemLocale : localePreference;
+}
+
+function getLocaleSettings(): LocaleSettings {
+  return { preference: localePreference, locale: getAppLocale() };
+}
 
 function t(message: string, values?: MessageValues): string {
-  return translate(appLocale, message, values);
+  return translate(getAppLocale(), message, values);
 }
 
 const assetAuthorizer = new ProjectAssetAuthorizer({
@@ -56,7 +65,10 @@ function assertAuthorizedSender(event: IpcMainInvokeEvent): void {
 
 async function chooseOpenFile(event: IpcMainInvokeEvent, filters: FileFilter[]): Promise<string | null> {
   const win = BrowserWindow.fromWebContents(event.sender);
-  const options: Electron.OpenDialogOptions = { properties: ['openFile'], filters };
+  const options: Electron.OpenDialogOptions = {
+    properties: ['openFile'],
+    filters: filters.map(({ name, extensions }) => ({ name: t(name), extensions })),
+  };
   const res = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
   const selectedPath = res.filePaths[0];
   return res.canceled || !selectedPath ? null : resolve(selectedPath);
@@ -103,26 +115,44 @@ function resolveAuthorizedExportTarget(benchOutDir: string, targetPath: string):
 function registerIpcHandlers(
   verifyReportPath: string | null,
   uiSmokeReportPath: string | null,
+  localePath: string,
 ): void {
   const appRoot = getAppRoot();
   const benchOutDir = getBenchOutDir();
   const isVerificationMode = Boolean(verifyReportPath || uiSmokeReportPath);
   const fileFilters: Record<OpenFileKind, FileFilter[]> = {
-    score: [{ name: t('Score Files'), extensions: ['musicxml', 'xml', 'mxl', 'mscz'] }],
-    audio: [{ name: t('Audio Files'), extensions: ['wav', 'mp3', 'flac', 'ogg', 'm4a'] }],
-    image: [{ name: t('Images'), extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
-    soundfont: [{ name: t('SoundFonts'), extensions: ['sf2', 'sf3'] }],
-    project: [{ name: t('Fermata Project'), extensions: ['fermata.json', 'json'] }],
-    preset: [{ name: t('Fermata Visual Preset'), extensions: ['preset.json', 'json'] }],
+    score: [{ name: 'Score Files', extensions: ['musicxml', 'xml', 'mxl', 'mscz'] }],
+    audio: [{ name: 'Audio Files', extensions: ['wav', 'mp3', 'flac', 'ogg', 'm4a'] }],
+    image: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+    soundfont: [{ name: 'SoundFonts', extensions: ['sf2', 'sf3'] }],
+    project: [{ name: 'Fermata Project', extensions: ['fermata.json', 'json'] }],
+    preset: [{ name: 'Fermata Visual Preset', extensions: ['preset.json', 'json'] }],
   };
   const backgroundVideoFilters: FileFilter[] = [{
-    name: t('Video Files'),
+    name: 'Video Files',
     extensions: BACKGROUND_VIDEO_EXTENSIONS.map((extension) => extension.slice(1)),
   }];
 
-  ipcMain.handle('fermata:get-locale', (event) => {
+  ipcMain.handle('fermata:get-locale-settings', (event) => {
     assertAuthorizedSender(event);
-    return appLocale;
+    return getLocaleSettings();
+  });
+
+  ipcMain.handle('fermata:set-locale-preference', async (event, preference: unknown) => {
+    assertAuthorizedSender(event);
+    if (!isLocalePreference(preference)) throw new Error('Invalid locale preference');
+    if (preference === localePreference) return getAppLocale();
+
+    const tempPath = `${localePath}.tmp-${randomUUID()}`;
+    try {
+      await writeFile(tempPath, preference, 'utf8');
+      await rename(tempPath, localePath);
+    } catch (error) {
+      await rm(tempPath, { force: true }).catch(() => {});
+      throw error;
+    }
+    localePreference = preference;
+    return getAppLocale();
   });
 
   ipcMain.handle('fermata:get-p0-config', (event) => {
@@ -455,12 +485,15 @@ function createMainWindow(): BrowserWindow {
   return mainWindow;
 }
 
-app.whenReady().then(() => {
-  appLocale = resolveAppLocale(app.getPreferredSystemLanguages()[0] || app.getSystemLocale());
+app.whenReady().then(async () => {
+  systemLocale = resolveAppLocale(app.getPreferredSystemLanguages()[0] || app.getSystemLocale());
+  const localePath = join(app.getPath('userData'), 'locale-preference');
+  const savedLocale = (await readFile(localePath, 'utf8').catch(() => '')).trim();
+  if (isLocalePreference(savedLocale)) localePreference = savedLocale;
   Menu.setApplicationMenu(null);
   const verifyReportPath = parseFlagArg('--p0-verify', 'p0-report.json');
   const uiSmokeReportPath = parseFlagArg('--ui-smoke', 'ui-smoke.json');
-  registerIpcHandlers(verifyReportPath, uiSmokeReportPath);
+  registerIpcHandlers(verifyReportPath, uiSmokeReportPath, localePath);
   createMainWindow();
 
   app.on('activate', () => {

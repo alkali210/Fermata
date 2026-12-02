@@ -3,6 +3,7 @@ import { strToU8, zipSync } from 'fflate';
 import { parseProjectDocument, serializeProjectDocument } from '@core/model/persistence';
 import { resolveCompositionTiming } from '@core/model/timing';
 import { asCompositionMicros } from '@core/time/clock';
+import type { LocalePreference } from '../../shared/locale';
 import { useProjectStore } from '../store/useProjectStore';
 import { InspectorPanel, type InspectorTabId } from './InspectorPanel';
 import { StageCanvas } from './StageCanvas';
@@ -38,7 +39,13 @@ function buildSmokeWavBytes(durationSec = 1.5, sampleRate = 48000): Uint8Array {
   return new Uint8Array(buf);
 }
 
-export function StudioWorkbench() {
+export function StudioWorkbench({
+  localePreference,
+  onLocalePreferenceChange,
+}: {
+  localePreference: LocalePreference;
+  onLocalePreferenceChange: (preference: LocalePreference) => Promise<void>;
+}) {
   const [activeTab, setActiveTab] = useState<InspectorTabId>('waterfall');
   const smokeStartedRef = useRef(false);
 
@@ -202,7 +209,11 @@ export function StudioWorkbench() {
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#0B0D12] text-[#E8ECF4]">
-      <TopBar onJumpToExportTab={() => setActiveTab('export')} />
+      <TopBar
+        onJumpToExportTab={() => setActiveTab('export')}
+        localePreference={localePreference}
+        onLocalePreferenceChange={onLocalePreferenceChange}
+      />
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <StageCanvas />
         <InspectorPanel activeTab={activeTab} onChangeTab={setActiveTab} />
