@@ -1,8 +1,11 @@
-import type { TimelineIR } from '@core/model/timeline';
+import type { PerformanceNoteEvent, TimelineIR } from '@core/model/timeline';
 import { getNotesInWindow, getPedalStateAt } from '@core/model/timeline';
 import type { VisualPreset } from '@core/model/project';
 import {
   evaluateDeterministicParticlesAt,
+  PARTICLE_FLOATS_PER_INSTANCE,
+  stageParticleRibbon,
+  getParticleMaxLifeSeconds,
   type ParticleSimConfig,
   type ParticleSystemState,
   type TimedParticleTrigger,
@@ -18,13 +21,27 @@ import scoreOverlayWgsl from './shaders/scoreOverlay.wgsl?raw';
 import bloomWgsl from './shaders/bloom.wgsl?raw';
 
 const MAX_RECT_INSTANCES = 4096;
-const RESERVED_FIXED_RECTS = 420; // Reserved for 88 keys, cast shadows, felt rail, pedal bar, hit flares, and light plumes
-const MAX_DYNAMIC_RECTS = MAX_RECT_INSTANCES - RESERVED_FIXED_RECTS;
 const RECT_FLOATS_PER_INSTANCE = 20; // 80 bytes
 const MAX_PARTICLE_INSTANCES = 4096;
-const PARTICLE_FLOATS_PER_INSTANCE = 12; // 48 bytes
 
 const BLACK_KEY_SEMITONES = new Set([1, 3, 6, 8, 10]);
+const CONTACT_PULSE_MICROS = 280_000;
+const NOTE_STYLE_KIND = {
+  flat: 0, glossy: 6, neon: 7, capsule: 8, outline: 9,
+} satisfies Record<VisualPreset['waterfall']['noteStyle'], number>;
+const CONTACT_STYLE_KIND = {
+  off: 0, soft: 4, pulse: 10,
+} satisfies Record<VisualPreset['waterfall']['hitLine']['contactStyle'], number>;
+const BAND_STYLE_KIND = {
+  off: 0, glow: 5, aurora: 11, laser: 12,
+} satisfies Record<VisualPreset['waterfall']['hitLine']['bandStyle'], number>;
+
+function noteVelocityScale(velocity: number, responsive: boolean): number {
+  if (!responsive) return 1;
+  const v = Math.max(0, Math.min(127, velocity)) / 127;
+  // Modulate linear light before tone mapping; the useful p–f range must still read on screen.
+  return 0.16 + 1.96 * Math.pow(v, 1.65);
+}
 
 interface KeyGeometry {
   midiPitch: number;
@@ -162,7 +179,7 @@ export class WebGpuOffscreenRenderer {
   private readonly bgBlurUniformF32 = new Float32Array(this.bgBlurUniformData);
   private readonly bgBlurUniformI32 = new Int32Array(this.bgBlurUniformData);
 
-  private readonly sceneUniformData = new Float32Array(4);
+  private readonly sceneUniformData = new Float32Array(8);
   private readonly rectStaging = new Float32Array(MAX_RECT_INSTANCES * RECT_FLOATS_PER_INSTANCE);
   private readonly particleStaging = new Float32Array(MAX_PARTICLE_INSTANCES * PARTICLE_FLOATS_PER_INSTANCE);
 
@@ -188,6 +205,9 @@ export class WebGpuOffscreenRenderer {
   private lastMaxMidi = -1;
   private cachedKeys: KeyGeometry[] = [];
   private cachedKeyByPitch = new Map<number, KeyGeometry>();
+  private readonly activeNoteByPitch = new Array<PerformanceNoteEvent | undefined>(128);
+  private readonly releasedNoteByPitch = new Array<PerformanceNoteEvent | undefined>(128);
+  private readonly pulseNoteByPitch = new Array<PerformanceNoteEvent | undefined>(128);
   private readonly releaseGlowByPitch = new Float32Array(128);
 
   constructor(
@@ -263,7 +283,7 @@ export class WebGpuOffscreenRenderer {
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.sceneUniformBuf = this.device.createBuffer({
-      size: 16,
+      size: this.sceneUniformData.byteLength,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.rectStorageBuf = this.device.createBuffer({
@@ -790,6 +810,11 @@ export class WebGpuOffscreenRenderer {
     // 3. Scene uniforms
     this.sceneUniformData[0] = W;
     this.sceneUniformData[1] = H;
+    this.sceneUniformData[2] = uiScale;
+    this.sceneUniformData[4] = pad;
+    this.sceneUniformData[5] = Math.max(pad, waterfallTop);
+    this.sceneUniformData[6] = W - pad;
+    this.sceneUniformData[7] = Math.min(H - pad, waterfallBottom);
     this.device.queue.writeBuffer(this.sceneUniformBuf, 0, this.sceneUniformData);
 
     // 4. Score overlay uniforms — preserve exact single-system bitmap aspect ratio inside panel
@@ -899,44 +924,73 @@ export class WebGpuOffscreenRenderer {
     const maxMidi = visual.waterfall.keyboard.maxMidiPitch;
     this.ensureKeyGeometry(minMidi, maxMidi);
 
-    this.releaseGlowByPitch.fill(0);
-    const decaySec = visual.waterfall.releaseDecaySeconds;
-    const releaseLookbackMicros = decaySec > 0 ? Math.ceil(decaySec * 6 * 1_000_000) : 0;
-    const recentReleaseNotes = getNotesInWindow(
-      timeline,
-      perfMicros - releaseLookbackMicros,
-      perfMicros,
-    );
-    const activeByPitch = new Map<number, [number, number, number, number]>();
-    for (const note of recentReleaseNotes) {
-      if (!visibleTracks.has(note.trackId)) continue;
-      if (note.startMicros <= perfMicros && perfMicros < note.endMicros) {
-        const col = trackColorMap.get(note.trackId) ?? [0.22, 0.74, 0.97, 1];
-        activeByPitch.set(note.midiPitch, col);
-        this.releaseGlowByPitch[note.midiPitch] = 1.0;
-      } else if (note.endMicros <= perfMicros && decaySec > 0) {
-        const ageSec = (perfMicros - note.endMicros) / 1_000_000;
-        const glow = Math.exp(-ageSec / decaySec);
-        if (glow > (this.releaseGlowByPitch[note.midiPitch] ?? 0)) {
-          this.releaseGlowByPitch[note.midiPitch] = glow;
+    const { hitLine, velocityResponsive, releaseDecaySeconds: decaySec } = visual.waterfall;
+    const waterfallVisible = visual.layout.waterfall.visible;
+    const keyboardVisible = visual.layout.keyboard.visible && kbdH > 2;
+    const contactCenterY = Math.min(waterfallBottom, H - pad - 0.5);
+    const kbdOpacity = visual.waterfall.keyboard.opacity;
+    const drawKeys = keyboardVisible && kbdOpacity > 0.001;
+    const drawHitLine = waterfallVisible && hitLine.enabled && hitLine.glowIntensity > 0;
+    const contactKind =
+      waterfallVisible && hitLine.contactIntensity > 0
+        ? CONTACT_STYLE_KIND[hitLine.contactStyle]
+        : 0;
+    const bandKind =
+      waterfallVisible && hitLine.bandIntensity > 0
+        ? BAND_STYLE_KIND[hitLine.bandStyle]
+        : 0;
+    const needsHeldResponse = drawKeys || contactKind === CONTACT_STYLE_KIND.soft || bandKind !== 0;
+    const hasPulse = contactKind === CONTACT_STYLE_KIND.pulse;
+    const releaseLookbackMicros =
+      needsHeldResponse && decaySec > 0 ? Math.ceil(decaySec * 6 * 1_000_000) : 0;
+    const releaseWindowStart = perfMicros - releaseLookbackMicros;
+    const pulseWindowStart = perfMicros - CONTACT_PULSE_MICROS;
+    const { activeNoteByPitch, releasedNoteByPitch, pulseNoteByPitch, releaseGlowByPitch } = this;
+    activeNoteByPitch.fill(undefined);
+    releasedNoteByPitch.fill(undefined);
+    pulseNoteByPitch.fill(undefined);
+    releaseGlowByPitch.fill(0);
+    if (needsHeldResponse || hasPulse) {
+      const responseWindowStart = hasPulse ? Math.min(releaseWindowStart, pulseWindowStart) : releaseWindowStart;
+      for (const note of getNotesInWindow(timeline, responseWindowStart, perfMicros)) {
+        const pitch = note.midiPitch;
+        if (!visibleTracks.has(note.trackId) || !this.cachedKeyByPitch.has(pitch)) continue;
+        // The window is onset-sorted. The newest strike wins when two notes share a lane.
+        if (hasPulse && note.startMicros > pulseWindowStart) pulseNoteByPitch[pitch] = note;
+        if (!needsHeldResponse) continue;
+        if (note.endMicros > perfMicros) {
+          activeNoteByPitch[pitch] = note;
+        } else if (releaseLookbackMicros > 0 && note.endMicros >= releaseWindowStart) {
+          const previous = releasedNoteByPitch[pitch];
+          if (!previous || note.endMicros >= previous.endMicros) {
+            releasedNoteByPitch[pitch] = note;
+            releaseGlowByPitch[pitch] = Math.exp(-(perfMicros - note.endMicros) / (decaySec * 1_000_000));
+          }
         }
       }
     }
 
-    // 5c. Waterfall note instances (capped so fixed keyboard/pedal slots are never starved)
+    // Reserve a body and shadow per key, rail and pedal, plus at most one contact and band per pitch.
+    const fixedRectBudget =
+      (drawKeys ? 2 * this.cachedKeys.length + 2 : 0) +
+      this.cachedKeys.length * (Number(contactKind !== 0) + Number(bandKind !== 0));
+    const maxNoteInstances = MAX_RECT_INSTANCES - fixedRectBudget;
+
+    // 5c. Waterfall note instances
     const noteStartIdx = rectCount;
     const pxPerSec = visual.waterfall.speedPxPerSecond * uiScale;
     const lookAheadMicros = Math.ceil((waterfallH / Math.max(10 * uiScale, pxPerSec)) * 1_000_000);
-    const visibleNotes = visual.layout.waterfall.visible
+    const visibleNotes = waterfallVisible
       ? getNotesInWindow(timeline, perfMicros - 50_000, perfMicros + lookAheadMicros)
       : [];
 
     const noteGap = visual.waterfall.noteGapPx * uiScale;
     const cornerR = visual.waterfall.noteCornerRadiusPx * uiScale;
-    const noteStyleKind = visual.waterfall.noteStyle === 'glossy' ? 6 : 0;
+    const noteStyleKind = NOTE_STYLE_KIND[visual.waterfall.noteStyle];
+    const noteGlowPx = (noteStyleKind === NOTE_STYLE_KIND.neon ? 12 : 4.2) * uiScale;
 
     for (const note of visibleNotes) {
-      if (rectCount >= MAX_DYNAMIC_RECTS) break;
+      if (rectCount >= maxNoteInstances) break;
       if (!visibleTracks.has(note.trackId)) continue;
       const key = this.cachedKeyByPitch.get(note.midiPitch);
       if (!key) continue;
@@ -958,8 +1012,8 @@ export class WebGpuOffscreenRenderer {
       const isStruck = perfMicros >= note.startMicros && perfMicros < note.endMicros;
       const strikeAgeSec = Math.max(0, (perfMicros - note.startMicros) / 1_000_000);
       const hitPulse = isStruck ? Math.exp(-strikeAgeSec * 14) * visual.waterfall.hitPulseIntensity : 0;
-      const velScale = visual.waterfall.velocityResponsive ? 0.4 + 0.6 * (note.velocity / 127) : 1.0;
-      const emissive = visual.waterfall.emissiveIntensity * velScale + hitPulse;
+      const velScale = noteVelocityScale(note.velocity, velocityResponsive);
+      const emissive = visual.waterfall.emissiveIntensity + hitPulse;
 
       const topCol: [number, number, number, number] = visual.waterfall.noteGradientEnabled
         ? [
@@ -980,10 +1034,10 @@ export class WebGpuOffscreenRenderer {
         baseCol,
         cornerR,
         emissive,
-        4.2 * uiScale,
+        noteGlowPx,
         isStruck ? 1.0 : 0.45,
         noteStyleKind,
-        isStruck ? 1 : 0,
+        velScale,
         hitPulse,
         key.isBlack ? 1 : 0,
       );
@@ -992,10 +1046,7 @@ export class WebGpuOffscreenRenderer {
 
     // 5d. Sculpted 3D keyboard + black-key cast shadows + felt rail + sustain pedal bar
     const keyStartIdx = rectCount;
-    const flareTargets: Array<{ cx: number; w: number; col: [number, number, number, number]; intensity: number }> = [];
-    if (visual.layout.keyboard.visible && kbdH > 2) {
-      const kbdOpacity = Math.max(0, Math.min(1, visual.waterfall.keyboard.opacity ?? 1));
-      const drawKeys = kbdOpacity > 0.001;
+    if (keyboardVisible) {
       const whiteBase = parseHexToLinearRgba(visual.waterfall.keyboard.whiteKeyColorHex, kbdOpacity);
       const blackBase = parseHexToLinearRgba(visual.waterfall.keyboard.blackKeyColorHex, kbdOpacity);
       const pedalVal = visual.waterfall.keyboard.pedalIndicatorEnabled
@@ -1027,8 +1078,9 @@ export class WebGpuOffscreenRenderer {
         if (k.isBlack) continue;
         const kx = pad + k.xNorm * innerW + keyPad;
         const kw = Math.max(2 * uiScale, k.wNorm * innerW - keyPad * 2);
-        const activeCol = activeByPitch.get(k.midiPitch);
-        const glow = this.releaseGlowByPitch[k.midiPitch] ?? 0;
+        const activeNote = activeNoteByPitch[k.midiPitch];
+        const activeCol = activeNote && trackColorMap.get(activeNote.trackId);
+        const glow = releaseGlowByPitch[k.midiPitch] ?? 0;
         const press = activeCol ? 1.0 : glow * 0.72;
         const pressOffsetY = press * 2.0 * uiScale;
         const kh = kbdH - pressOffsetY;
@@ -1057,12 +1109,6 @@ export class WebGpuOffscreenRenderer {
             kbdOpacity,
           ];
           emissive += press * visual.waterfall.keyboard.activeKeyIntensity * 0.95;
-          flareTargets.push({
-            cx: kx + kw * 0.5,
-            w: kw,
-            col: hitCol,
-            intensity: press * visual.waterfall.keyboard.activeKeyIntensity,
-          });
         }
 
         if (drawKeys) {
@@ -1113,8 +1159,9 @@ export class WebGpuOffscreenRenderer {
         if (!k.isBlack) continue;
         const kx = pad + k.xNorm * innerW;
         const kw = Math.max(2 * uiScale, k.wNorm * innerW);
-        const activeCol = activeByPitch.get(k.midiPitch);
-        const glow = this.releaseGlowByPitch[k.midiPitch] ?? 0;
+        const activeNote = activeNoteByPitch[k.midiPitch];
+        const activeCol = activeNote && trackColorMap.get(activeNote.trackId);
+        const glow = releaseGlowByPitch[k.midiPitch] ?? 0;
         const press = activeCol ? 1.0 : glow * 0.72;
         const pressOffsetY = press * 1.5 * uiScale;
         const kh = kbdH * 0.62;
@@ -1133,12 +1180,6 @@ export class WebGpuOffscreenRenderer {
           ];
           botC = topC;
           emissive += press * visual.waterfall.keyboard.activeKeyIntensity;
-          flareTargets.push({
-            cx: kx + kw * 0.5,
-            w: kw,
-            col: hitCol,
-            intensity: press * visual.waterfall.keyboard.activeKeyIntensity * 1.1,
-          });
         }
 
         if (drawKeys) {
@@ -1184,44 +1225,49 @@ export class WebGpuOffscreenRenderer {
     }
     const keyInstanceCount = rectCount - keyStartIdx;
 
-    // 5e. Per-key additive impact flares (styleKind = 4) & SeeMusic vertical light plumes (styleKind = 5)
+    // 5e. Additive contact and light bands follow note timing, even without a visible keyboard.
     const flareStartIdx = rectCount;
-    if (visual.layout.waterfall.visible && flareTargets.length > 0) {
-      for (const ft of flareTargets) {
-        if (rectCount + 2 > MAX_RECT_INSTANCES) break;
-        const flareW = Math.max(28 * uiScale, ft.w * 2.8);
-        const flareH = Math.max(18 * uiScale, ft.w * 1.6);
-        this.writeRectInstance(
-          rectCount++,
-          ft.cx - flareW * 0.5,
-          waterfallBottom - flareH * 0.5,
-          flareW,
-          flareH,
-          ft.col,
-          ft.col,
-          0,
-          ft.intensity,
-          1.0,
-          0,
-          4,
-        );
-
-        const plumeW = Math.max(22 * uiScale, ft.w * 2.1);
-        const plumeH = Math.min(waterfallH * 0.85, 115 * uiScale);
-        if (plumeH > 4) {
+    if (contactKind !== 0 || bandKind !== 0) {
+      const maxBandH = Math.min(waterfallH * 0.85, hitLine.bandHeightPx * uiScale);
+      for (const key of this.cachedKeys) {
+        const pitch = key.midiPitch;
+        const heldNote = activeNoteByPitch[pitch];
+        const glow = releaseGlowByPitch[pitch] ?? 0;
+        const heldGain = heldNote ? 1 : glow * 0.72;
+        const sustainedNote = heldNote ?? (glow > 0.02 ? releasedNoteByPitch[pitch] : undefined);
+        const contactNote = hasPulse ? pulseNoteByPitch[pitch] : sustainedNote;
+        if (!contactNote && !sustainedNote) continue;
+        const cx = pad + (key.xNorm + key.wNorm * 0.5) * innerW;
+        const w = Math.max(2 * uiScale, key.wNorm * innerW - (key.isBlack ? 0 : 2 * uiScale));
+        if (contactKind !== 0 && contactNote) {
+          const col = trackColorMap.get(contactNote.trackId)!;
+          const ageSec = (perfMicros - contactNote.startMicros) / 1_000_000;
+          const strikeAge = Math.min(1, ageSec * 7.5);
+          const progress = hasPulse ? ageSec / (CONTACT_PULSE_MICROS / 1_000_000) : strikeAge;
+          const gain = hasPulse ? Math.pow(1 - progress, 1.55) : heldGain * (0.26 + 0.9 * Math.exp(-ageSec * 17));
+          const intensity = gain * noteVelocityScale(contactNote.velocity, velocityResponsive) * hitLine.contactIntensity;
+          const flareW = hasPulse ? Math.max(155 * uiScale, w * 5.6) : Math.max(62 * uiScale, w * 2.7);
+          const flareH = hasPulse ? Math.max(48 * uiScale, w * 1.8) : Math.max(45 * uiScale, w * 1.5);
           this.writeRectInstance(
-            rectCount++,
-            ft.cx - plumeW * 0.5,
-            waterfallBottom - plumeH,
-            plumeW,
-            plumeH,
-            ft.col,
-            ft.col,
-            0,
-            ft.intensity,
-            1.0,
-            0,
-            5,
+            rectCount++, cx - flareW * 0.5, contactCenterY - flareH * 0.5, flareW, flareH,
+            col, col, 0, intensity, 1, 0, contactKind, 0, progress,
+          );
+        }
+
+        if (bandKind !== 0 && sustainedNote) {
+          const col = trackColorMap.get(sustainedNote.trackId)!;
+          const playedSec = (Math.min(perfMicros, sustainedNote.endMicros) - sustainedNote.startMicros) / 1_000_000;
+          const rise = 1 - 0.75 * Math.exp(-playedSec * 13);
+          const bandH = maxBandH * rise * (heldNote ? 1 : 0.7 + glow * 0.3);
+          const intensity = heldGain * noteVelocityScale(sustainedNote.velocity, velocityResponsive) *
+            hitLine.bandIntensity;
+          const bandW = bandKind === BAND_STYLE_KIND.aurora
+            ? Math.max(48 * uiScale, w * 2.85)
+            : Math.max(26 * uiScale, w * 2.25);
+          const phase = ((perfMicros - sustainedNote.startMicros) * 5.3e-6 + pitch * 0.73) % (2 * Math.PI);
+          this.writeRectInstance(
+            rectCount++, cx - bandW * 0.5, waterfallBottom - bandH, bandW, bandH,
+            col, col, 0, intensity, 1, 0, bandKind, 0, phase,
           );
         }
       }
@@ -1241,7 +1287,7 @@ export class WebGpuOffscreenRenderer {
     // 6. History-independent deterministic SeeMusic-inspired particles (onset burst + held sustain shimmer)
     let particleCount = 0;
     if (visual.particles.enabled && visual.layout.waterfall.visible) {
-      const maxLifeSec = Math.max(0.05, visual.particles.lifeSeconds[1]);
+      const maxLifeSec = getParticleMaxLifeSeconds(visual.particles);
       const lookbackStart = perfMicros - Math.ceil(maxLifeSec * 1_000_000);
       const triggerNotes = getNotesInWindow(timeline, lookbackStart, perfMicros);
       const triggers: TimedParticleTrigger[] = [];
@@ -1251,6 +1297,7 @@ export class WebGpuOffscreenRenderer {
       ).map((hex) => parseHexToLinearRgba(hex, 1));
 
       const sustainStepUs = 65_000;
+      const streamDensity = 0.32 * visual.particles.streamStrength;
       for (let i = 0; i < triggerNotes.length; i++) {
         const note = triggerNotes[i]!;
         if (note.endMicros < lookbackStart || note.startMicros > perfMicros) continue;
@@ -1288,12 +1335,14 @@ export class WebGpuOffscreenRenderer {
           });
         }
 
-        // Continuous deterministic ember & mist stream while note is sustained
-        const firstStepUs =
-          Math.max(note.startMicros + sustainStepUs, lookbackStart - (lookbackStart % sustainStepUs));
-        const maxHoldUs = Math.min(note.endMicros, perfMicros);
-        for (let stepUs = firstStepUs; stepUs <= maxHoldUs; stepUs += sustainStepUs) {
-          if (stepUs <= note.startMicros) continue;
+        // Anchor the stream to the onset, so scrubbing the lookback window never shifts existing particles.
+        if (streamDensity <= 0) continue;
+        const firstHoldStep = Math.max(1, Math.ceil((lookbackStart - note.startMicros) / sustainStepUs));
+        for (
+          let stepUs = note.startMicros + firstHoldStep * sustainStepUs;
+          stepUs <= perfMicros && stepUs < note.endMicros;
+          stepUs += sustainStepUs
+        ) {
           const jitterX = ((((seedMix ^ stepUs) & 0xff) / 255) - 0.5) * key.wNorm * innerW * 0.7;
           triggers.push({
             x: keyCenterX + jitterX,
@@ -1302,7 +1351,7 @@ export class WebGpuOffscreenRenderer {
             colorIndex: trackIndexMap.get(note.trackId) ?? 0,
             timeSec: stepUs / 1_000_000,
             triggerSeed: (seedMix ^ stepUs) >>> 0,
-            densityScale: 0.32,
+            densityScale: streamDensity,
             customColor: blendColor,
           });
         }
@@ -1310,6 +1359,7 @@ export class WebGpuOffscreenRenderer {
 
       const scaledParticleConfig: ParticleSimConfig = {
         ...visual.particles,
+        maxParticles: Math.min(MAX_PARTICLE_INSTANCES, visual.particles.maxParticles),
         size: [visual.particles.size[0] * uiScale, visual.particles.size[1] * uiScale],
         speed: [visual.particles.speed[0] * uiScale, visual.particles.speed[1] * uiScale],
         gravity: visual.particles.gravity * uiScale,
@@ -1322,11 +1372,19 @@ export class WebGpuOffscreenRenderer {
         scaledParticleConfig,
       );
 
-      particleCount = Math.min(MAX_PARTICLE_INSTANCES, evaluatedParticles.length);
-      for (let i = 0; i < particleCount; i++) {
-        const p = evaluatedParticles[i]!;
+      const ribbonClip = visual.particles.style === 'ribbon'
+        ? { left: pad, top: Math.max(pad, waterfallTop), right: W - pad, bottom: Math.min(H - pad, waterfallBottom) }
+        : undefined;
+      for (const p of evaluatedParticles) {
+        if (particleCount === MAX_PARTICLE_INSTANCES) break;
         const col = p.customColor ?? paletteLinear[p.colorIndex % paletteLinear.length]!;
-        const o = i * PARTICLE_FLOATS_PER_INSTANCE;
+        if (p.ribbon) {
+          particleCount = stageParticleRibbon(
+            this.particleStaging, particleCount, MAX_PARTICLE_INSTANCES, p, col, ribbonClip,
+          );
+          continue;
+        }
+        const o = particleCount++ * PARTICLE_FLOATS_PER_INSTANCE;
         this.particleStaging[o] = p.x;
         this.particleStaging[o + 1] = p.y;
         this.particleStaging[o + 2] = p.size;
@@ -1334,7 +1392,7 @@ export class WebGpuOffscreenRenderer {
         this.particleStaging[o + 4] = col[0];
         this.particleStaging[o + 5] = col[1];
         this.particleStaging[o + 6] = col[2];
-        this.particleStaging[o + 7] = 1.35;
+        this.particleStaging[o + 7] = p.emissive ?? 1.35;
         this.particleStaging[o + 8] = p.vx;
         this.particleStaging[o + 9] = p.vy;
         this.particleStaging[o + 10] = p.style ?? 0;
@@ -1352,17 +1410,18 @@ export class WebGpuOffscreenRenderer {
     }
 
     // 7. Hit line uniforms
-    this.hitUniformData[0] = W;
-    this.hitUniformData[1] = H;
-    this.hitUniformData[2] = waterfallBottom;
-    this.hitUniformData[3] = Math.max(4 * uiScale, visual.waterfall.hitLine.thicknessPx * 3 * uiScale);
-    const hlCol = parseHexToLinearRgba(visual.waterfall.hitLine.colorHex, 1);
-    this.hitUniformData.set(hlCol, 4);
-    this.hitUniformData[8] =
-      visual.layout.waterfall.visible && visual.waterfall.hitLine.enabled
-        ? visual.waterfall.hitLine.glowIntensity
-        : 0;
-    this.device.queue.writeBuffer(this.hitLineUniformBuf, 0, this.hitUniformData);
+    if (drawHitLine) {
+      this.hitUniformData[0] = W;
+      this.hitUniformData[1] = H;
+      this.hitUniformData[2] = contactCenterY;
+      this.hitUniformData[3] = Math.max(0.45, hitLine.thicknessPx * uiScale * 0.5);
+      this.hitUniformData.set(parseHexToLinearRgba(hitLine.colorHex), 4);
+      this.hitUniformData[8] = hitLine.glowIntensity;
+      this.hitUniformData[9] = uiScale;
+      this.hitUniformData[10] = pad;
+      this.hitUniformData[11] = W - pad;
+      this.device.queue.writeBuffer(this.hitLineUniformBuf, 0, this.hitUniformData);
+    }
 
     // 8. Bloom pass uniforms
     const writeBloomBuf = (idx: number, tw: number, th: number) => {
@@ -1492,7 +1551,7 @@ export class WebGpuOffscreenRenderer {
       scenePass.draw(6, keyInstanceCount, 0, keyStartIdx);
     }
 
-    if (visual.layout.waterfall.visible && visual.waterfall.hitLine.enabled) {
+    if (drawHitLine) {
       scenePass.setPipeline(this.hitLinePipeline);
       scenePass.setBindGroup(0, this.hitLineBindGroup);
       scenePass.draw(6);

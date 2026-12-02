@@ -1,6 +1,7 @@
 import { Pause, Play, RotateCcw } from 'lucide-react';
 import { resolveCompositionTiming } from '@core/model/timing';
 import { asCompositionMicros } from '@core/time/clock';
+import { t } from '../locale';
 import { useProjectStore } from '../store/useProjectStore';
 
 function formatTimecode(micros: number): string {
@@ -31,7 +32,7 @@ export function TransportBar() {
           type="button"
           disabled={!timeline}
           onClick={() => seekToMicros(trimStartUs)}
-          title="Rewind to trim start (Home)"
+          title={t('Rewind to trim start (Home)')}
           className="rounded-md border border-[#262C3D] bg-[#181C27] p-2 text-[#C8D0E0] transition hover:bg-[#1F2534] disabled:opacity-35"
         >
           <RotateCcw className="h-3.5 w-3.5" />
@@ -40,7 +41,7 @@ export function TransportBar() {
           type="button"
           disabled={!timeline}
           onClick={() => void togglePlay()}
-          title="Play / Pause (Space)"
+          title={t('Play / Pause (Space)')}
           className="flex h-8 w-8 items-center justify-center rounded-md bg-[#5BC0EB] text-[#0B0D12] transition hover:bg-[#77CCE0] disabled:opacity-35"
         >
           {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="ml-0.5 h-4 w-4" />}
@@ -55,6 +56,7 @@ export function TransportBar() {
       <div className="flex flex-1 flex-col gap-1.5">
         <input
           type="range"
+          aria-label={t('Playback position')}
           min={0}
           max={Math.max(1, durationUs)}
           step={10000}
@@ -65,7 +67,7 @@ export function TransportBar() {
         />
         <div className="flex items-center justify-between text-[11px] tabular-nums text-[#7F889C]">
           <label className="flex items-center gap-1.5">
-            <span>Trim in</span>
+            <span>{t('Trim in')}</span>
             <input
               type="range"
               min={0}
@@ -85,12 +87,14 @@ export function TransportBar() {
           </label>
 
           <span className="hidden md:inline text-[#667085]">
-            Clock: {project.audio.source === 'silent' || project.audio.muted ? 'Frame wall' : 'Web Audio master'}
+            {t('Clock: {source}', {
+              source: t(project.audio.source === 'silent' || project.audio.muted ? 'Frame wall' : 'Web Audio master'),
+            })}
             {project.audio.source === 'external' ? ` (${project.audio.audioOffsetMs >= 0 ? '+' : ''}${project.audio.audioOffsetMs} ms)` : ''}
           </span>
 
           <label className="flex items-center gap-1.5">
-            <span>Trim out</span>
+            <span>{t('Trim out')}</span>
             <input
               type="range"
               min={Math.min(durationUs, trimStartUs + 100_000)}

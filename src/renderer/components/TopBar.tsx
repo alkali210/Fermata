@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { buildDefaultExportFileName, sanitizeFileNameStem } from '@core/model/filename';
 import { parseProjectDocument, parseVisualPreset, serializeProjectDocument, serializeVisualPreset } from '@core/model/persistence';
+import { localizeDiagnostic, t } from '../locale';
 import { useProjectStore } from '../store/useProjectStore';
 
 interface TopBarProps {
@@ -24,6 +25,7 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
 
   const project = useProjectStore((s) => s.project);
   const timeline = useProjectStore((s) => s.timeline);
+  const isNewProject = useProjectStore((s) => s.isNewProject);
   const pastCount = useProjectStore((s) => s.past.length);
   const futureCount = useProjectStore((s) => s.future.length);
   const isExporting = useProjectStore((s) => s.isExporting);
@@ -46,6 +48,7 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
   const setAspectRatioPreset = useProjectStore((s) => s.setAspectRatioPreset);
 
   const isPortrait = project.export.height > project.export.width;
+  const titleTooltip = isNewProject && project.title === 'Untitled Score' ? t('Untitled Score') : project.title;
 
   const handleOpenScore = async () => {
     const file = await window.fermata.openFile('score');
@@ -62,7 +65,7 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
       const doc = parseProjectDocument(json);
       await setProjectDocument(doc);
     } catch (err) {
-      useProjectStore.setState({ scoreError: (err as Error).message });
+      useProjectStore.setState({ scoreError: localizeDiagnostic((err as Error).message, 'Failed to open project') });
     }
   };
 
@@ -81,7 +84,7 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
         content,
       });
     } catch (err) {
-      useProjectStore.setState({ scoreError: `Failed to save project: ${(err as Error).message}` });
+      useProjectStore.setState({ scoreError: t('Failed to save project: {detail}', { detail: localizeDiagnostic((err as Error).message) }) });
     }
   };
 
@@ -92,7 +95,7 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
       const json = new TextDecoder('utf-8').decode(new Uint8Array(file.bytes));
       applyVisualPreset(parseVisualPreset(json));
     } catch (err) {
-      useProjectStore.setState({ scoreError: (err as Error).message });
+      useProjectStore.setState({ scoreError: localizeDiagnostic((err as Error).message, 'Failed to load visual preset') });
     }
   };
 
@@ -124,8 +127,8 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
 
         <div className="h-4 w-px shrink-0 bg-[#252B3B]" />
 
-        <span className="max-w-48 truncate text-xs text-[#9BA4B8]" title={project.title}>
-          {timeline ? project.title : 'No score loaded'}
+        <span className="max-w-48 truncate text-xs text-[#9BA4B8]" title={titleTooltip}>
+          {timeline ? project.title : t('No score loaded')}
         </span>
 
         <div className="app-no-drag ml-1 flex shrink-0 items-center gap-1.5">
@@ -136,7 +139,7 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
             className="flex items-center gap-1.5 rounded-md border border-[#2A3142] bg-[#181C27] px-2.5 py-1 text-xs font-medium text-[#E8ECF4] transition hover:border-[#3A4358] hover:bg-[#1F2534]"
           >
             <FolderOpen className="h-3.5 w-3.5 text-[#5BC0EB]" />
-            Open score
+            {t('Open score')}
           </button>
           <button
             type="button"
@@ -144,7 +147,7 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
             className="flex items-center gap-1.5 rounded-md border border-[#2A3142] bg-[#181C27] px-2.5 py-1 text-xs font-medium text-[#C8D0E0] transition hover:border-[#3A4358] hover:bg-[#1F2534]"
           >
             <Sparkles className="h-3.5 w-3.5 text-[#E8B86D]" />
-            Demo
+            {t('Demo')}
           </button>
         </div>
       </div>
@@ -155,20 +158,20 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
             type="button"
             disabled={isExporting}
             onClick={() => void handleOpenProject()}
-            title="Open project JSON"
+            title={t('Open project JSON')}
             className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[#9BA4B8] transition hover:bg-[#1B202D] hover:text-[#ECEFF7] disabled:opacity-50"
           >
             <FileAudio className="h-3.5 w-3.5" />
-            Open project
+            {t('Open project')}
           </button>
           <button
             type="button"
             onClick={() => void handleSaveProject()}
-            title="Save project JSON"
+            title={t('Save project JSON')}
             className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[#9BA4B8] transition hover:bg-[#1B202D] hover:text-[#ECEFF7]"
           >
             <Save className="h-3.5 w-3.5" />
-            Save
+            {t('Save')}
           </button>
 
           <div className="mx-1 h-4 w-px bg-[#252B3B]" />
@@ -176,24 +179,24 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
           <button
             type="button"
             onClick={() => void handleLoadPreset()}
-            title="Import visual preset JSON"
+            title={t('Import visual preset JSON')}
             className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[#9BA4B8] transition hover:bg-[#1B202D] hover:text-[#ECEFF7]"
           >
             <Sliders className="h-3.5 w-3.5" />
-            Load preset
+            {t('Load preset')}
           </button>
           <button
             type="button"
             onClick={() => void handleSavePreset()}
-            title="Export visual preset JSON"
+            title={t('Export visual preset JSON')}
             className="rounded-md px-2 py-1 text-xs text-[#9BA4B8] transition hover:bg-[#1B202D] hover:text-[#ECEFF7]"
           >
-            Save preset
+            {t('Save preset')}
           </button>
           <button
             type="button"
             onClick={resetVisualDefaults}
-            title="Restore visual defaults"
+            title={t('Restore visual defaults')}
             className="rounded-md p-1.5 text-[#9BA4B8] transition hover:bg-[#1B202D] hover:text-[#ECEFF7]"
           >
             <RotateCcw className="h-3.5 w-3.5" />
@@ -205,7 +208,7 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
             type="button"
             onClick={undo}
             disabled={pastCount === 0}
-            title="Undo (Ctrl+Z)"
+            title={t('Undo (Ctrl+Z)')}
             className="rounded-md p-1.5 text-[#C8D0E0] transition hover:bg-[#1B202D] disabled:opacity-30"
           >
             <Undo2 className="h-3.5 w-3.5" />
@@ -214,7 +217,7 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
             type="button"
             onClick={redo}
             disabled={futureCount === 0}
-            title="Redo (Ctrl+Y)"
+            title={t('Redo (Ctrl+Y)')}
             className="rounded-md p-1.5 text-[#C8D0E0] transition hover:bg-[#1B202D] disabled:opacity-30"
           >
             <Redo2 className="h-3.5 w-3.5" />
@@ -249,7 +252,7 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
             className="ml-1 flex items-center gap-1.5 rounded-md bg-[#5BC0EB] px-3 py-1 text-xs font-semibold text-[#0B0D12] transition hover:bg-[#77CCE0]"
           >
             <Download className="h-3.5 w-3.5" />
-            {isExporting ? 'Exporting...' : 'Export'}
+            {t(isExporting ? 'Exporting...' : 'Export')}
           </button>
         </div>
 
@@ -257,8 +260,8 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
         <div className="app-no-drag ml-1 flex h-10 items-stretch border-l border-[#1E2433]">
           <button
             type="button"
-            aria-label="Minimize window"
-            title="Minimize"
+            aria-label={t('Minimize window')}
+            title={t('Minimize')}
             onClick={() => void window.fermata?.windowControls?.minimize()}
             className="flex h-10 w-[46px] items-center justify-center text-[#9BA4B8] transition-colors hover:bg-white/[0.08] hover:text-[#ECEFF7]"
           >
@@ -268,8 +271,8 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
           </button>
           <button
             type="button"
-            aria-label={isMaximized ? 'Restore window' : 'Maximize window'}
-            title={isMaximized ? 'Restore Down' : 'Maximize'}
+            aria-label={t(isMaximized ? 'Restore window' : 'Maximize window')}
+            title={t(isMaximized ? 'Restore Down' : 'Maximize')}
             onClick={() => void window.fermata?.windowControls?.toggleMaximize()}
             className="flex h-10 w-[46px] items-center justify-center text-[#9BA4B8] transition-colors hover:bg-white/[0.08] hover:text-[#ECEFF7]"
           >
@@ -289,8 +292,8 @@ export function TopBar({ onJumpToExportTab }: TopBarProps) {
           </button>
           <button
             type="button"
-            aria-label="Close window"
-            title="Close"
+            aria-label={t('Close window')}
+            title={t('Close')}
             onClick={() => void window.fermata?.windowControls?.close()}
             className="flex h-10 w-[46px] items-center justify-center text-[#9BA4B8] transition-colors hover:bg-[#C42B1C] hover:text-white"
           >

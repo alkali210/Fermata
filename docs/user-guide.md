@@ -1,5 +1,7 @@
 # Fermata v0.1 User Guide
 
+Fermata uses Simplified Chinese when the system language is Chinese (including Traditional Chinese locales), and English otherwise.
+
 ## 1. Importing a Score
 - Click **Open score** or drop a score onto the stage. Fermata accepts `.musicxml`, `.xml`, `.mxl`, and MuseScore `.mscz` files.
   - `.mscz` requires a local installation of [MuseScore Studio](https://musescore.org/). Fermata checks standard installation folders and `PATH`. For a custom installation, set `FERMATA_MUSESCORE_PATH` to the absolute path of the MuseScore executable before launching Fermata.
@@ -12,8 +14,9 @@
 - **Stage tab:** Toggle Score, Waterfall, and Keyboard zones and adjust their layout. Under **Background**, select **Solid**, **Linear**, **Radial**, **Image**, or **Video**. Images and videos support **Cover / Contain**, **Dim overlay**, and **Background blur**. You can also drop `.png`/`.jpg`/`.webp` images onto the preview.
   - Choose a local `.mp4`, `.mov`, or `.webm` video. It loops from the beginning of the project timeline and stays synchronized when you scrub or export a trimmed section. Its audio is not used. Fermata saves a link to the video in the project, so keep the video file available.
 - **Score tab:** Toggle dark-mode ink inversion, customize notation color, **Zoom scale**, **Vertical position**, active-note highlight color (highlights only vector notehead strokes), staff-clamped playback cursor line, **Fade on line change**, and an optional frosted-glass translucent backplate.
-- **Notes tab:** Toggle individual staff visibility (`Eye`) independently from audio muting (`Speaker`), customize per-hand colors, fall speed, rounded corners, emissive glow, key-strike pulse, hit-line beam, and sustain pedal bar.
-- **FX tab:** Configure deterministic, seek-consistent key-strike particles (spark streaks, bokeh orbs, diamond glints; count, velocity sensitivity, size, speed, gravity, damping, dual-tone palette) and HDR Bloom (threshold, intensity, radius).
+- **Notes tab:** Adjust staff visibility separately from audio muting, set per-hand colors, and choose a waterfall note style: **Flat**, **Glossy 3D**, **Neon**, **Capsule**, or **Outline**. The **Hit line beam** is separate from the per-note **Contact response** (soft flare, expanding pulse, or off) and **Light band** (glow, aurora, laser, or off). Adjust their strengths independently and set how high the light band rises above the keys.
+- **FX tab:** Choose **Mixed**, **Sparks**, **Bokeh**, **Glints**, **Mist**, **Comets**, or **Ribbons** for key-strike particles. Use **Held-note stream** to set how much particles continue to flow while a note is held; set it to zero for strike bursts only. You can also adjust velocity sensitivity, size, speed, gravity, damping, the dual-tone palette, and HDR Bloom. Effects look the same at the same timestamp when scrubbing or exporting.
+- With the velocity-responsive controls enabled, stronger attacks brighten the waterfall notes and strike lights, and produce brighter, faster particle bursts. **Ribbons** draw tapered trails behind moving particles. A MuseScore score whose notes all have the same playback velocity will not show note-to-note brightness differences unless its dynamics or per-note velocities are edited in MuseScore.
 
 ## 3. Audio Preview & External Recording Sync
 - **Audio tab:** Choose **Synth** (with a local or embedded `.sf2` / `.sf3` SoundFont, plus **Clear** to unload it), **External** (`WAV/MP3/FLAC/OGG/M4A`), or **Silent** (the default for a new project). Switching sources or dragging **Audio offset (ms)** (`-2000` to `+2000 ms`) updates active playback without shifting the score cursor or waterfall.

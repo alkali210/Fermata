@@ -24,6 +24,7 @@ import {
 import { buildScoreLayoutIndex, type ScoreLayoutIndex } from '@engines/score/scoreFollower';
 import { renderProjectScore, type VerovioRenderResult } from '@engines/score/verovioEngine';
 import { DEMO_PIANO_MUSICXML } from '../demo/demoScore';
+import { localizeDiagnostic, t } from '../locale';
 
 const MAX_UNDO_HISTORY = 50;
 const importer = new MusicXmlImporter();
@@ -35,6 +36,7 @@ let verovioRenderSeq = 0;
 
 export interface ProjectStoreState {
   project: ProjectDocument;
+  isNewProject: boolean;
   timeline: TimelineIR | null;
   scoreAsset: ScoreAsset | null;
   verovioResult: VerovioRenderResult | null;
@@ -164,6 +166,7 @@ function computeSynthCacheKey(project: ProjectDocument, sfName: string): string 
 
 export const useProjectStore = create<ProjectStoreState>((set, get) => ({
   project: createDefaultProjectDocument('Untitled Score'),
+  isNewProject: true,
   timeline: null,
   scoreAsset: null,
   verovioResult: null,
@@ -209,13 +212,20 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         ? await importMuseScoreXml(prepareMuseScoreMusicXml(conversion.musicXml), fileName, conversion.midi)
         : await importer.importFromBytes(bytes, fileName, { includeVerovioTimemap: false });
       if (loadSeq !== documentLoadSeq) return;
-      const warnings = [...(conversion?.warnings ?? []), ...imported.warnings];
+      const warnings: string[] = [];
+      if (conversion) {
+        for (const warning of conversion.warnings) warnings.push(localizeDiagnostic(warning));
+      }
+      for (const warning of imported.warnings) warnings.push(localizeDiagnostic(warning));
       let preparedAudio: Awaited<ReturnType<PlaybackAudioEngine['decodeAudioToPrepared']>> | null = null;
       if (conversion?.audio) {
         try {
           preparedAudio = await sharedAudioEngine.decodeAudioToPrepared(conversion.audio.bytes);
         } catch (err) {
-          warnings.push(`MuseScore audio "${conversion.audio.fileName}" failed to decode: ${(err as Error).message}`);
+          warnings.push(t('MuseScore audio "{name}" failed to decode: {detail}', {
+            name: conversion.audio.fileName,
+            detail: localizeDiagnostic((err as Error).message),
+          }));
         }
       }
       if (loadSeq !== documentLoadSeq) return;
@@ -284,6 +294,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       if (replaceAudio) sharedAudioEngine.setPreparedExternalAudio(preparedAudio);
       set((s) => ({
         project: nextProj,
+        isNewProject: false,
         timeline: imported.timelineIR,
         scoreAsset: imported.scoreAsset,
         verovioResult: vrv,
@@ -307,7 +318,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       }));
     } catch (err) {
       if (loadSeq !== documentLoadSeq) return;
-      set({ scoreError: (err as Error).message, isLoadingScore: false });
+      set({ scoreError: localizeDiagnostic((err as Error).message, 'Failed to import score'), isLoadingScore: false });
     }
   },
 
@@ -339,7 +350,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       if (renderSeq !== verovioRenderSeq || capturedDocLoadSeq !== documentLoadSeq) {
         return;
       }
-      set({ scoreError: (err as Error).message });
+      set({ scoreError: localizeDiagnostic((err as Error).message, 'Failed to render score') });
     }
   },
 
@@ -371,7 +382,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
             try {
               midi = decodeBase64ToBytes(doc.score.midiBase64);
             } catch {
-              warnings.push('The saved MuseScore MIDI could not be read. Using MusicXML playback data.');
+              warnings.push(t('The saved MuseScore MIDI could not be read. Using MusicXML playback data.'));
             }
           }
           imported = await importMuseScoreXml(doc.score.rawXml, doc.score.fileName, midi);
@@ -387,7 +398,9 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           const scoreFile = await window.fermata?.readAuthorizedFile(doc.score.sourcePath);
           if (loadSeq !== documentLoadSeq) return;
           if (!scoreFile || !scoreFile.ok) {
-            throw new Error(scoreFile?.error ?? `Unable to read score file: ${doc.score.fileName}`);
+            throw new Error(scoreFile
+              ? localizeDiagnostic(scoreFile.error)
+              : t('Unable to read score file: {name}', { name: doc.score.fileName }));
           }
           imported = await importer.importFromBytes(new Uint8Array(scoreFile.bytes), doc.score.fileName, {
             includeVerovioTimemap: false,
@@ -404,7 +417,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         if (imported?.scoreAsset.rawXml) {
           vrv = await renderProjectScore(imported.scoreAsset.rawXml, doc);
           if (loadSeq !== documentLoadSeq) return;
-          warnings.push(...imported.warnings);
+          for (const warning of imported.warnings) warnings.push(localizeDiagnostic(warning));
           updateScoreTimemap(imported.scoreAsset, imported.timelineIR, vrv);
           layoutIndex = buildScoreLayoutIndex(vrv);
         }
@@ -424,7 +437,10 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           nextSoundFontBuffer = decodeBase64ToBytes(asset.bytesBase64).buffer;
           nextSoundFontName = asset.fileName;
         } catch (err) {
-          warnings.push(`Embedded SoundFont "${asset.fileName}" could not be read: ${(err as Error).message}`);
+          warnings.push(t('Embedded SoundFont "{name}" could not be read: {detail}', {
+            name: asset.fileName,
+            detail: localizeDiagnostic((err as Error).message),
+          }));
         }
       } else if (doc.audio.soundFontPath) {
         const res = await window.fermata?.readAuthorizedFile(doc.audio.soundFontPath);
@@ -433,9 +449,10 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           nextSoundFontBuffer = soundFontArrayBuffer(res.bytes);
           nextSoundFontName = res.fileName;
         } else {
-          warnings.push(
-            `SoundFont "${doc.audio.soundFontPath}" could not be reloaded (${res?.error ?? 'missing'}).`,
-          );
+          warnings.push(t('SoundFont "{path}" could not be reloaded ({detail}).', {
+            path: doc.audio.soundFontPath,
+            detail: res ? localizeDiagnostic(res.error) : t('missing'),
+          }));
         }
       }
 
@@ -446,7 +463,10 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
           if (loadSeq !== documentLoadSeq) return;
           nextExternalAudioName = asset.fileName;
         } catch (err) {
-          warnings.push(`Embedded audio "${asset.fileName}" failed to decode: ${(err as Error).message}`);
+          warnings.push(t('Embedded audio "{name}" failed to decode: {detail}', {
+            name: asset.fileName,
+            detail: localizeDiagnostic((err as Error).message),
+          }));
         }
       } else if (doc.audio.externalAudioPath) {
         const res = await window.fermata?.readAuthorizedFile(doc.audio.externalAudioPath);
@@ -458,14 +478,16 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
             nextExternalAudioName = res.fileName;
           } catch (err) {
             if (loadSeq !== documentLoadSeq) return;
-            warnings.push(
-              `External audio "${doc.audio.externalAudioPath}" failed to decode: ${(err as Error).message}`,
-            );
+            warnings.push(t('External audio "{path}" failed to decode: {detail}', {
+              path: doc.audio.externalAudioPath,
+              detail: localizeDiagnostic((err as Error).message),
+            }));
           }
         } else {
-          warnings.push(
-            `External audio "${doc.audio.externalAudioPath}" could not be reloaded (${res?.error ?? 'missing'}).`,
-          );
+          warnings.push(t('External audio "{path}" could not be reloaded ({detail}).', {
+            path: doc.audio.externalAudioPath,
+            detail: res ? localizeDiagnostic(res.error) : t('missing'),
+          }));
         }
       }
 
@@ -475,9 +497,9 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
             nextBgBytes = decodeBase64ToBytes(doc.visual.background.bytesBase64);
             nextBgName = doc.visual.background.sourcePath || 'Background image';
           } catch (err) {
-            warnings.push(
-              `Embedded background image failed to decode: ${(err as Error).message}`,
-            );
+            warnings.push(t('Embedded background image failed to decode: {detail}', {
+              detail: localizeDiagnostic((err as Error).message),
+            }));
           }
         } else if (doc.visual.background.sourcePath) {
           const res = await window.fermata?.readAuthorizedFile(doc.visual.background.sourcePath);
@@ -486,9 +508,10 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
             nextBgBytes = new Uint8Array(res.bytes);
             nextBgName = res.fileName;
           } else {
-            warnings.push(
-              `Background image "${doc.visual.background.sourcePath}" could not be reloaded (${res?.error ?? 'missing'}).`,
-            );
+            warnings.push(t('Background image "{path}" could not be reloaded ({detail}).', {
+              path: doc.visual.background.sourcePath,
+              detail: res ? localizeDiagnostic(res.error) : t('missing'),
+            }));
           }
         }
       }
@@ -513,6 +536,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
 
       set((s) => ({
         project: nextDoc,
+        isNewProject: false,
         timeline: imported ? imported.timelineIR : null,
         scoreAsset: imported ? imported.scoreAsset : null,
         verovioResult: vrv,
@@ -539,7 +563,10 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       }));
     } catch (err) {
       if (loadSeq !== documentLoadSeq) return;
-      set({ scoreError: `Failed to open project: ${(err as Error).message}`, isLoadingScore: false });
+      set({
+        scoreError: t('Failed to open project: {detail}', { detail: localizeDiagnostic((err as Error).message) }),
+        isLoadingScore: false,
+      });
     }
   },
 
@@ -680,7 +707,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       });
       await get().resyncLiveAudio();
     } catch (err) {
-      set({ audioError: `Failed to decode external audio: ${(err as Error).message}` });
+      set({ audioError: t('Failed to decode external audio: {detail}', { detail: localizeDiagnostic((err as Error).message) }) });
     }
   },
 
@@ -727,7 +754,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       sharedAudioEngine.pause();
       set({
         isPlaying: false,
-        audioError: `Audio engine error: ${(err as Error).message}`,
+        audioError: t('Audio engine error: {detail}', { detail: localizeDiagnostic((err as Error).message) }),
       });
     }
   },
@@ -764,7 +791,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       set({
         isPlaying: false,
         currentMicros: startUs,
-        audioError: `Audio playback failed: ${(err as Error).message}`,
+        audioError: t('Audio playback failed: {detail}', { detail: localizeDiagnostic((err as Error).message) }),
       });
     }
   },
@@ -848,7 +875,9 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
       });
       return result;
     } catch (err) {
-      const msg = (err as Error).name === 'AbortError' ? 'Export canceled' : (err as Error).message;
+      const msg = (err as Error).name === 'AbortError'
+        ? t('Export canceled')
+        : localizeDiagnostic((err as Error).message, 'Failed to export');
       set({
         isExporting: false,
         exportError: msg,

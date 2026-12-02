@@ -27,6 +27,7 @@
   "include": [
     "src/core/**/*.ts",
     "src/engines/**/*.ts",
+    "src/shared/**/*.ts",
     "src/renderer/**/*.ts",
     "src/renderer/**/*.tsx",
     "electron/preload/**/*.d.ts",

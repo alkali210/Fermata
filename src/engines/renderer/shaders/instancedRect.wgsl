@@ -1,6 +1,8 @@
 struct SceneUniforms {
   viewportSize: vec2f,
-  _pad: vec2f,
+  logicalScale: f32,
+  _pad: f32,
+  waterfallClip: vec4f, // left, top, right, hit-line, clipped to the stage
 };
 
 struct RectInstance {
@@ -8,7 +10,9 @@ struct RectInstance {
   colorTop: vec4f,     // linear RGBA
   colorBottom: vec4f,  // linear RGBA
   params: vec4f,       // cornerRadiusPx, emissiveBoost, glowSoftnessPx, borderHighlight
-  styleInfo: vec4f,    // styleKind (0=flatNote, 1=whiteKey, 2=blackKey, 3=softRect, 4=impactFlare, 5=keyPlume, 6=glossyNote), pressAmount, aux0, aux1
+  // Kind: flat=0, whiteKey=1, blackKey=2, softRect=3, softContact=4, glowBand=5,
+  // glossy=6, neon=7, capsule=8, outline=9, pulseContact=10, auroraBand=11, laserBand=12.
+  styleInfo: vec4f,    // styleKind, keypress/note radiance, strike/progress/phase, black-key flag
 };
 
 @group(0) @binding(0) var<uniform> uScene: SceneUniforms;
@@ -70,45 +74,80 @@ fn sdRoundedBox(p: vec2f, b: vec2f, r: f32) -> f32 {
 @fragment
 fn fsMain(in: VsOut) -> @location(0) vec4f {
   let styleKind = u32(in.styleInfo.x + 0.5);
-
-  // Style 4: Radial hit-line contact flare at note/key strike point
-  if (styleKind == 4u) {
-    let norm = in.localPx / max(in.halfSize, vec2f(1.0));
-    let r2 = dot(norm, norm);
-    if (r2 >= 1.35) {
+  let isContact = styleKind == 4u || styleKind == 10u;
+  if (isContact || styleKind == 5u || styleKind >= 7u) {
+    let clip = uScene.waterfallClip;
+    // Contact straddles the line; bands and stylized note halos stay above it.
+    let bottom = select(clip.w, uScene.viewportSize.y - clip.x, isContact);
+    if (in.pos.x < clip.x || in.pos.x >= clip.z || in.pos.y < clip.y || in.pos.y >= bottom) {
       discard;
     }
-    let core = exp(-r2 * 5.8);
-    let halo = exp(-r2 * 2.0);
-    let intensity = in.params.y;
-    let rgb = mix(in.colorTop.rgb, vec3f(1.0, 1.0, 1.0), core * 0.82) * (core * 1.4 + halo * 0.65) * intensity;
-    let alpha = clamp((halo * 0.85 + core * 0.45) * in.colorTop.a, 0.0, 1.0);
-    if (alpha < 0.002) {
-      discard;
-    }
-    return vec4f(rgb, alpha);
   }
 
-  // Style 5: SeeMusic vertical glowing light plume rising from active key into waterfall
-  if (styleKind == 5u) {
-    let uT = (in.localPx.x / max(1.0, in.halfSize.x));
-    let vT = clamp((in.localPx.y + in.halfSize.y) / max(1.0, in.halfSize.y * 2.0), 0.0, 1.0);
-    // vT == 1.0 is at hit-line (brightest base), vT == 0.0 fades out higher up
-    let verticalFade = exp(-(1.0 - vT) * 3.4) * smoothstep(0.0, 0.25, vT);
-    let beamWidth = mix(1.25, 0.55, vT);
-    let radialMask = exp(-uT * uT * beamWidth * 3.8);
-    let intensity = in.params.y;
-    let plumeEnergy = verticalFade * radialMask * intensity;
-    if (plumeEnergy < 0.002) {
-      discard;
+  if (isContact) {
+    let p = in.localPx / max(in.halfSize, vec2f(1.0));
+    let progress = in.styleInfo.z;
+    let dx = abs(p.x);
+    let edge = 1.0 - smoothstep(0.76, 1.0, max(dx, abs(p.y)));
+    let needle = exp(-p.x * p.x * 8.5 - abs(p.y) * 19.0);
+    let colored = in.colorTop.rgb;
+    if (styleKind == 10u) {
+      // A fast lateral wave stays on the contact plane; only a faint crest rises off it.
+      let travel = 0.08 + 0.82 * (1.0 - (1.0 - progress) * (1.0 - progress));
+      let frontX = (dx - travel) * 13.0;
+      let front = exp(-frontX * frontX - abs(p.y) * 20.0);
+      let wake = exp(-max(0.0, travel - dx) * 5.5 - abs(p.y) * 11.0)
+        * (1.0 - smoothstep(travel, travel + 0.12, dx));
+      let rise = max(0.0, -p.y);
+      let crestX = (dx - travel + rise * 0.3) * 14.0;
+      let crest = exp(-crestX * crestX - rise * 7.0) * smoothstep(0.0, 0.16, rise);
+      let flash = needle * (1.0 - smoothstep(0.0, 0.37, progress));
+      let energy = colored * (front * 1.18 + wake * 0.53 + crest * 0.32)
+        + mix(colored, vec3f(1.0), 0.58) * (flash * 1.5 + front * 0.46);
+      return vec4f(energy * (edge * in.params.y), 1.0);
     }
-    let coreMix = radialMask * smoothstep(0.55, 1.0, vT) * 0.35;
-    let rgb = mix(in.colorTop.rgb, vec3f(1.0, 1.0, 1.0), coreMix) * plumeEnergy * 0.55;
-    let alpha = clamp(plumeEnergy * 0.42 * in.colorTop.a, 0.0, 1.0);
-    return vec4f(rgb, alpha);
+
+    let bloomShape = exp(-p.x * p.x * 3.5 - abs(p.y) * 5.0);
+    let hot = (1.0 - smoothstep(0.0, 0.67, progress)) * needle;
+    let energy = colored * (bloomShape * 1.35 + needle * 0.64)
+      + mix(colored, vec3f(1.0), 0.48) * hot * 2.75;
+    return vec4f(energy * (edge * in.params.y), 1.0);
   }
 
-  let r = min(in.params.x, min(in.halfSize.x, in.halfSize.y));
+  if (styleKind == 5u || styleKind == 11u || styleKind == 12u) {
+    let p = in.localPx / max(in.halfSize, vec2f(1.0));
+    let height = clamp(0.5 - 0.5 * p.y, 0.0, 1.0);
+    let phase = in.styleInfo.z;
+    let fade = (1.0 - smoothstep(0.57, 1.0, height)) * (1.0 - smoothstep(0.72, 1.0, abs(p.x)));
+    var body: f32;
+    var core: f32;
+    if (styleKind == 11u) {
+      // Phase travels away from the key; folds share the same root but separate higher up.
+      let wave = phase * 2.0 - height * 9.2;
+      let spread = sqrt(height);
+      let a = p.x - 0.37 * spread * sin(wave);
+      let b = p.x - 0.40 * spread * sin(wave * 1.5 + 1.25);
+      let foldA = exp(-a * a * mix(29.0, 70.0, height));
+      let foldB = exp(-b * b * mix(23.0, 81.0, height));
+      body = (foldA * 0.59 + foldB * 0.37 + exp(-p.x * p.x * 4.8) * 0.38) * (1.0 - height * 0.36);
+      core = (foldA + foldB) * exp(-height * 7.0) * 0.23;
+    } else if (styleKind == 12u) {
+      let x2 = p.x * p.x;
+      let envelope = 0.48 + 0.18 * sin(phase * 5.0 - height * 24.0);
+      body = exp(-x2 * 21.0) * (1.0 - height * 0.55);
+      core = exp(-x2 * 185.0) * envelope;
+    } else {
+      let swaying = p.x - 0.13 * sin(phase - height * 5.0) * height;
+      body = exp(-swaying * swaying * mix(10.0, 4.3, height) - height * 3.25);
+      core = exp(-p.x * p.x * 44.0 - height * 13.0) * 0.62;
+    }
+    let color = in.colorTop.rgb;
+    let energy = color * body + mix(color, vec3f(1.0), 0.43) * core;
+    return vec4f(energy * (in.params.y * fade), 1.0);
+  }
+
+  let maxRadius = min(in.halfSize.x, in.halfSize.y);
+  let r = select(min(in.params.x, maxRadius), maxRadius, styleKind == 8u);
   let dist = sdRoundedBox(in.localPx, in.halfSize, r);
   let fillAlpha = 1.0 - smoothstep(-0.75, 0.75, dist);
   let glowWidth = max(1.0, in.params.z);
@@ -119,6 +158,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
   let baseCol = mix(in.colorTop, in.colorBottom, vT);
   let press = clamp(in.styleInfo.y, 0.0, 1.0);
   let emissive = in.params.y;
+  let noteRadiance = in.styleInfo.y;
 
   // Style 3: soft shadow / felt rail / pedal bar
   if (styleKind == 3u) {
@@ -205,7 +245,36 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
       discard;
     }
     let finalRgb = mix(haloRgb, jewelRgb, fillAlpha);
-    return vec4f(finalRgb, finalAlpha);
+    return vec4f(finalRgb * noteRadiance, finalAlpha);
+  }
+
+  if (styleKind == 7u || styleKind == 8u || styleKind == 9u) {
+    let strike = clamp(in.styleInfo.z, 0.0, 2.0) * exp(-(1.0 - vT) * 7.0);
+    let litColor = mix(baseCol.rgb, vec3f(1.0), min(0.7, strike * 0.45));
+    if (styleKind == 8u) {
+      // A rounded pill with soft cylindrical shading and a bright leading cap.
+      let crossSection = sin(uT * 3.1415927);
+      let cap = exp(-vT * in.halfSize.y / max(1.0, in.halfSize.x) * 2.0);
+      let rgb = litColor * (0.5 + crossSection * 0.7 + emissive * 0.55)
+        + mix(baseCol.rgb, vec3f(1.0), 0.46) * (cap * 0.23 + crossSection * 0.14);
+      return vec4f(rgb * noteRadiance, fillAlpha * baseCol.a);
+    }
+
+    let rimWidth = min(max(0.9, 1.75 * uScene.logicalScale), maxRadius * 0.68);
+    let rim = fillAlpha * smoothstep(-rimWidth - 0.65, -rimWidth + 0.65, dist);
+    if (styleKind == 9u) {
+      // A hollow track-colored outline; the background remains visible through the note.
+      return vec4f(litColor * (1.18 + emissive * 0.8) * noteRadiance, rim * baseCol.a);
+    }
+
+    // Neon: an emissive tube around a darker tinted center and a soft exterior halo.
+    let halo = exp(-max(0.0, dist) / (glowWidth * 0.36))
+      * (1.0 - smoothstep(glowWidth * 0.65, glowWidth, dist));
+    let rimRgb = mix(litColor, vec3f(1.0), 0.37) * (1.75 + emissive);
+    let bodyRgb = mix(baseCol.rgb * (0.26 + emissive * 0.28), rimRgb, rim);
+    let haloRgb = baseCol.rgb * (1.05 + emissive * 0.7);
+    let alpha = mix(halo * 0.62, 1.0, fillAlpha) * baseCol.a;
+    return vec4f(mix(haloRgb, bodyRgb, fillAlpha) * noteRadiance, alpha);
   }
 
   // Style 0: Clean flat rounded waterfall note bar (default)
@@ -219,5 +288,5 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     discard;
   }
   let finalRgb = mix(haloRgb, bodyRgb, fillAlpha);
-  return vec4f(finalRgb, finalAlpha);
+  return vec4f(finalRgb * noteRadiance, finalAlpha);
 }

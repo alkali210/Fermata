@@ -60,7 +60,11 @@ export interface ScoreVisualConfig {
   };
 }
 
-export type WaterfallNoteStyle = 'flat' | 'glossy';
+export const WATERFALL_NOTE_STYLES = ['flat', 'glossy', 'neon', 'capsule', 'outline'] as const;
+export const CONTACT_STYLES = ['soft', 'pulse', 'off'] as const;
+export const LIGHT_BAND_STYLES = ['glow', 'aurora', 'laser', 'off'] as const;
+
+export type WaterfallNoteStyle = (typeof WATERFALL_NOTE_STYLES)[number];
 
 export interface WaterfallVisualConfig {
   speedPxPerSecond: number;
@@ -87,6 +91,11 @@ export interface WaterfallVisualConfig {
     colorHex: string;
     thicknessPx: number;
     glowIntensity: number;
+    contactStyle: (typeof CONTACT_STYLES)[number];
+    contactIntensity: number;
+    bandStyle: (typeof LIGHT_BAND_STYLES)[number];
+    bandIntensity: number;
+    bandHeightPx: number;
   };
 }
 
@@ -94,6 +103,7 @@ export interface ParticleVisualConfig extends ParticleSimConfig {
   enabled: boolean;
   seed: number;
   palette: string[];
+  streamStrength: number;
 }
 
 export interface BloomConfig {
@@ -235,12 +245,24 @@ export function createDefaultVisualPreset(): VisualPreset {
         activeKeyIntensity: 1,
         pedalIndicatorEnabled: true,
       },
-      hitLine: { enabled: true, colorHex: '#7ADAF5', thicknessPx: 1.5, glowIntensity: 0.75 },
+      hitLine: {
+        enabled: true,
+        colorHex: '#7ADAF5',
+        thicknessPx: 1.5,
+        glowIntensity: 0.75,
+        contactStyle: 'soft',
+        contactIntensity: 1,
+        bandStyle: 'glow',
+        bandIntensity: 1,
+        bandHeightPx: 115,
+      },
     },
     particles: {
       enabled: true,
       seed: 1,
       palette: ['#7ADAF5', '#B9A5FF'],
+      style: 'mixed',
+      streamStrength: 1,
       maxParticles: 3_072,
       particlesPerTrigger: 22,
       velocityResponsive: true,

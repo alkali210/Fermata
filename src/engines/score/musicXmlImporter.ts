@@ -331,11 +331,15 @@ const DYNAMIC_VELOCITIES: ReadonlyMap<string, number> = new Map([
   ['fffff', 126], ['ffffff', 127],
 ]);
 
-function soundVelocity(sound: OrderedXmlNode | undefined): number | undefined {
-  const dynamics = sound ? Number.parseFloat(attrOf(sound, 'dynamics') ?? '') : NaN;
+function dynamicsVelocity(raw: string | undefined): number | undefined {
+  const dynamics = Number.parseFloat(raw ?? '');
   return Number.isFinite(dynamics)
     ? Math.max(1, Math.min(127, Math.round((dynamics / 100) * 90)))
     : undefined;
+}
+
+function soundVelocity(sound: OrderedXmlNode | undefined): number | undefined {
+  return sound ? dynamicsVelocity(attrOf(sound, 'dynamics')) : undefined;
 }
 
 interface MeasureExpansionStep {
@@ -762,6 +766,7 @@ export function parseMusicXmlToTimeline(
       let cursorDivs = 0;
       let noteIdxInMeasure = 0;
       const firstNewNote = performanceNotes.length;
+      let explicitVelocities: Set<PerformanceNoteEvent> | undefined;
       dynamicsMarks.length = 0;
 
       for (const item of measureChildren) {
@@ -945,10 +950,12 @@ export function parseMusicXmlToTimeline(
               openTies.delete(tieKey);
             }
           } else {
+            // MuseScore exports per-note playback overrides as a MusicXML percentage of velocity 90.
+            const velocity = dynamicsVelocity(attrOf(item, 'dynamics'));
             const perfEvent: PerformanceNoteEvent = {
               id: `perf-${performanceNotes.length}`,
               midiPitch,
-              velocity: staffDynamics.get(staff) ?? currentDynamics,
+              velocity: velocity ?? staffDynamics.get(staff) ?? currentDynamics,
               startMicros: asPerformanceMicros(noteStartMicros),
               endMicros: asPerformanceMicros(Math.max(noteStartMicros + 10_000, noteEndMicros)),
               trackId: track.id,
@@ -958,6 +965,7 @@ export function parseMusicXmlToTimeline(
               repeatOccurrence: step.occurrenceIndex,
             };
             performanceNotes.push(perfEvent);
+            if (velocity !== undefined) (explicitVelocities ??= new Set()).add(perfEvent);
             if (hasTieStart) {
               openTies.set(tieKey, { perf: perfEvent, lastScoreNoteId: scoreNoteId });
             }
@@ -982,7 +990,7 @@ export function parseMusicXmlToTimeline(
           while (next < dynamicsMarks.length && dynamicsMarks[next]!.micros <= note.startMicros) {
             setDynamics(dynamicsMarks[next++]!);
           }
-          note.velocity = staffDynamics.get(note.staff) ?? currentDynamics;
+          if (!explicitVelocities?.has(note)) note.velocity = staffDynamics.get(note.staff) ?? currentDynamics;
         }
         while (next < dynamicsMarks.length) setDynamics(dynamicsMarks[next++]!);
       }

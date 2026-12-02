@@ -17,7 +17,16 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     const doc = createDefaultProjectDocument('Nocturne Op.9');
     doc.audio.audioOffsetMs = -42;
     doc.visual.bloom.intensity = 1.15;
-    doc.visual.waterfall.noteStyle = 'glossy';
+    doc.visual.waterfall.noteStyle = 'neon';
+    Object.assign(doc.visual.waterfall.hitLine, {
+      contactStyle: 'pulse',
+      contactIntensity: 0.4,
+      bandStyle: 'aurora',
+      bandIntensity: 2.3,
+      bandHeightPx: 200,
+    });
+    doc.visual.particles.style = 'ribbon';
+    doc.visual.particles.streamStrength = 0;
     doc.visual.waterfall.keyboard.whiteKeyColorHex = '#DCE6F8';
     doc.visual.waterfall.keyboard.blackKeyColorHex = '#241B35';
     doc.visual.waterfall.keyboard.opacity = 0.65;
@@ -37,7 +46,9 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     expect(restored.title).toBe('Nocturne Op.9');
     expect(restored.audio.audioOffsetMs).toBe(-42);
     expect(restored.visual.bloom.intensity).toBe(1.15);
-    expect(restored.visual.waterfall.noteStyle).toBe('glossy');
+    expect(restored.visual.waterfall.noteStyle).toBe('neon');
+    expect(restored.visual.waterfall.hitLine).toEqual(doc.visual.waterfall.hitLine);
+    expect(restored.visual.particles).toEqual(doc.visual.particles);
     expect(restored.visual.waterfall.keyboard.whiteKeyColorHex).toBe('#DCE6F8');
     expect(restored.visual.waterfall.keyboard.blackKeyColorHex).toBe('#241B35');
     expect(restored.visual.waterfall.keyboard.opacity).toBe(0.65);
@@ -47,9 +58,13 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     const preset = createDefaultVisualPreset();
     preset.name = 'Midnight Concert';
     preset.score.backplate.enabled = true;
+    preset.waterfall = doc.visual.waterfall;
+    preset.particles = doc.visual.particles;
     const restoredPreset = parseVisualPreset(serializeVisualPreset(preset));
     expect(restoredPreset.name).toBe('Midnight Concert');
     expect(restoredPreset.score.backplate.enabled).toBe(true);
+    expect(restoredPreset.waterfall).toEqual(preset.waterfall);
+    expect(restoredPreset.particles).toEqual(preset.particles);
   });
 
   it('round-trips video backgrounds as linked assets in projects and presets', () => {
@@ -98,6 +113,20 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     expect(merged.bloom.threshold).toBe(createDefaultVisualPreset().bloom.threshold);
     expect(merged.waterfall.noteStyle).toBe('flat');
     expect(merged.waterfall.keyboard.opacity).toBe(1);
+
+    const legacyPreset = parseVisualPreset(JSON.stringify({
+      schemaVersion: 1,
+      waterfall: { noteStyle: 'glossy', hitLine: { enabled: false, glowIntensity: 1.5 } },
+      particles: { enabled: false, particlesPerTrigger: 8 },
+    }));
+    expect(legacyPreset.waterfall.noteStyle).toBe('glossy');
+    expect(legacyPreset.waterfall.hitLine).toMatchObject({
+      enabled: false, glowIntensity: 1.5, contactStyle: 'soft', bandStyle: 'glow',
+      contactIntensity: 1, bandIntensity: 1, bandHeightPx: 115,
+    });
+    expect(legacyPreset.particles).toMatchObject({
+      enabled: false, particlesPerTrigger: 8, style: 'mixed', streamStrength: 1,
+    });
 
     const legacyProject = parseProjectDocument(JSON.stringify({ schemaVersion: 1, title: 'Legacy' }));
     expect(legacyProject.timing).toEqual({ autoLeadIn: true, leadInSeconds: 2.0, tailSeconds: 2.0 });
@@ -189,6 +218,18 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
         }),
       ),
     ).toThrow(/size/i);
+  });
+
+  it.each([
+    [{ waterfall: { hitLine: { contactStyle: 'invalid' } } }, 'contactStyle'],
+    [{ waterfall: { hitLine: { bandStyle: 'invalid' } } }, 'bandStyle'],
+    [{ waterfall: { hitLine: { contactIntensity: -1 } } }, 'contactIntensity'],
+    [{ waterfall: { hitLine: { bandIntensity: 3.1 } } }, 'bandIntensity'],
+    [{ waterfall: { hitLine: { bandHeightPx: 361 } } }, 'bandHeightPx'],
+    [{ particles: { style: 'invalid' } }, 'particles.style'],
+    [{ particles: { streamStrength: 2.1 } }, 'streamStrength'],
+  ])('rejects invalid effects settings (%j)', (visual, field) => {
+    expect(() => parseVisualPreset(JSON.stringify({ schemaVersion: 1, ...visual }))).toThrow(field);
   });
 
   it('derives default export filenames from the imported score filename and preserves Unicode', () => {

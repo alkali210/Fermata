@@ -4,6 +4,8 @@ import {
   createParticleSystemState,
   createSeededRng,
   evaluateDeterministicParticlesAt,
+  PARTICLE_FLOATS_PER_INSTANCE,
+  stageParticleRibbon,
   stepParticles,
   type ParticleTrigger,
   type TimedParticleTrigger,
@@ -73,5 +75,86 @@ describe('seeded particles', () => {
     expect(afterScrubBack.length).toBeGreaterThan(0);
     expect(afterScrubBack).toStrictEqual(afterPlayJump);
     expect(evaluateDeterministicParticlesAt(timed, 0.9, 42, config)).toEqual([]);
+  });
+
+  it.each([
+    ['spark', 0], ['bokeh', 1], ['glint', 2], ['mist', 3], ['comet', 4], ['ribbon', 5],
+  ] as const)('emits only the selected %s shape even with simultaneous strikes', (style, shaderId) => {
+    const config = { ...createDefaultVisualPreset().particles, style };
+    const timed = triggers.map((trigger, triggerSeed) => ({ ...trigger, triggerSeed, timeSec: 1 }));
+    const particles = evaluateDeterministicParticlesAt(timed, 1.4, 42, config);
+    expect(new Set(particles.map((particle) => particle.style))).toEqual(new Set([shaderId]));
+    expect(evaluateDeterministicParticlesAt(timed.toReversed(), 1.4, 42, config)).toEqual(particles);
+  });
+
+  it('keeps ribbon trails visible past their base lifetime and expires them at the style limit', () => {
+    const config = {
+      ...createDefaultVisualPreset().particles,
+      style: 'ribbon' as const,
+      lifeSeconds: [1, 1] as const,
+    };
+    const timed = [{ ...triggers[0]!, triggerSeed: 0, timeSec: 0 }];
+    expect(evaluateDeterministicParticlesAt(timed, 1.2, 42, config)[0]?.alpha).toBeGreaterThan(0);
+    expect(evaluateDeterministicParticlesAt(timed, 1.35, 42, config)).toEqual([]);
+  });
+
+  it('keeps ribbon trajectories finite and ballistic when damping is zero', () => {
+    const config = {
+      ...createDefaultVisualPreset().particles,
+      style: 'ribbon' as const,
+      particlesPerTrigger: 1,
+      velocityResponsive: false,
+      damping: 0,
+      gravity: -90,
+    };
+    const timed = [{ ...triggers[0]!, triggerSeed: 0, timeSec: 0 }];
+    const [strike] = evaluateDeterministicParticlesAt(timed, 0, 42, config);
+    const [after] = evaluateDeterministicParticlesAt(timed, 0.2, 42, config);
+    expect(after?.vy).toBeCloseTo(strike!.vy - 18);
+    expect(after?.y).toBeCloseTo(strike!.y + strike!.vy * 0.2 - 1.8);
+  });
+
+  it('changes particle count, brightness and speed with velocity only when enabled', () => {
+    const config = { ...createDefaultVisualPreset().particles, style: 'spark' as const };
+    const strike = { ...triggers[0]!, triggerSeed: 0, timeSec: 0 };
+    const evalAt = (velocity: number, velocityResponsive: boolean) =>
+      evaluateDeterministicParticlesAt([{ ...strike, velocity }], 0.12, 42, { ...config, velocityResponsive });
+    const pianissimo = evalAt(33, true);
+    const fortissimo = evalAt(112, true);
+    expect(fortissimo.length).toBeGreaterThan(pianissimo.length * 1.7);
+    expect(fortissimo[0]!.alpha * fortissimo[0]!.emissive!).toBeGreaterThan(
+      2 * pianissimo[0]!.alpha * pianissimo[0]!.emissive!,
+    );
+    expect(Math.hypot(fortissimo[0]!.vx, fortissimo[0]!.vy)).toBeGreaterThan(
+      Math.hypot(pianissimo[0]!.vx, pianissimo[0]!.vy),
+    );
+    expect(evalAt(33, false)).toEqual(evalAt(112, false));
+  });
+
+  it('builds a joined, curved ribbon without overrunning available GPU instances', () => {
+    const config = { ...createDefaultVisualPreset().particles, style: 'ribbon' as const };
+    const strike = { ...triggers[0]!, triggerSeed: 0, timeSec: 0 };
+    const [ribbon] = evaluateDeterministicParticlesAt([strike], 0.5, 42, config);
+    const stride = PARTICLE_FLOATS_PER_INSTANCE;
+    const staging = new Float32Array(13 * stride);
+    const color = [0.1, 0.4, 0.8] as const;
+    const count = stageParticleRibbon(staging, 0, 12, ribbon!, color);
+    expect(count).toBeGreaterThan(4);
+    for (let i = 1; i < count; i++) {
+      const previousEnd = (i - 1) * stride + 8;
+      const nextStart = i * stride;
+      expect(staging.subarray(previousEnd, previousEnd + 4)).toEqual(staging.subarray(nextStart, nextStart + 4));
+    }
+    const end = (count - 1) * stride + 8;
+    const mid = Math.floor(count / 2) * stride;
+    const dx = staging[end]! - staging[0]!;
+    const dy = staging[end + 1]! - staging[1]!;
+    expect(Math.abs(dx * (staging[mid + 1]! - staging[1]!) - dy * (staging[mid]! - staging[0]!))).toBeGreaterThan(1);
+    expect(staging[end]).toBeCloseTo(ribbon!.x);
+    expect(staging[end + 1]).toBeCloseTo(ribbon!.y);
+    const limited = new Float32Array(staging.length);
+    expect(stageParticleRibbon(limited, 1, 3, ribbon!, color)).toBe(3);
+    expect(limited.subarray(stride, stride * 3)).toEqual(staging.subarray(0, stride * 2));
+    expect(limited[3 * stride]).toBe(0);
   });
 });

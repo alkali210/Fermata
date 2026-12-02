@@ -1,6 +1,7 @@
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { StudioWorkbench } from './components/StudioWorkbench';
+import { initializeLocale } from './locale';
 import { P0VerificationApp } from './p0/P0VerificationApp';
 import './styles.css';
 
@@ -32,11 +33,13 @@ function RootRouter() {
   return <StudioWorkbench />;
 }
 
-const rootEl = document.getElementById('root');
-if (rootEl) {
-  createRoot(rootEl).render(
-    <StrictMode>
-      <RootRouter />
-    </StrictMode>,
-  );
-}
+void initializeLocale().then(() => {
+  const rootEl = document.getElementById('root');
+  if (rootEl) {
+    createRoot(rootEl).render(
+      <StrictMode>
+        <RootRouter />
+      </StrictMode>,
+    );
+  }
+});

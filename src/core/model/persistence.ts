@@ -1,7 +1,10 @@
 import {
   createDefaultProjectDocument,
   createDefaultVisualPreset,
+  CONTACT_STYLES,
+  LIGHT_BAND_STYLES,
   SCHEMA_VERSION,
+  WATERFALL_NOTE_STYLES,
   type AudioConfig,
   type BackgroundConfig,
   type ExportConfig,
@@ -12,6 +15,7 @@ import {
 import { asCompositionMicros } from '../time/clock';
 import type { RationalFps } from '../time/rational';
 import type { TrackInfo } from './timeline';
+import { PARTICLE_STYLES } from './visualState';
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -49,6 +53,13 @@ function expectString(val: unknown, path: string): string {
     throw new Error(`Invalid field "${path}": expected string`);
   }
   return val;
+}
+
+function expectChoice<T extends string>(value: unknown, path: string, choices: readonly T[]): T {
+  for (const choice of choices) {
+    if (value === choice) return choice;
+  }
+  throw new Error(`Invalid field "${path}": expected ${choices.join(' | ')}`);
 }
 
 function expectOptionalString(val: unknown, path: string): string | undefined {
@@ -414,6 +425,26 @@ function validateVisualPresetObject(parsed: Record<string, unknown>, pathPrefix:
                       (v, p) => expectNumber(v, p, { min: 0 }),
                       hp,
                     ),
+                    contactStyle: readOptionalField(
+                      hObj, 'contactStyle', d.waterfall.hitLine.contactStyle,
+                      (v, p) => expectChoice(v, p, CONTACT_STYLES), hp,
+                    ),
+                    contactIntensity: readOptionalField(
+                      hObj, 'contactIntensity', d.waterfall.hitLine.contactIntensity,
+                      (v, p) => expectNumber(v, p, { min: 0, max: 3 }), hp,
+                    ),
+                    bandStyle: readOptionalField(
+                      hObj, 'bandStyle', d.waterfall.hitLine.bandStyle,
+                      (v, p) => expectChoice(v, p, LIGHT_BAND_STYLES), hp,
+                    ),
+                    bandIntensity: readOptionalField(
+                      hObj, 'bandIntensity', d.waterfall.hitLine.bandIntensity,
+                      (v, p) => expectNumber(v, p, { min: 0, max: 3 }), hp,
+                    ),
+                    bandHeightPx: readOptionalField(
+                      hObj, 'bandHeightPx', d.waterfall.hitLine.bandHeightPx,
+                      (v, p) => expectNumber(v, p, { min: 20, max: 360 }), hp,
+                    ),
                   };
                 })();
 
@@ -450,12 +481,7 @@ function validateVisualPresetObject(parsed: Record<string, unknown>, pathPrefix:
               wObj,
               'noteStyle',
               d.waterfall.noteStyle,
-              (v, p) => {
-                if (v !== 'flat' && v !== 'glossy') {
-                  throw new Error(`Invalid field "${p}": expected 'flat' | 'glossy'`);
-                }
-                return v;
-              },
+              (v, p) => expectChoice(v, p, WATERFALL_NOTE_STYLES),
               wp,
             ),
             noteGradientEnabled: readOptionalField(
@@ -516,6 +542,13 @@ function validateVisualPresetObject(parsed: Record<string, unknown>, pathPrefix:
             enabled: readOptionalField(pObj, 'enabled', d.particles.enabled, expectBoolean, pp),
             seed: readOptionalField(pObj, 'seed', d.particles.seed, (v, p) => expectNumber(v, p, { integer: true }), pp),
             palette,
+            style: readOptionalField(
+              pObj, 'style', d.particles.style, (v, p) => expectChoice(v, p, PARTICLE_STYLES), pp,
+            ),
+            streamStrength: readOptionalField(
+              pObj, 'streamStrength', d.particles.streamStrength,
+              (v, p) => expectNumber(v, p, { min: 0, max: 2 }), pp,
+            ),
             maxParticles: readOptionalField(
               pObj,
               'maxParticles',

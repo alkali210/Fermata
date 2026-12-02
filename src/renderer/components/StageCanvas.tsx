@@ -13,6 +13,7 @@ import {
   computeSystemBitmapSize,
   evaluateScoreStateAt,
 } from '@engines/score/scoreFollower';
+import { localizeDiagnostic, t } from '../locale';
 import { sharedAudioEngine, useProjectStore } from '../store/useProjectStore';
 
 const MAX_CACHED_SYSTEM_BITMAPS = 24;
@@ -107,7 +108,7 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
       })
       .catch((err) => {
         if (!disposed) {
-          setGpuError((err as Error).message);
+          setGpuError(localizeDiagnostic((err as Error).message));
         }
       });
 
@@ -229,7 +230,7 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
           setTextureReadyNonce((n) => n + 1);
         })
         .catch((err) => {
-          if (!cancelled) setBackgroundError((err as Error).message);
+          if (!cancelled) setBackgroundError(localizeDiagnostic((err as Error).message, 'Could not open background video'));
         });
     } else if (backgroundKind === 'image' && backgroundImageBytes) {
       void rasterizeImageBytesToBitmap(backgroundImageBytes)
@@ -241,7 +242,9 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
           bmp.close();
         })
         .catch((err) => {
-          if (!cancelled) setBackgroundError(`Could not open background image: ${(err as Error).message}`);
+          if (!cancelled) {
+            setBackgroundError(t('Could not open background image: {detail}', { detail: localizeDiagnostic((err as Error).message) }));
+          }
         });
     }
     return () => {
@@ -269,7 +272,7 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
         playback.video.dispose();
         backgroundVideoRef.current = null;
         renderer.setBackgroundImageBitmap(null);
-        setBackgroundError((err as Error).message);
+        setBackgroundError(localizeDiagnostic((err as Error).message, 'Could not open background video'));
         setTextureReadyNonce((n) => n + 1);
       });
   };
@@ -421,12 +424,11 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
         <div className="max-w-lg rounded-xl border border-rose-500/30 bg-[#141720] p-6 text-sm">
           <div className="flex items-center gap-2.5 text-rose-400">
             <AlertTriangle className="h-5 w-5 shrink-0" />
-            <h2 className="text-base font-semibold">WebGPU hardware context unavailable</h2>
+            <h2 className="text-base font-semibold">{t('WebGPU hardware context unavailable')}</h2>
           </div>
           <p className="mt-2 leading-relaxed text-[#9BA4B8]">{gpuError}</p>
           <p className="mt-3 text-xs text-[#70798F]">
-            Fermata requires native WebGPU on Windows 10/11 (x64) without WebGL fallback. Update your
-            GPU driver and ensure hardware acceleration is enabled.
+            {t('Fermata requires native WebGPU on Windows 10/11 (x64) without WebGL fallback. Update your GPU driver and ensure hardware acceleration is enabled.')}
           </p>
         </div>
       </div>
@@ -456,13 +458,12 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
               <FileMusic className="h-6 w-6" />
             </div>
             <h2 className="mt-4 text-base font-semibold text-[#ECEFF7]">
-              Drop a score to begin
+              {t('Drop a score to begin')}
             </h2>
             <p className="mt-1.5 max-w-md text-xs leading-relaxed text-[#8B94A8]">
-              Supports uncompressed <code className="text-[#C8D0E0]">.musicxml</code> /{' '}
-              <code className="text-[#C8D0E0]">.xml</code>, compressed{' '}
-              <code className="text-[#C8D0E0]">.mxl</code>, and MuseScore{' '}
-              <code className="text-[#C8D0E0]">.mscz</code> (requires MuseScore Studio).
+              {t('Supports uncompressed .musicxml / .xml, compressed .mxl, and MuseScore .mscz (requires MuseScore Studio).')
+                .split(/(\.musicxml|\.xml|\.mxl|\.mscz)/)
+                .map((part, i) => i % 2 === 0 ? part : <code key={part} className="text-[#C8D0E0]">{part}</code>)}
             </p>
             <div className="mt-5 flex items-center gap-2.5">
               <button
@@ -474,7 +475,7 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
                 }}
                 className="rounded-md bg-[#5BC0EB] px-3.5 py-1.5 text-xs font-semibold text-[#0B0D12] transition hover:bg-[#77CCE0]"
               >
-                Choose score file
+                {t('Choose score file')}
               </button>
               <button
                 type="button"
@@ -482,7 +483,7 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
                 className="flex items-center gap-1.5 rounded-md border border-[#2A3142] bg-[#161A24] px-3.5 py-1.5 text-xs font-medium text-[#E8ECF4] transition hover:bg-[#1E2433]"
               >
                 <Sparkles className="h-3.5 w-3.5 text-[#E8B86D]" />
-                Load Prelude Demo
+                {t('Load Prelude Demo')}
               </button>
             </div>
           </div>
@@ -492,14 +493,14 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
           <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center border-2 border-dashed border-[#5BC0EB] bg-[#0B0D12]/80">
             <ImagePlus className="h-8 w-8 text-[#5BC0EB]" />
             <p className="mt-2 text-sm font-medium text-[#ECEFF7]">
-              Drop a score or background image
+              {t('Drop a score or background image')}
             </p>
           </div>
         )}
 
         {isLoadingScore && (
           <div role="status" className="absolute left-3 top-3 rounded-md bg-[#141824] px-3 py-2 text-xs text-[#ECEFF7]">
-            Importing score…
+            {t('Importing score…')}
           </div>
         )}
 

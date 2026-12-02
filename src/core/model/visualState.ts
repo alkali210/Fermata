@@ -35,9 +35,11 @@ export interface ParticleInstance {
   size: number;
   colorIndex: number;
   alpha: number;
+  emissive?: number;
   style?: number;
   twinkle?: number;
   customColor?: readonly [number, number, number];
+  ribbon?: ParticleRibbon;
 }
 
 export interface ParticleTrigger {
@@ -59,7 +61,41 @@ export interface TimedParticleTrigger extends ParticleTrigger {
   customColor?: readonly [number, number, number];
 }
 
+// The non-mixed entries are ordered to match the particle shader's style IDs.
+export const PARTICLE_STYLES = ['mixed', 'spark', 'bokeh', 'glint', 'mist', 'comet', 'ribbon'] as const;
+type ParticleStyle = (typeof PARTICLE_STYLES)[number];
+const LIFE_MULTIPLIERS = [0.82, 1, 1, 1.2, 1.1, 1.35] as const;
+export const PARTICLE_FLOATS_PER_INSTANCE = 12;
+const RIBBON_STRIKE_CAP = 28;
+const RIBBON_HOLD_CAP = 8;
+const RIBBON_SEGMENTS = 12;
+
+interface ParticleRibbon {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  age: number;
+  invDamping: number;
+  gravity: number;
+  swayAmplitude: number;
+  swayFrequency: number;
+  swayPhase: number;
+}
+
+function smoothUnit(t: number): number {
+  const u = Math.min(1, Math.max(0, t));
+  return u * u * (3 - 2 * u);
+}
+
+function ribbonSway(age: number, amplitude: number, frequency: number, phase: number): number {
+  const wave = age * frequency;
+  return amplitude * (Math.sin(wave + phase) - Math.sin(phase) +
+    0.19 * (Math.sin(wave * 2.6 - phase) + Math.sin(phase))) * smoothUnit(age / 0.26);
+}
+
 export interface ParticleSimConfig {
+  style: ParticleStyle;
   maxParticles: number;
   particlesPerTrigger: number;
   velocityResponsive: boolean;
@@ -141,6 +177,96 @@ function hashTriggerSeed(baseSeed: number, trigger: TimedParticleTrigger): numbe
   return (h ^ (h >>> 16)) >>> 0;
 }
 
+export function getParticleMaxLifeSeconds(config: ParticleSimConfig): number {
+  const index = PARTICLE_STYLES.indexOf(config.style) - 1;
+  // Mist is the longest-lived particle in the original mixed effect.
+  return config.lifeSeconds[1] * LIFE_MULTIPLIERS[index < 0 ? 3 : index]!;
+}
+
+/**
+ * Writes adjacent tapered strip quads with shared endpoint normals. Ribbon instances
+ * reuse the sprite's 12 floats: start center/side, RGB/negative packed energy,
+ * end center/side. The two 12-bit energies fit exactly in an f32.
+ */
+export function stageParticleRibbon(
+  staging: Float32Array,
+  instanceCount: number,
+  maxInstances: number,
+  particle: ParticleInstance,
+  color: readonly [number, number, number, number?],
+  clip?: { left: number; top: number; right: number; bottom: number },
+): number {
+  const path = particle.ribbon;
+  if (!path || path.age <= 0 || particle.alpha <= 0 || instanceCount >= maxInstances) return instanceCount;
+  const span = Math.min(path.age, Math.min(0.58, particle.maxLife * 0.48));
+  const dt = span / RIBBON_SEGMENTS;
+  const radius = particle.size;
+  const energyScale = particle.alpha * (particle.emissive ?? 1) * 0.34;
+  const oldestAge = path.age - span;
+  const d = path.invDamping;
+  let lastX = 0;
+  let lastY = 0;
+  let lastSideX = 0;
+  let lastSideY = 0;
+  let lastEnergy = 0;
+  for (let i = 0; i <= RIBBON_SEGMENTS; ++i) {
+    const age = oldestAge + i * dt;
+    const drag = d ? Math.exp(-age / d) : 1;
+    const travel = d ? -Math.expm1(-age / d) * d : age;
+    const drop = d ? path.gravity * d * (age - travel) : 0.5 * path.gravity * age * age;
+    const x = path.x + path.vx * travel +
+      ribbonSway(age, path.swayAmplitude, path.swayFrequency, path.swayPhase);
+    const y = path.y + path.vy * travel + drop;
+    const vx = path.vx * drag + ribbonSwayVelocity(age, path.swayAmplitude, path.swayFrequency, path.swayPhase);
+    const vy = path.vy * drag + path.gravity * travel;
+    const speed = Math.hypot(vx, vy);
+    const along = i / RIBBON_SEGMENTS;
+    const taper = smoothUnit(along / 0.55);
+    const tip = smoothUnit((1 - along) / 0.16);
+    const width = Math.min(radius * 1.65, span * speed * 0.18) * Math.sqrt(taper) * (0.28 + 0.72 * tip);
+    const sideX = speed > 0 ? -vy / speed * width : 0;
+    const sideY = speed > 0 ? vx / speed * width : 0;
+    const shimmer = 0.86 + 0.14 * Math.cos(age * 27 + path.swayPhase);
+    const energy = Math.round(4095 * Math.min(1, energyScale * taper * tip * shimmer));
+    if (i > 0 && (lastEnergy || energy) && (x !== lastX || y !== lastY) && (!clip || !(
+      Math.max(lastX + Math.abs(lastSideX), x + Math.abs(sideX)) <= clip.left ||
+      Math.min(lastX - Math.abs(lastSideX), x - Math.abs(sideX)) >= clip.right ||
+      Math.max(lastY + Math.abs(lastSideY), y + Math.abs(sideY)) <= clip.top ||
+      Math.min(lastY - Math.abs(lastSideY), y - Math.abs(sideY)) >= clip.bottom
+    ))) {
+      const o = instanceCount++ * PARTICLE_FLOATS_PER_INSTANCE;
+      staging[o] = lastX;
+      staging[o + 1] = lastY;
+      staging[o + 2] = lastSideX;
+      staging[o + 3] = lastSideY;
+      staging[o + 4] = color[0];
+      staging[o + 5] = color[1];
+      staging[o + 6] = color[2];
+      staging[o + 7] = -(1 + lastEnergy * 4096 + energy);
+      staging[o + 8] = x;
+      staging[o + 9] = y;
+      staging[o + 10] = sideX;
+      staging[o + 11] = sideY;
+      if (instanceCount >= maxInstances) break;
+    }
+    lastX = x;
+    lastY = y;
+    lastSideX = sideX;
+    lastSideY = sideY;
+    lastEnergy = energy;
+  }
+  return instanceCount;
+}
+
+function ribbonSwayVelocity(age: number, amplitude: number, frequency: number, phase: number): number {
+  const u = Math.min(1, age / 0.26);
+  const wave = age * frequency;
+  const displacement = Math.sin(wave + phase) - Math.sin(phase) +
+    0.19 * (Math.sin(wave * 2.6 - phase) + Math.sin(phase));
+  const slope = frequency * (Math.cos(wave + phase) + 0.494 * Math.cos(wave * 2.6 - phase));
+  return amplitude * (slope * smoothUnit(u) + displacement * 6 * u * (1 - u) / 0.26);
+}
+
 /**
  * Evaluates all living particles at `currentTimeSec` purely from timed note
  * triggers, making seek, continuous playback, and offline export bit-identical (VIS-06).
@@ -160,44 +286,66 @@ export function evaluateDeterministicParticlesAt(
     (a, b) => a.timeSec - b.timeSec || a.triggerSeed - b.triggerSeed,
   );
   const particles: ParticleInstance[] = [];
-  const k = Math.max(0, config.damping);
-  const g = config.gravity;
+  const damping = Math.max(0, config.damping);
+  const invDamping = damping > 1e-5 ? 1 / damping : 0;
+  const gravity = config.gravity;
+  const selectedStyle = PARTICLE_STYLES.indexOf(config.style) - 1;
+  const maxAge = getParticleMaxLifeSeconds(config);
 
-  for (const trigger of ordered) {
+  let ribbonStrikes = 0;
+  let ribbonHolds = 0;
+  for (let j = 0; j < ordered.length; ++j) {
+    // Give new strikes room to show even when a sustained chord has a full wake.
+    const trigger = ordered[selectedStyle === 5 ? ordered.length - 1 - j : j]!;
     const age = currentTimeSec - trigger.timeSec;
-    if (!Number.isFinite(age) || age < 0 || age > config.lifeSeconds[1] + 1e-6) {
+    if (!Number.isFinite(age) || age < 0 || age >= maxAge) {
       continue;
     }
 
-    const rng = createSeededRng(hashTriggerSeed(seed, trigger));
     const velocityScale = config.velocityResponsive
       ? Math.min(127, Math.max(0, trigger.velocity)) / 127
       : 1;
     const density = trigger.densityScale ?? 1;
-    const count = Math.max(0, Math.round(config.particlesPerTrigger * velocityScale * density));
+    const held = trigger.densityScale !== undefined;
+    const seedForStrike = hashTriggerSeed(seed, trigger);
+    let count = Math.max(0, Math.round(config.particlesPerTrigger * (0.21 + velocityScale * 0.79) * density));
+    if (selectedStyle === 5) {
+      if (particles.length >= capacity || (ribbonStrikes >= RIBBON_STRIKE_CAP && ribbonHolds >= RIBBON_HOLD_CAP)) break;
+      const remaining = held ? RIBBON_HOLD_CAP - ribbonHolds : RIBBON_STRIKE_CAP - ribbonStrikes;
+      if (remaining <= 0 || config.particlesPerTrigger <= 0 || density <= 0) continue;
+      // Held ticks are much more frequent than onsets. Take a seeded subset,
+      // proportional to stream strength, rather than growing a wall of ribbons.
+      if (held && (seedForStrike & 0xffff) / 65536 >= density * (0.13 + velocityScale * 0.23)) continue;
+      count = Math.min(remaining, capacity - particles.length, held ? 1 : velocityScale > 0.8 && count >= 12 ? 2 : 1);
+    }
+    if (count === 0) continue;
+
+    const rng = createSeededRng(seedForStrike);
+    const drag = invDamping ? Math.exp(-damping * age) : 1;
+    const travel = invDamping ? -Math.expm1(-damping * age) * invDamping : age;
+    const impact = 0.46 + 0.54 * Math.pow(velocityScale, 1.25);
 
     for (let i = 0; i < count; i++) {
       const styleRoll = rng.nextFloat();
-      const style = styleRoll < 0.38 ? 0 : styleRoll < 0.7 ? 1 : styleRoll < 0.85 ? 2 : 3;
-      const angle =
-        style === 0
-          ? rng.nextRange(-Math.PI * 0.86, -Math.PI * 0.14)
-          : rng.nextRange(-Math.PI * 0.76, -Math.PI * 0.24);
-      const speedMul =
-        style === 0
-          ? rng.nextRange(1.15, 1.55)
-          : style === 3
-            ? rng.nextRange(0.45, 0.75)
-            : rng.nextRange(0.75, 1.15);
-      const speed = rng.nextRange(...config.speed) * speedMul;
-      const lifeMul = style === 3 ? 1.2 : style === 0 ? 0.82 : 1.0;
-      const maxLife = rng.nextRange(...config.lifeSeconds) * lifeMul;
-      const size = rng.nextRange(...config.size);
-      const swayAmp =
-        style === 3 ? rng.nextRange(14, 38) : style === 0 ? rng.nextRange(5, 16) : rng.nextRange(10, 30);
-      const swayFreq = rng.nextRange(2.2, 5.8);
+      const style = selectedStyle < 0
+        ? (styleRoll < 0.38 ? 0 : styleRoll < 0.7 ? 1 : styleRoll < 0.85 ? 2 : 3)
+        : selectedStyle;
+      const spread = style === 0 ? 0.31 : style === 4 ? 0.22 : style === 5 ? 0.14 : 0.29;
+      const angle = rng.nextRange(-Math.PI * (0.5 + spread), -Math.PI * (0.5 - spread));
+      const speedMul = style === 0 ? rng.nextRange(1.45, 2.05)
+        : style === 4 ? rng.nextRange(1.2, 1.65)
+          : style === 3 ? rng.nextRange(0.16, 0.38)
+            : style === 1 ? rng.nextRange(0.33, 0.8) : rng.nextRange(0.78, 1.18);
+      const speed = rng.nextRange(...config.speed) * speedMul * impact;
+      const maxLife = rng.nextRange(...config.lifeSeconds) * LIFE_MULTIPLIERS[style]!;
+      const styleSize = style === 3 ? 1.2 : style === 0 ? 0.68 : style === 5 ? 0.82 : 1;
+      const size = rng.nextRange(...config.size) * (0.46 + impact * 0.54) * styleSize;
+      const swayAmp = style === 5 ? speed * rng.nextRange(0.13, 0.25)
+        : style === 3 ? speed * rng.nextRange(0.19, 0.36)
+          : speed * rng.nextRange(0.02, 0.075);
+      const swayFreq = style === 5 ? rng.nextRange(3.6, 5.4) : rng.nextRange(2.2, 4.3);
       const swayPhase = rng.nextRange(0, Math.PI * 2);
-      const twinkleFreq = rng.nextRange(4.5, 11.0);
+      const twinkleFreq = rng.nextRange(5.5, 13.0);
 
       if (age >= maxLife) {
         continue;
@@ -205,47 +353,24 @@ export function evaluateDeterministicParticlesAt(
 
       const vx0 = Math.cos(angle) * speed;
       const vy0 = Math.sin(angle) * speed;
-
-      let x: number;
-      let y: number;
-      let vx: number;
-      let vy: number;
-
-      if (k > 1e-5) {
-        const expDamp = Math.exp(-k * age);
-        const invK = 1 / k;
-        const vTerm = g * invK;
-        vx = vx0 * expDamp;
-        vy = vTerm + (vy0 - vTerm) * expDamp;
-        x = trigger.x + vx0 * (1 - expDamp) * invK;
-        y = trigger.y + vTerm * age + (vy0 - vTerm) * (1 - expDamp) * invK;
-      } else {
-        vx = vx0;
-        vy = vy0 + g * age;
-        x = trigger.x + vx0 * age;
-        y = trigger.y + vy0 * age + 0.5 * g * age * age;
-      }
-
-      // Multi-harmonic curl sway while rising
-      const swayEnv = Math.min(1, age * 2.5);
-      const disp =
-        (Math.sin(age * swayFreq + swayPhase) +
-          0.4 * Math.sin(age * swayFreq * 1.9 + swayPhase * 1.7)) *
-        swayAmp *
-        swayEnv;
-      const swayDeriv =
-        (swayFreq * Math.cos(age * swayFreq + swayPhase) +
-          0.4 * swayFreq * 1.9 * Math.cos(age * swayFreq * 1.9 + swayPhase * 1.7)) *
-        swayAmp *
-        swayEnv;
-      x += disp;
-      vx += swayDeriv * 0.35;
+      const lift = style === 3 ? gravity * 0.10 : style === 1 ? gravity * 0.28 : gravity;
+      const y = trigger.y + vy0 * travel +
+        (invDamping ? lift * invDamping * (age - travel) : 0.5 * lift * age * age);
+      const vy = vy0 * drag + lift * travel;
+      const x = trigger.x + vx0 * travel + ribbonSway(age, swayAmp, swayFreq, swayPhase);
+      const vx = vx0 * drag + ribbonSwayVelocity(age, swayAmp, swayFreq, swayPhase);
 
       const life = maxLife - age;
-      const lifeRatio = Math.max(0, Math.min(1, life / Math.max(1e-5, maxLife)));
-      const fadeIn = Math.min(1, age / 0.03);
-      const fadeOut = lifeRatio * lifeRatio * (3 - 2 * lifeRatio);
-      const twinkle = style === 0 || style === 3 ? 1 : 0.6 + 0.4 * Math.sin(age * twinkleFreq + swayPhase);
+      const progress = age / maxLife;
+      const envelope = style === 0
+        ? smoothUnit((1 - progress) / 0.82) * Math.exp(-progress * 2.2)
+        : smoothUnit((1 - progress) / (style === 5 ? 0.58 : 0.75));
+      const attack = smoothUnit(age / Math.min(maxLife * 0.35, style === 3 ? 0.22 : style === 5 ? 0.09 : 0.032));
+      const twinkle = style === 1 || style === 2 ? 0.66 + 0.34 * Math.sin(age * twinkleFreq + swayPhase) : 1;
+      if (style === 5) {
+        if (held) ++ribbonHolds;
+        else ++ribbonStrikes;
+      }
 
       particles.push({
         x,
@@ -254,12 +379,17 @@ export function evaluateDeterministicParticlesAt(
         vy,
         life,
         maxLife,
-        size,
+        size: style === 3 ? size * (0.65 + 0.8 * smoothUnit(progress)) : size,
         colorIndex: trigger.colorIndex,
-        alpha: Math.max(0, Math.min(1, fadeIn * fadeOut)),
+        alpha: attack * envelope * (0.25 + 0.75 * Math.pow(velocityScale, 1.4)) * (held ? 0.68 : 1),
+        emissive: (style === 5 ? 2.5 : style === 0 ? 2.2 : style === 3 ? 1.15 : 1.85) * (0.52 + 0.48 * velocityScale),
         style,
         twinkle,
         ...(trigger.customColor ? { customColor: trigger.customColor } : {}),
+        ...(style === 5 ? { ribbon: {
+          x: trigger.x, y: trigger.y, vx: vx0, vy: vy0, age, invDamping, gravity: lift,
+          swayAmplitude: swayAmp, swayFrequency: swayFreq, swayPhase,
+        } } : {}),
       });
     }
   }

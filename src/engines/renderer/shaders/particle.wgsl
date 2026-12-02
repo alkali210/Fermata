@@ -1,12 +1,14 @@
 struct SceneUniforms {
   viewportSize: vec2f,
-  _pad: vec2f,
+  logicalScale: f32,
+  _pad: f32,
+  waterfallClip: vec4f,
 };
 
 struct ParticleGpu {
-  posRadius: vec4f,     // x, y, radiusPx, alpha
-  colorEmissive: vec4f, // r, g, b, emissive
-  velStyle: vec4f,      // vx, vy, styleKind (0=sparkStreak, 1=emberOrb, 2=starGlint, 3=mistPuff), twinkle
+  posRadius: vec4f,     // sprite x, y, radius, opacity; ribbon start center.xy, side.xy
+  colorEmissive: vec4f, // linear RGB, positive sprite gain or negative packed ribbon energies
+  velStyle: vec4f,      // sprite vx, vy, styleKind, twinkle; ribbon end center.xy, side.xy
 };
 
 @group(0) @binding(0) var<uniform> uScene: SceneUniforms;
@@ -16,113 +18,115 @@ struct VsOut {
   @builtin(position) pos: vec4f,
   @location(0) localUv: vec2f,
   @location(1) colorAlpha: vec4f,
-  @location(2) emissive: f32,
-  @location(3) styleMeta: vec2f,
+  @location(2) @interpolate(flat) emissive: f32,
+  @location(3) @interpolate(flat) styleKind: u32,
+  @location(4) @interpolate(flat) twinkle: f32,
 };
 
 @vertex
-fn vsMain(
-  @builtin(vertex_index) vid: u32,
-  @builtin(instance_index) iid: u32
-) -> VsOut {
+fn vsMain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
   let p = particles[iid];
   var corners = array<vec2f, 6>(
-    vec2f(-1.0, -1.0),
-    vec2f(1.0, -1.0),
-    vec2f(-1.0, 1.0),
-    vec2f(-1.0, 1.0),
-    vec2f(1.0, -1.0),
-    vec2f(1.0, 1.0)
+    vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0),
+    vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0)
   );
   let c = corners[vid];
-
-  let vel = p.velStyle.xy;
-  let speed = length(vel);
-  let styleKind = p.velStyle.z;
-  let twinkle = p.velStyle.w;
-
-  var offsetPx = c * p.posRadius.z;
-  if (styleKind < 0.5 && speed > 4.0) {
-    // High-speed velocity-aligned incandescent spark streak
-    let dir = vel / speed;
-    let ortho = vec2f(-dir.y, dir.x);
-    let lengthScale = clamp(1.3 + speed * 0.01, 1.4, 3.6);
-    let widthScale = 0.34;
-    offsetPx = (dir * (c.x * lengthScale) + ortho * (c.y * widthScale)) * p.posRadius.z;
-  } else if (styleKind > 2.5) {
-    // Soft ethereal Gaussian mist/plasma puff
-    offsetPx = c * (p.posRadius.z * 3.2);
-  } else if (styleKind > 1.5) {
-    // 4-point diamond starlight glint
-    offsetPx = c * (p.posRadius.z * 1.55);
-  }
-
-  let worldPx = p.posRadius.xy + offsetPx;
-  let ndc = vec2f(
-    (worldPx.x / uScene.viewportSize.x) * 2.0 - 1.0,
-    1.0 - (worldPx.y / uScene.viewportSize.y) * 2.0
-  );
-
+  var worldPx: vec2f;
   var out: VsOut;
-  out.pos = vec4f(ndc, 0.0, 1.0);
   out.localUv = c;
-  out.colorAlpha = vec4f(p.colorEmissive.rgb, p.posRadius.w);
-  out.emissive = p.colorEmissive.w;
-  out.styleMeta = vec2f(styleKind, twinkle);
+  out.twinkle = p.velStyle.w;
+  if (p.colorEmissive.w < 0.0) {
+    let end = c.x > 0.0;
+    let point = select(p.posRadius, p.velStyle, end);
+    let packed = u32(-p.colorEmissive.w - 1.0);
+    let energy = f32(select(packed >> 12u, packed & 4095u, end)) / 4095.0;
+    worldPx = point.xy + c.y * point.zw;
+    out.colorAlpha = vec4f(p.colorEmissive.rgb, energy);
+    out.emissive = 1.0;
+    out.styleKind = 5u;
+  } else {
+    let kind = u32(p.velStyle.z + 0.5);
+    let vel = p.velStyle.xy;
+    let speed = length(vel);
+    let logicalSpeed = speed / uScene.logicalScale;
+    var offset = c;
+    if (kind == 0u || kind == 4u) {
+      let dir = select(vec2f(0.0, -1.0), vel / max(speed, 0.0001), speed > 0.0001);
+      let ortho = vec2f(-dir.y, dir.x);
+      let extent = select(clamp(1.5 + logicalSpeed * 0.018, 1.6, 9.0),
+                          clamp(4.0 + logicalSpeed * 0.02, 4.0, 10.0), kind == 4u);
+      offset = dir * ((c.x - 0.66) * extent) + ortho * (c.y * select(0.92, 1.28, kind == 4u));
+    } else if (kind == 3u) {
+      offset = c * vec2f(3.9, 2.85);
+    } else if (kind == 2u) {
+      offset = c * 1.65;
+    } else {
+      offset = c * 1.45;
+    }
+    worldPx = p.posRadius.xy + offset * p.posRadius.z;
+    out.colorAlpha = vec4f(p.colorEmissive.rgb, p.posRadius.w);
+    out.emissive = p.colorEmissive.w;
+    out.styleKind = kind;
+  }
+  out.pos = vec4f(worldPx / uScene.viewportSize * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0), 0.0, 1.0);
   return out;
 }
 
 @fragment
 fn fsMain(in: VsOut) -> @location(0) vec4f {
+  let clip = uScene.waterfallClip;
+  if (any(in.pos.xy < clip.xy) || any(in.pos.xy >= clip.zw)) {
+    discard;
+  }
+
+  let kind = in.styleKind;
+  let tint = in.colorAlpha.rgb;
+  let opacity = in.colorAlpha.a;
+  let x = in.localUv.x;
+  let y = in.localUv.y;
+  if (kind == 5u) {
+    let filament = exp(-y * y * 22.0);
+    let aura = exp(-y * y * 3.1);
+    let edge = 1.0 - smoothstep(0.63, 1.0, abs(y));
+    // Shape is carried by alpha once; the concentrated HDR filament keeps its hue.
+    return vec4f(tint * (0.8 + 2.2 * filament), opacity * (0.56 * filament + 0.44 * aura) * edge);
+  }
+
+  if (kind == 0u || kind == 4u) {
+    let comet = kind == 4u;
+    let headX = (x - 0.66) * select(7.5, 9.0, comet);
+    let pin = exp(-headX * headX - y * y * 13.0);
+    let halo = exp(-headX * headX * 0.33 - y * y * 2.6);
+    let along = smoothstep(-1.0, 0.66, x);
+    let tailY = y / mix(0.10, select(0.34, 0.47, comet), along);
+    let tail = exp(-tailY * tailY) * along * along * (1.0 - smoothstep(0.62, 0.87, x));
+    let edge = (1.0 - smoothstep(0.80, 1.0, x)) * (1.0 - smoothstep(0.78, 1.0, abs(y)));
+    let shape = min(1.0, 0.64 * pin + 0.30 * halo + select(0.53, 0.65, comet) * tail) * edge;
+    let color = mix(tint, vec3f(1.0), pin * select(0.57, 0.43, comet));
+    return vec4f(color * ((1.00 + 1.2 * pin) * in.emissive), shape * opacity);
+  }
+
   let r2 = dot(in.localUv, in.localUv);
   if (r2 >= 1.0) {
     discard;
   }
-  let styleKind = u32(in.styleMeta.x + 0.5);
-  let twinkle = in.styleMeta.y;
-
-  // Style 3: Soft Gaussian rising mist / plasma haze
-  if (styleKind == 3u) {
-    let cloud = exp(-r2 * 3.4);
-    let alpha = clamp(cloud * 0.16 * in.colorAlpha.a, 0.0, 1.0);
-    if (alpha < 0.002) {
-      discard;
-    }
-    let rgb = in.colorAlpha.rgb * (0.65 + in.emissive * 0.45) * cloud * 0.16;
-    return vec4f(rgb, alpha);
+  let edge = 1.0 - smoothstep(0.57, 1.0, r2);
+  if (kind == 3u) {
+    let plume = exp(-r2 * 3.0);
+    return vec4f(tint * in.emissive, opacity * plume * edge * 0.21);
+  }
+  if (kind == 2u) {
+    let ax = abs(x);
+    let ay = abs(y);
+    let spikes = exp(-ax * 20.0 - ay * 3.5) + exp(-ay * 20.0 - ax * 3.5);
+    let pin = exp(-r2 * 18.0);
+    let glint = min(1.0, (0.57 * spikes + 0.5 * pin) * in.twinkle);
+    return vec4f(mix(tint, vec3f(1.0), pin * 0.50) * in.emissive, opacity * glint * edge);
   }
 
-  // Style 0: Incandescent spark needle with white-hot core and saturated trail
-  if (styleKind == 0u) {
-    let r = sqrt(r2);
-    let core = exp(-r2 * 6.5);
-    let halo = pow(max(0.0, 1.0 - r), 1.85);
-    let alpha = halo * in.colorAlpha.a;
-    let rgb = mix(in.colorAlpha.rgb, vec3f(1.0, 1.0, 1.0), core * 0.8) * (1.1 + in.emissive * 1.35) * halo;
-    return vec4f(rgb, alpha);
-  }
-
-  // Style 2: Razor-sharp 4-point diamond glint
-  if (styleKind == 2u) {
-    let ax = abs(in.localUv.x);
-    let ay = abs(in.localUv.y);
-    let crossSpike = exp(-ax * 8.5) * exp(-ay * 2.2) + exp(-ay * 8.5) * exp(-ax * 2.2);
-    let centerOrb = exp(-r2 * 9.5);
-    let shape = clamp((crossSpike * 0.72 + centerOrb) * twinkle, 0.0, 1.6);
-    let alpha = clamp(shape * in.colorAlpha.a, 0.0, 1.0);
-    if (alpha < 0.002) {
-      discard;
-    }
-    let rgb = mix(in.colorAlpha.rgb, vec3f(1.0, 1.0, 1.0), clamp(centerOrb, 0.0, 0.85)) * (1.05 + in.emissive) * shape;
-    return vec4f(rgb, alpha);
-  }
-
-  // Style 1: Glowing firefly ember orb with hot pinhead core
-  let dist = sqrt(r2);
-  let pinCore = exp(-r2 * 10.0) * 0.8;
-  let softFill = smoothstep(1.0, 0.12, dist) * 0.55;
-  let energy = (pinCore + softFill) * twinkle;
-  let alpha = clamp(energy * in.colorAlpha.a, 0.0, 1.0);
-  let rgb = mix(in.colorAlpha.rgb, vec3f(1.0, 1.0, 1.0), pinCore * 0.65) * (0.95 + in.emissive) * energy;
-  return vec4f(rgb, alpha);
+  let pin = exp(-r2 * 41.0);
+  let orb = exp(-r2 * 8.5);
+  let halo = exp(-r2 * 3.2);
+  let ember = (pin * 0.48 + orb * 0.32 + halo * 0.20) * in.twinkle;
+  return vec4f(mix(tint, vec3f(1.0), pin * 0.34) * ((0.92 + pin * 1.18) * in.emissive), opacity * ember * edge);
 }

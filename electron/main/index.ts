@@ -7,6 +7,7 @@ import { BACKGROUND_VIDEO_EXTENSIONS, isBackgroundVideoPath, ProjectAssetAuthori
 import { getBackgroundVideoInfo, readBackgroundVideoRange } from './backgroundVideoFile';
 import { convertMuseScore } from './museScoreImport';
 import type { OpenFileKind } from '../preload/index';
+import { resolveAppLocale, translate, type AppLocale, type MessageValues } from '../../src/shared/locale';
 
 interface ActiveExportStream {
   streamId: string;
@@ -21,17 +22,22 @@ const activeStreams = new Map<string, ActiveExportStream>();
 const authorizedExportPaths = new Set<string>();
 const platformAdapter = new WindowsPlatformAdapter();
 let activeMainWindow: BrowserWindow | null = null;
+let appLocale: AppLocale = 'en';
+
+function t(message: string, values?: MessageValues): string {
+  return translate(appLocale, message, values);
+}
 
 const assetAuthorizer = new ProjectAssetAuthorizer({
   confirmExternalAssets: async (projectFilePath, externalAssets) => {
     const win = activeMainWindow ?? undefined;
-    const assetList = externalAssets.map((a) => `• [${a.kind}] ${a.resolvedPath}`).join('\n');
+    const assetList = externalAssets.map((a) => `• [${t(a.kind)}] ${a.resolvedPath}`).join('\n');
     const opts: Electron.MessageBoxOptions = {
       type: 'warning',
-      title: 'Allow external project assets?',
-      message: `Project "${basename(projectFilePath)}" references files outside its folder.`,
-      detail: `Only allow reading these paths if you trust this project file:\n\n${assetList}`,
-      buttons: ['Deny', 'Allow'],
+      title: t('Allow external project assets?'),
+      message: t('Project "{name}" references files outside its folder.', { name: basename(projectFilePath) }),
+      detail: t('Only allow reading these paths if you trust this project file:\n\n{paths}', { paths: assetList }),
+      buttons: [t('Deny'), t('Allow')],
       defaultId: 0,
       cancelId: 0,
     };
@@ -47,20 +53,6 @@ function assertAuthorizedSender(event: IpcMainInvokeEvent): void {
     throw new Error('Unauthorized IPC sender');
   }
 }
-
-const FILE_FILTERS: Record<OpenFileKind, FileFilter[]> = {
-  score: [{ name: 'Score Files', extensions: ['musicxml', 'xml', 'mxl', 'mscz'] }],
-  audio: [{ name: 'Audio Files', extensions: ['wav', 'mp3', 'flac', 'ogg', 'm4a'] }],
-  image: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
-  soundfont: [{ name: 'SoundFonts', extensions: ['sf2', 'sf3'] }],
-  project: [{ name: 'Fermata Project', extensions: ['fermata.json', 'json'] }],
-  preset: [{ name: 'Fermata Visual Preset', extensions: ['preset.json', 'json'] }],
-};
-
-const BACKGROUND_VIDEO_FILTERS: FileFilter[] = [{
-  name: 'Video Files',
-  extensions: BACKGROUND_VIDEO_EXTENSIONS.map((extension) => extension.slice(1)),
-}];
 
 async function chooseOpenFile(event: IpcMainInvokeEvent, filters: FileFilter[]): Promise<string | null> {
   const win = BrowserWindow.fromWebContents(event.sender);
@@ -115,6 +107,23 @@ function registerIpcHandlers(
   const appRoot = getAppRoot();
   const benchOutDir = getBenchOutDir();
   const isVerificationMode = Boolean(verifyReportPath || uiSmokeReportPath);
+  const fileFilters: Record<OpenFileKind, FileFilter[]> = {
+    score: [{ name: t('Score Files'), extensions: ['musicxml', 'xml', 'mxl', 'mscz'] }],
+    audio: [{ name: t('Audio Files'), extensions: ['wav', 'mp3', 'flac', 'ogg', 'm4a'] }],
+    image: [{ name: t('Images'), extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+    soundfont: [{ name: t('SoundFonts'), extensions: ['sf2', 'sf3'] }],
+    project: [{ name: t('Fermata Project'), extensions: ['fermata.json', 'json'] }],
+    preset: [{ name: t('Fermata Visual Preset'), extensions: ['preset.json', 'json'] }],
+  };
+  const backgroundVideoFilters: FileFilter[] = [{
+    name: t('Video Files'),
+    extensions: BACKGROUND_VIDEO_EXTENSIONS.map((extension) => extension.slice(1)),
+  }];
+
+  ipcMain.handle('fermata:get-locale', (event) => {
+    assertAuthorizedSender(event);
+    return appLocale;
+  });
 
   ipcMain.handle('fermata:get-p0-config', (event) => {
     assertAuthorizedSender(event);
@@ -150,7 +159,7 @@ function registerIpcHandlers(
 
   ipcMain.handle('fermata:open-file', async (event, kind: OpenFileKind) => {
     assertAuthorizedSender(event);
-    const filePath = await chooseOpenFile(event, FILE_FILTERS[kind] ?? []);
+    const filePath = await chooseOpenFile(event, fileFilters[kind] ?? []);
     if (filePath === null) return null;
     if (isBackgroundVideoPath(filePath)) {
       throw new Error('Use the background video picker to open video files');
@@ -169,7 +178,7 @@ function registerIpcHandlers(
 
   ipcMain.handle('fermata:choose-background-video', async (event) => {
     assertAuthorizedSender(event);
-    const filePath = await chooseOpenFile(event, BACKGROUND_VIDEO_FILTERS);
+    const filePath = await chooseOpenFile(event, backgroundVideoFilters);
     if (filePath === null) return null;
     if (!isBackgroundVideoPath(filePath)) {
       throw new Error('Background videos must be MP4, MOV, or WebM files');
@@ -245,8 +254,8 @@ function registerIpcHandlers(
       const win = BrowserWindow.fromWebContents(event.sender) ?? undefined;
       const filters: FileFilter[] =
         params.kind === 'project'
-          ? [{ name: 'Fermata Project', extensions: ['json'] }]
-          : [{ name: 'Fermata Visual Preset', extensions: ['json'] }];
+          ? [{ name: t('Fermata Project'), extensions: ['json'] }]
+          : [{ name: t('Fermata Visual Preset'), extensions: ['json'] }];
       const opts = {
         defaultPath: join(platformAdapter.getDefaultExportDir(), params.defaultName),
         filters,
@@ -447,6 +456,7 @@ function createMainWindow(): BrowserWindow {
 }
 
 app.whenReady().then(() => {
+  appLocale = resolveAppLocale(app.getPreferredSystemLanguages()[0] || app.getSystemLocale());
   Menu.setApplicationMenu(null);
   const verifyReportPath = parseFlagArg('--p0-verify', 'p0-report.json');
   const uiSmokeReportPath = parseFlagArg('--ui-smoke', 'ui-smoke.json');

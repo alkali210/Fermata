@@ -11,8 +11,11 @@ import {
   Waves,
 } from 'lucide-react';
 import { buildDefaultExportFileName } from '@core/model/filename';
+import { CONTACT_STYLES, LIGHT_BAND_STYLES, WATERFALL_NOTE_STYLES } from '@core/model/project';
 import { resolveCompositionTiming } from '@core/model/timing';
+import { PARTICLE_STYLES } from '@core/model/visualState';
 import { probeExactExportConfig, type ExactExportProbeResult } from '@engines/export/codecProbe';
+import { formatTrackName, localizeDiagnostic, t } from '../locale';
 import { sharedAudioEngine, useProjectStore } from '../store/useProjectStore';
 
 export type InspectorTabId = 'stage' | 'score' | 'waterfall' | 'fx' | 'audio' | 'export';
@@ -37,6 +40,29 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
       <h3 className="mb-2.5 text-xs font-semibold text-[#D6DCEB]">{title}</h3>
       <div className="space-y-2.5">{children}</div>
     </div>
+  );
+}
+
+function ChoiceRow<T extends string>({
+  label, value, options, labels, onChange,
+}: {
+  label: string;
+  value: T;
+  options: readonly T[];
+  labels: Record<T, string>;
+  onChange: (next: T) => void;
+}) {
+  return (
+    <label className="flex items-center justify-between gap-2 text-xs">
+      <span className="text-[#959FB3]">{label}</span>
+      <select
+        value={value}
+        onChange={(e) => onChange(options[e.currentTarget.selectedIndex]!)}
+        className="rounded border border-[#2B3346] bg-[#181C27] px-2 py-1 text-xs text-[#E2E7F2]"
+      >
+        {options.map((option) => <option key={option} value={option}>{t(labels[option])}</option>)}
+      </select>
+    </label>
   );
 }
 
@@ -241,19 +267,19 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
   return (
     <aside className="flex w-[310px] lg:w-[340px] xl:w-[360px] shrink-0 flex-col border-l border-[#222838] bg-[#11141C]">
       <nav className="grid grid-cols-6 border-b border-[#222838] bg-[#0E1118]">
-        {TABS.map((t) => (
+        {TABS.map((tab) => (
           <button
-            key={t.id}
+            key={tab.id}
             type="button"
-            onClick={() => onChangeTab(t.id)}
+            onClick={() => onChangeTab(tab.id)}
             className={`flex flex-col items-center gap-1 py-2.5 text-[11px] transition ${
-              activeTab === t.id
+              activeTab === tab.id
                 ? 'border-b-2 border-[#5BC0EB] bg-[#161B26] font-medium text-[#ECEFF7]'
                 : 'text-[#7F889C] hover:text-[#C8D0E0]'
             }`}
           >
-            {t.icon}
-            <span>{t.label}</span>
+            {tab.icon}
+            <span>{t(tab.label)}</span>
           </button>
         ))}
       </nav>
@@ -261,9 +287,9 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
       <div className="flex-1 overflow-y-auto">
         {activeTab === 'stage' && (
           <>
-            <Section title="Three-zone layout">
+            <Section title={t('Three-zone layout')}>
               <ToggleRow
-                label="Show score zone"
+                label={t('Show score zone')}
                 checked={v.layout.score.visible}
                 onChange={(val) =>
                   updateProject((d) => {
@@ -272,7 +298,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <ToggleRow
-                label="Show waterfall zone"
+                label={t('Show waterfall zone')}
                 checked={v.layout.waterfall.visible}
                 onChange={(val) =>
                   updateProject((d) => {
@@ -281,7 +307,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <ToggleRow
-                label="Show keyboard zone"
+                label={t('Show keyboard zone')}
                 checked={v.layout.keyboard.visible}
                 onChange={(val) => {
                   updateProject((d) => {
@@ -293,7 +319,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }}
               />
               <SliderRow
-                label="Keyboard height"
+                label={t('Keyboard height')}
                 value={v.layout.keyboard.heightRatio}
                 min={0.08}
                 max={0.28}
@@ -308,7 +334,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }}
               />
               <SliderRow
-                label="Zone gap"
+                label={t('Zone gap')}
                 value={v.layout.gapPx}
                 min={0}
                 max={32}
@@ -321,7 +347,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <SliderRow
-                label="Stage padding"
+                label={t('Stage padding')}
                 value={v.layout.paddingPx}
                 min={0}
                 max={48}
@@ -338,7 +364,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               />
             </Section>
 
-            <Section title="Background">
+            <Section title={t('Background')}>
               <div className="grid grid-cols-5 gap-1 rounded-md bg-[#0B0D12] p-1 text-[11px]">
                 {(['solid', 'linear-gradient', 'radial-gradient', 'image', 'video'] as const).map((kind) => (
                   <button
@@ -385,18 +411,14 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                         : 'text-[#7F889C] hover:text-[#C8D0E0]'
                     }`}
                   >
-                    {kind === 'linear-gradient'
-                      ? 'Linear'
-                      : kind === 'radial-gradient'
-                        ? 'Radial'
-                        : kind}
+                    {t(kind === 'linear-gradient' ? 'Linear' : kind === 'radial-gradient' ? 'Radial' : kind)}
                   </button>
                 ))}
               </div>
 
               {v.background.kind === 'solid' && (
                 <ColorRow
-                  label="Background color"
+                  label={t('Background color')}
                   value={v.background.colorHex}
                   onChange={(hex) =>
                     updateProject((d) => {
@@ -409,7 +431,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               {(v.background.kind === 'linear-gradient' || v.background.kind === 'radial-gradient') && (
                 <>
                   <ColorRow
-                    label="Primary stop"
+                    label={t('Primary stop')}
                     value={v.background.stops[0]?.colorHex ?? '#0B0D12'}
                     onChange={(hex) =>
                       updateProject((d) => {
@@ -425,7 +447,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                     }
                   />
                   <ColorRow
-                    label="Secondary stop"
+                    label={t('Secondary stop')}
                     value={v.background.stops[1]?.colorHex ?? '#1C2541'}
                     onChange={(hex) =>
                       updateProject((d) => {
@@ -442,7 +464,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   />
                   {v.background.kind === 'linear-gradient' && (
                     <SliderRow
-                      label="Angle"
+                      label={t('Angle')}
                       value={v.background.angleDegrees}
                       min={0}
                       max={360}
@@ -465,8 +487,10 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate text-xs text-[#8B94A8]">
                       {v.background.kind === 'image'
-                        ? backgroundImageName ?? 'No image selected'
-                        : v.background.sourcePath.split(/[/\\]/).pop() || 'No video selected'}
+                        ? (v.background.bytesBase64 && !v.background.sourcePath
+                          ? t('Background image')
+                          : backgroundImageName ?? t('No image selected'))
+                        : v.background.sourcePath.split(/[/\\]/).pop() || t('No video selected')}
                     </span>
                     <button
                       type="button"
@@ -481,7 +505,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                               }
                             });
                           } catch (err) {
-                            setVideoPickerError((err as Error).message);
+                            setVideoPickerError(localizeDiagnostic((err as Error).message));
                           }
                         } else {
                           const file = await window.fermata.openFile('image');
@@ -490,17 +514,17 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                       }}
                       className="shrink-0 rounded border border-[#2B3346] bg-[#181C27] px-2.5 py-1 text-xs text-[#ECEFF7] hover:bg-[#222838]"
                     >
-                      Choose {v.background.kind}
+                      {t(v.background.kind === 'video' ? 'Choose video' : 'Choose image')}
                     </button>
                   </div>
                   {v.background.kind === 'video' && (
-                    <p className="text-[11px] text-[#8B94A8]">Loops with the timeline. Video audio is not used.</p>
+                    <p className="text-[11px] text-[#8B94A8]">{t('Loops with the timeline. Video audio is not used.')}</p>
                   )}
                   {v.background.kind === 'video' && videoPickerError && (
                     <p role="alert" className="text-[11px] text-rose-300">{videoPickerError}</p>
                   )}
                   <div className="flex items-center justify-between text-xs">
-                    <span className="text-[#959FB3]">Media fit</span>
+                    <span className="text-[#959FB3]">{t('Media fit')}</span>
                     <div className="flex overflow-hidden rounded border border-[#2B3346] bg-[#0B0D12]">
                       {(['cover', 'contain'] as const).map((fit) => (
                         <button
@@ -519,13 +543,13 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                               : 'text-[#7F889C]'
                           }`}
                         >
-                          {fit}
+                          {t(fit)}
                         </button>
                       ))}
                     </div>
                   </div>
                   <SliderRow
-                    label="Dim overlay"
+                    label={t('Dim overlay')}
                     value={v.background.dimOpacity}
                     min={0}
                     max={0.9}
@@ -538,7 +562,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                     }
                   />
                   <SliderRow
-                    label="Background blur"
+                    label={t('Background blur')}
                     value={v.background.blurPx}
                     min={0}
                     max={24}
@@ -559,9 +583,9 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
 
         {activeTab === 'score' && (
           <>
-            <Section title="Transparent vector notation">
+            <Section title={t('Transparent vector notation')}>
               <ToggleRow
-                label="Dark mode ink invert"
+                label={t('Dark mode ink invert')}
                 checked={v.score.inverted}
                 onChange={(val) => {
                   updateProject((d) => {
@@ -571,7 +595,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }}
               />
               <ColorRow
-                label="Notation ink"
+                label={t('Notation ink')}
                 value={v.score.colorHex}
                 onChange={(hex) => {
                   updateProject((d) => {
@@ -581,7 +605,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }}
               />
               <SliderRow
-                label="Score opacity"
+                label={t('Score opacity')}
                 value={v.score.opacity}
                 min={0.1}
                 max={1}
@@ -593,7 +617,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <SliderRow
-                label="Zoom scale"
+                label={t('Zoom scale')}
                 value={v.score.scale}
                 min={0.4}
                 max={2.8}
@@ -605,7 +629,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <SliderRow
-                label="Vertical position"
+                label={t('Vertical position')}
                 value={v.layout.score.offsetYRatio}
                 min={-0.15}
                 max={0.6}
@@ -617,7 +641,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <SliderRow
-                label="Margin"
+                label={t('Margin')}
                 value={v.score.marginPx}
                 min={0}
                 max={48}
@@ -630,10 +654,10 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               {project.score?.format === 'mscz' ? (
-                <p className="text-[11px] text-[#8B94A8]">MuseScore scores are broken into systems automatically.</p>
+                <p className="text-[11px] text-[#8B94A8]">{t('MuseScore scores are broken into systems automatically.')}</p>
               ) : (
                 <ToggleRow
-                  label="Preserve encoded system breaks"
+                  label={t('Preserve encoded system breaks')}
                   checked={v.score.preferEncodedSystemBreaks}
                   onChange={(val) => {
                     updateProject((d) => {
@@ -645,9 +669,9 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               )}
             </Section>
 
-            <Section title="Synchronized playback & backplate">
+            <Section title={t('Synchronized playback & backplate')}>
               <ToggleRow
-                label="Highlight active notes"
+                label={t('Highlight active notes')}
                 checked={v.score.highlightEnabled}
                 onChange={(val) =>
                   updateProject((d) => {
@@ -656,7 +680,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <ColorRow
-                label="Highlight color"
+                label={t('Highlight color')}
                 value={v.score.highlightColorHex}
                 onChange={(hex) =>
                   updateProject((d) => {
@@ -665,7 +689,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <ToggleRow
-                label="Playback cursor line"
+                label={t('Playback cursor line')}
                 checked={v.score.cursorEnabled}
                 onChange={(val) =>
                   updateProject((d) => {
@@ -674,7 +698,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <ColorRow
-                label="Cursor color"
+                label={t('Cursor color')}
                 value={v.score.cursorColorHex}
                 onChange={(hex) =>
                   updateProject((d) => {
@@ -683,7 +707,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <ToggleRow
-                label="Fade on line change"
+                label={t('Fade on line change')}
                 checked={v.score.smoothScroll}
                 onChange={(val) =>
                   updateProject((d) => {
@@ -692,7 +716,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <ToggleRow
-                label="Translucent backplate"
+                label={t('Translucent backplate')}
                 checked={v.score.backplate.enabled}
                 onChange={(val) =>
                   updateProject((d) => {
@@ -703,7 +727,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               {v.score.backplate.enabled && (
                 <>
                   <ColorRow
-                    label="Backplate tint"
+                    label={t('Backplate tint')}
                     value={v.score.backplate.colorHex}
                     onChange={(hex) =>
                       updateProject((d) => {
@@ -712,7 +736,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                     }
                   />
                   <SliderRow
-                    label="Backplate opacity"
+                    label={t('Backplate opacity')}
                     value={v.score.backplate.opacity}
                     min={0.05}
                     max={0.95}
@@ -724,7 +748,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                     }
                   />
                   <SliderRow
-                    label="Backplate corner radius"
+                    label={t('Backplate corner radius')}
                     value={v.score.backplate.cornerRadiusPx}
                     min={0}
                     max={32}
@@ -737,7 +761,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                     }
                   />
                   <SliderRow
-                    label="Backplate blur"
+                    label={t('Backplate blur')}
                     value={v.score.backplate.blurPx}
                     min={0}
                     max={24}
@@ -757,9 +781,9 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
 
         {activeTab === 'waterfall' && (
           <>
-            <Section title="Tracks & staves">
+            <Section title={t('Tracks & staves')}>
               {project.tracks.length === 0 ? (
-                <p className="text-xs text-[#737C90]">Import a score to configure staves.</p>
+                <p className="text-xs text-[#737C90]">{t('Import a score to configure staves.')}</p>
               ) : (
                 <div className="space-y-2">
                   {project.tracks.map((tr) => (
@@ -767,19 +791,19 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                       key={tr.id}
                       className="flex items-center justify-between rounded-md border border-[#202636] bg-[#161A25] px-2.5 py-1.5 text-xs"
                     >
-                      <span className="truncate text-[#DCE2F0]">{tr.name}</span>
+                      <span className="truncate text-[#DCE2F0]">{formatTrackName(tr, timeline)}</span>
                       <div className="flex items-center gap-1.5">
                         <input
                           type="color"
                           value={tr.colorHex}
                           onChange={(e) => setTrackColor(tr.id, e.target.value)}
-                          title="Track note color"
+                          title={t('Track note color')}
                           className="h-5 w-6 cursor-pointer rounded border border-[#2B3346] bg-transparent p-0"
                         />
                         <button
                           type="button"
                           onClick={() => toggleTrackVisible(tr.id)}
-                          title="Toggle waterfall visibility (does not mute audio)"
+                          title={t('Toggle waterfall visibility (does not mute audio)')}
                           className={`rounded p-1 transition ${
                             tr.visible ? 'text-[#5BC0EB]' : 'text-[#596175]'
                           }`}
@@ -789,7 +813,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                         <button
                           type="button"
                           onClick={() => toggleTrackMuted(tr.id)}
-                          title="Mute audio track"
+                          title={t('Mute audio track')}
                           className={`rounded p-1 transition ${
                             tr.muted ? 'text-rose-400' : 'text-[#9BA4B8]'
                           }`}
@@ -803,37 +827,16 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               )}
             </Section>
 
-            <Section title="Note geometry & glow">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-[#959FB3]">Note style</span>
-                <div className="flex overflow-hidden rounded border border-[#2B3346] bg-[#0B0D12]">
-                  {(
-                    [
-                      { id: 'flat', label: 'Flat' },
-                      { id: 'glossy', label: 'Glossy 3D' },
-                    ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() =>
-                        updateProject((d) => {
-                          d.visual.waterfall.noteStyle = opt.id;
-                        })
-                      }
-                      className={`px-2.5 py-1 ${
-                        v.waterfall.noteStyle === opt.id
-                          ? 'bg-[#252D40] text-[#ECEFF7]'
-                          : 'text-[#7F889C]'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
+            <Section title={t('Note geometry & glow')}>
+              <ChoiceRow
+                label={t('Note style')}
+                value={v.waterfall.noteStyle}
+                options={WATERFALL_NOTE_STYLES}
+                labels={{ flat: 'Flat', glossy: 'Glossy 3D', neon: 'Neon', capsule: 'Capsule', outline: 'Outline' }}
+                onChange={(noteStyle) => updateProject((d) => { d.visual.waterfall.noteStyle = noteStyle; })}
+              />
               <SliderRow
-                label="Fall speed"
+                label={t('Fall speed')}
                 value={v.waterfall.speedPxPerSecond}
                 min={120}
                 max={720}
@@ -849,7 +852,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }}
               />
               <SliderRow
-                label="Note gap"
+                label={t('Note gap')}
                 value={v.waterfall.noteGapPx}
                 min={0}
                 max={8}
@@ -862,7 +865,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <SliderRow
-                label="Corner radius"
+                label={t('Corner radius')}
                 value={v.waterfall.noteCornerRadiusPx}
                 min={0}
                 max={12}
@@ -875,7 +878,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <SliderRow
-                label="Note opacity"
+                label={t('Note opacity')}
                 value={v.waterfall.noteOpacity}
                 min={0.2}
                 max={1}
@@ -887,7 +890,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <ToggleRow
-                label="Vertical gradient fill"
+                label={t('Vertical gradient fill')}
                 checked={v.waterfall.noteGradientEnabled}
                 onChange={(val) =>
                   updateProject((d) => {
@@ -896,7 +899,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <SliderRow
-                label="Emissive glow"
+                label={t('Emissive glow')}
                 value={v.waterfall.emissiveIntensity}
                 min={0}
                 max={2}
@@ -908,7 +911,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <ToggleRow
-                label="Velocity-responsive glow"
+                label={t('Velocity-responsive glow')}
                 checked={v.waterfall.velocityResponsive}
                 onChange={(val) =>
                   updateProject((d) => {
@@ -917,7 +920,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <SliderRow
-                label="Strike pulse"
+                label={t('Strike pulse')}
                 value={v.waterfall.hitPulseIntensity}
                 min={0}
                 max={2.5}
@@ -929,7 +932,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <SliderRow
-                label="Release decay"
+                label={t('Release decay')}
                 value={v.waterfall.releaseDecaySeconds}
                 min={0.02}
                 max={0.6}
@@ -943,9 +946,9 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               />
             </Section>
 
-            <Section title="Keyboard & hit line">
+            <Section title={t('Keyboard & hit line')}>
               <div className="flex items-center justify-between text-xs">
-                <span className="text-[#959FB3]">Key range</span>
+                <span className="text-[#959FB3]">{t('Key range')}</span>
                 <select
                   value={`${v.waterfall.keyboard.minMidiPitch}-${v.waterfall.keyboard.maxMidiPitch}`}
                   onChange={(e) => {
@@ -959,13 +962,13 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   }}
                   className="rounded border border-[#2B3346] bg-[#181C27] px-2 py-1 text-xs text-[#E2E7F2]"
                 >
-                  <option value="21-108">88 keys (A0–C8)</option>
-                  <option value="28-103">76 keys (E1–G7)</option>
-                  <option value="36-96">61 keys (C2–C7)</option>
+                  <option value="21-108">{t('88 keys (A0–C8)')}</option>
+                  <option value="28-103">{t('76 keys (E1–G7)')}</option>
+                  <option value="36-96">{t('61 keys (C2–C7)')}</option>
                 </select>
               </div>
               <ColorRow
-                label="White key color"
+                label={t('White key color')}
                 value={v.waterfall.keyboard.whiteKeyColorHex}
                 onChange={(hex) =>
                   updateProject((d) => {
@@ -974,7 +977,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <ColorRow
-                label="Black key color"
+                label={t('Black key color')}
                 value={v.waterfall.keyboard.blackKeyColorHex}
                 onChange={(hex) =>
                   updateProject((d) => {
@@ -983,7 +986,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <SliderRow
-                label="Keyboard opacity"
+                label={t('Keyboard opacity')}
                 value={v.waterfall.keyboard.opacity}
                 min={0}
                 max={1}
@@ -995,7 +998,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <SliderRow
-                label="Active key glow"
+                label={t('Active key glow')}
                 value={v.waterfall.keyboard.activeKeyIntensity}
                 min={0}
                 max={2.5}
@@ -1007,7 +1010,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <ToggleRow
-                label="Sustain pedal bar"
+                label={t('Sustain pedal bar')}
                 checked={v.waterfall.keyboard.pedalIndicatorEnabled}
                 onChange={(val) =>
                   updateProject((d) => {
@@ -1016,7 +1019,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <ToggleRow
-                label="Hit line beam"
+                label={t('Hit line beam')}
                 checked={v.waterfall.hitLine.enabled}
                 onChange={(val) =>
                   updateProject((d) => {
@@ -1027,7 +1030,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               {v.waterfall.hitLine.enabled && (
                 <>
                   <ColorRow
-                    label="Hit line color"
+                    label={t('Hit line color')}
                     value={v.waterfall.hitLine.colorHex}
                     onChange={(hex) =>
                       updateProject((d) => {
@@ -1036,7 +1039,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                     }
                   />
                   <SliderRow
-                    label="Beam intensity"
+                    label={t('Beam intensity')}
                     value={v.waterfall.hitLine.glowIntensity}
                     min={0.1}
                     max={2.5}
@@ -1051,9 +1054,57 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               )}
             </Section>
 
-            <Section title="Lead-in & outro">
+            <Section title={t('Note contact effects')}>
+              <ChoiceRow
+                label={t('Contact response')}
+                value={v.waterfall.hitLine.contactStyle}
+                options={CONTACT_STYLES}
+                labels={{ soft: 'Soft flare', pulse: 'Expanding pulse', off: 'Off' }}
+                onChange={(style) => updateProject((d) => { d.visual.waterfall.hitLine.contactStyle = style; })}
+              />
+              {v.waterfall.hitLine.contactStyle !== 'off' && (
+                <SliderRow
+                  label={t('Contact strength')}
+                  value={v.waterfall.hitLine.contactIntensity}
+                  min={0}
+                  max={3}
+                  step={0.05}
+                  onChange={(val) => updateProject((d) => { d.visual.waterfall.hitLine.contactIntensity = val; })}
+                />
+              )}
+              <ChoiceRow
+                label={t('Light band')}
+                value={v.waterfall.hitLine.bandStyle}
+                options={LIGHT_BAND_STYLES}
+                labels={{ glow: 'Glow', aurora: 'Aurora', laser: 'Laser', off: 'Off' }}
+                onChange={(style) => updateProject((d) => { d.visual.waterfall.hitLine.bandStyle = style; })}
+              />
+              {v.waterfall.hitLine.bandStyle !== 'off' && (
+                <>
+                  <SliderRow
+                    label={t('Light band strength')}
+                    value={v.waterfall.hitLine.bandIntensity}
+                    min={0}
+                    max={3}
+                    step={0.05}
+                    onChange={(val) => updateProject((d) => { d.visual.waterfall.hitLine.bandIntensity = val; })}
+                  />
+                  <SliderRow
+                    label={t('Light band height')}
+                    value={v.waterfall.hitLine.bandHeightPx}
+                    min={20}
+                    max={360}
+                    step={1}
+                    suffix=" px"
+                    onChange={(val) => updateProject((d) => { d.visual.waterfall.hitLine.bandHeightPx = val; })}
+                  />
+                </>
+              )}
+            </Section>
+
+            <Section title={t('Lead-in & outro')}>
               <ToggleRow
-                label="Auto lead-in (from top)"
+                label={t('Auto lead-in (from top)')}
                 checked={project.timing.autoLeadIn}
                 onChange={(val) => {
                   updateProject((d) => {
@@ -1070,14 +1121,14 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               />
               {project.timing.autoLeadIn ? (
                 <div className="flex items-center justify-between text-xs">
-                  <span className="text-[#959FB3]">Lead-in (from top)</span>
+                  <span className="text-[#959FB3]">{t('Lead-in (from top)')}</span>
                   <span className="font-mono text-[#7ADAF5]">
                     {(timing.leadInMicros / 1_000_000).toFixed(2)} s
                   </span>
                 </div>
               ) : (
                 <SliderRow
-                  label="Lead-in time"
+                  label={t('Lead-in time')}
                   value={project.timing.leadInSeconds}
                   min={0}
                   max={10}
@@ -1092,7 +1143,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 />
               )}
               <SliderRow
-                label="Outro tail"
+                label={t('Outro tail')}
                 value={project.timing.tailSeconds}
                 min={0}
                 max={10}
@@ -1106,10 +1157,12 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               />
               {timeline && (
                 <p className="text-[11px] leading-relaxed text-[#6E778B] tabular-nums">
-                  Score {(timeline.durationMicros / 1_000_000).toFixed(1)}s + lead-in{' '}
-                  {(timing.leadInMicros / 1_000_000).toFixed(2)}s + tail{' '}
-                  {(timing.tailMicros / 1_000_000).toFixed(1)}s ={' '}
-                  {(timing.totalDurationMicros / 1_000_000).toFixed(2)}s total
+                  {t('Score {score}s + lead-in {lead}s + tail {tail}s = {total}s total', {
+                    score: (timeline.durationMicros / 1_000_000).toFixed(1),
+                    lead: (timing.leadInMicros / 1_000_000).toFixed(2),
+                    tail: (timing.tailMicros / 1_000_000).toFixed(1),
+                    total: (timing.totalDurationMicros / 1_000_000).toFixed(2),
+                  })}
                 </p>
               )}
             </Section>
@@ -1118,9 +1171,9 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
 
         {activeTab === 'fx' && (
           <>
-            <Section title="Deterministic particles">
+            <Section title={t('Deterministic particles')}>
               <ToggleRow
-                label="Enable particles"
+                label={t('Enable particles')}
                 checked={v.particles.enabled}
                 onChange={(val) =>
                   updateProject((d) => {
@@ -1128,8 +1181,26 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   })
                 }
               />
+              <ChoiceRow
+                label={t('Particle style')}
+                value={v.particles.style}
+                options={PARTICLE_STYLES}
+                labels={{
+                  mixed: 'Mixed', spark: 'Sparks', bokeh: 'Bokeh', glint: 'Glints',
+                  mist: 'Mist', comet: 'Comets', ribbon: 'Ribbons',
+                }}
+                onChange={(style) => updateProject((d) => { d.visual.particles.style = style; })}
+              />
               <SliderRow
-                label="Particles per key strike"
+                label={t('Held-note stream')}
+                value={v.particles.streamStrength}
+                min={0}
+                max={2}
+                step={0.05}
+                onChange={(val) => updateProject((d) => { d.visual.particles.streamStrength = val; })}
+              />
+              <SliderRow
+                label={t('Particles per key strike')}
                 value={v.particles.particlesPerTrigger}
                 min={1}
                 max={32}
@@ -1141,7 +1212,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <ToggleRow
-                label="Velocity-responsive emission"
+                label={t('Velocity-responsive emission')}
                 checked={v.particles.velocityResponsive}
                 onChange={(val) =>
                   updateProject((d) => {
@@ -1150,7 +1221,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <SliderRow
-                label="Particle size"
+                label={t('Particle size')}
                 value={v.particles.size[1]}
                 min={2}
                 max={14}
@@ -1163,7 +1234,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <SliderRow
-                label="Initial speed"
+                label={t('Initial speed')}
                 value={v.particles.speed[1]}
                 min={40}
                 max={400}
@@ -1176,7 +1247,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <SliderRow
-                label="Gravity (+down / -float)"
+                label={t('Gravity (+down / -float)')}
                 value={v.particles.gravity}
                 min={-240}
                 max={320}
@@ -1188,7 +1259,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <SliderRow
-                label="Damping"
+                label={t('Damping')}
                 value={v.particles.damping}
                 min={0}
                 max={6}
@@ -1200,7 +1271,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <ColorRow
-                label="Particle accent A"
+                label={t('Particle accent A')}
                 value={v.particles.palette[0] ?? '#7ADAF5'}
                 onChange={(hex) =>
                   updateProject((d) => {
@@ -1209,7 +1280,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <ColorRow
-                label="Particle accent B"
+                label={t('Particle accent B')}
                 value={v.particles.palette[1] ?? '#B9A5FF'}
                 onChange={(hex) =>
                   updateProject((d) => {
@@ -1219,9 +1290,9 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               />
             </Section>
 
-            <Section title="HDR Bloom">
+            <Section title={t('HDR Bloom')}>
               <ToggleRow
-                label="Enable HDR Bloom"
+                label={t('Enable HDR Bloom')}
                 checked={v.bloom.enabled}
                 onChange={(val) =>
                   updateProject((d) => {
@@ -1230,7 +1301,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <SliderRow
-                label="Threshold"
+                label={t('Threshold')}
                 value={v.bloom.threshold}
                 min={0.1}
                 max={2}
@@ -1242,7 +1313,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <SliderRow
-                label="Intensity"
+                label={t('Intensity')}
                 value={v.bloom.intensity}
                 min={0}
                 max={2}
@@ -1254,7 +1325,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <SliderRow
-                label="Radius"
+                label={t('Radius')}
                 value={v.bloom.radiusPx}
                 min={2}
                 max={32}
@@ -1272,7 +1343,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
 
         {activeTab === 'audio' && (
           <>
-            <Section title="Audio source">
+            <Section title={t('Audio source')}>
               <div className="grid grid-cols-3 gap-1 rounded-md bg-[#0B0D12] p-1 text-xs">
                 {(['synth', 'external', 'silent'] as const).map((src) => (
                   <button
@@ -1290,13 +1361,13 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                         : 'text-[#7F889C]'
                     }`}
                   >
-                    {src}
+                    {t(src)}
                   </button>
                 ))}
               </div>
 
               <SliderRow
-                label="Master volume"
+                label={t('Master volume')}
                 value={project.audio.volume}
                 min={0}
                 max={1.5}
@@ -1309,7 +1380,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }}
               />
               <ToggleRow
-                label="Mute master audio"
+                label={t('Mute master audio')}
                 checked={project.audio.muted}
                 onChange={(val) => {
                   sharedAudioEngine.setVolumeAndMute(project.audio.volume, val);
@@ -1320,10 +1391,10 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               />
             </Section>
 
-            <Section title="SpessaSynth SoundFont (SF2/SF3)">
+            <Section title={t('SpessaSynth SoundFont (SF2/SF3)')}>
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="truncate text-[#8B94A8]" title={soundFontName ?? ''}>
-                  {soundFontName ?? 'No SoundFont loaded'}
+                  {soundFontName ?? t('No SoundFont loaded')}
                 </span>
                 <div className="flex shrink-0 items-center gap-1.5">
                   {soundFontName && (
@@ -1332,7 +1403,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                       onClick={clearSoundFont}
                       className="rounded border border-[#2B3346] bg-[#141824] px-2 py-1 text-xs text-[#9BA4B8] hover:bg-[#1E2436] hover:text-[#ECEFF7]"
                     >
-                      Clear
+                      {t('Clear')}
                     </button>
                   )}
                   <button
@@ -1343,21 +1414,21 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                     }}
                     className="rounded border border-[#2B3346] bg-[#181C27] px-2.5 py-1 text-xs text-[#ECEFF7] hover:bg-[#222838]"
                   >
-                    Load SoundFont
+                    {t('Load SoundFont')}
                   </button>
                 </div>
               </div>
               {project.audio.source === 'synth' && !soundFontBuffer && (
                 <p className="text-[11px] leading-relaxed text-amber-400/90">
-                  Load a local .sf2 or .sf3 SoundFont to play or export synthesized piano audio.
+                  {t('Load a local .sf2 or .sf3 SoundFont to play or export synthesized piano audio.')}
                 </p>
               )}
             </Section>
 
-            <Section title="Recording alignment">
+            <Section title={t('Recording alignment')}>
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="truncate text-[#8B94A8]" title={externalAudioName ?? ''}>
-                  {externalAudioName ?? 'No external audio loaded'}
+                  {externalAudioName ?? t('No external audio loaded')}
                 </span>
                 <button
                   type="button"
@@ -1372,11 +1443,11 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   }}
                   className="shrink-0 rounded border border-[#2B3346] bg-[#181C27] px-2.5 py-1 text-xs text-[#ECEFF7] hover:bg-[#222838]"
                 >
-                  Import audio
+                  {t('Import audio')}
                 </button>
               </div>
               <SliderRow
-                label="Audio offset"
+                label={t('Audio offset')}
                 value={project.audio.audioOffsetMs}
                 min={-2000}
                 max={2000}
@@ -1397,7 +1468,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
 
         {activeTab === 'export' && (
           <>
-            <Section title="Format & resolution">
+            <Section title={t('Format & resolution')}>
               <div className="grid grid-cols-2 gap-1.5 text-xs">
                 <button
                   type="button"
@@ -1457,7 +1528,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               </div>
 
               <div className="flex items-center justify-between text-xs">
-                <span className="text-[#959FB3]">Frame rate</span>
+                <span className="text-[#959FB3]">{t('Frame rate')}</span>
                 <div className="flex overflow-hidden rounded border border-[#2B3346] bg-[#0B0D12]">
                   {([30, 60] as const).map((fps) => (
                     <button
@@ -1477,7 +1548,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               </div>
 
               <div className="flex items-center justify-between text-xs">
-                <span className="text-[#959FB3]">Container</span>
+                <span className="text-[#959FB3]">{t('Container')}</span>
                 <select
                   value={`${project.export.container}:${project.export.videoCodec}`}
                   onChange={(e) => {
@@ -1506,25 +1577,25 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                     value="mp4:h264"
                     disabled={codecMatrix['mp4:h264']?.supported === false}
                   >
-                    MP4 (H.264 + AAC){codecMatrix['mp4:h264']?.supported === false ? ' [Unsupported]' : ''}
+                    MP4 (H.264 + AAC){codecMatrix['mp4:h264']?.supported === false ? t(' [Unsupported]') : ''}
                   </option>
                   <option
                     value="mp4:h265"
                     disabled={codecMatrix['mp4:h265']?.supported === false}
                   >
-                    MP4 (HEVC + AAC){codecMatrix['mp4:h265']?.supported === false ? ' [Unsupported]' : ''}
+                    MP4 (HEVC + AAC){codecMatrix['mp4:h265']?.supported === false ? t(' [Unsupported]') : ''}
                   </option>
                   <option
                     value="webm:vp9"
                     disabled={codecMatrix['webm:vp9']?.supported === false}
                   >
-                    WebM (VP9 + Opus){codecMatrix['webm:vp9']?.supported === false ? ' [Unsupported]' : ''}
+                    WebM (VP9 + Opus){codecMatrix['webm:vp9']?.supported === false ? t(' [Unsupported]') : ''}
                   </option>
                 </select>
               </div>
 
               <SliderRow
-                label="Video bitrate"
+                label={t('Video bitrate')}
                 value={Math.round(project.export.videoBitrate / 1_000_000)}
                 min={4}
                 max={60}
@@ -1538,27 +1609,29 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               />
             </Section>
 
-            <Section title="Render & mux">
+            <Section title={t('Render & mux')}>
               <div className="flex items-center justify-between text-xs">
                 <span className="text-[#8B94A8]">
                   {codecReport
-                    ? `AAC: ${codecReport.nativeAacSupported ? 'Native' : 'WASM'} • Smoke: ${
-                        codecReport.smokeTests.filter((s) => s.passed).length
-                      }/${codecReport.smokeTests.length}`
-                    : 'Encoder capability not probed yet'}
+                    ? t('AAC: {encoder} • Smoke: {passed}/{total}', {
+                        encoder: codecReport.nativeAacSupported ? t('Native') : 'WASM',
+                        passed: codecReport.smokeTests.filter((s) => s.passed).length,
+                        total: codecReport.smokeTests.length,
+                      })
+                    : t('Encoder capability not probed yet')}
                 </span>
                 <button
                   type="button"
                   onClick={() => void probeCodecs()}
                   className="text-[#5BC0EB] hover:underline"
                 >
-                  Probe codecs
+                  {t('Probe codecs')}
                 </button>
               </div>
 
               {activeCodecSupport && !activeCodecSupport.supported && (
                 <p className="rounded bg-amber-950/60 px-2.5 py-1.5 text-xs text-amber-200">
-                  {activeCodecSupport.reason ?? 'Selected codec configuration is unsupported on this GPU.'}
+                  {localizeDiagnostic(activeCodecSupport.reason ?? 'Selected codec configuration is unsupported on this GPU.')}
                 </p>
               )}
 
@@ -1569,8 +1642,11 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   onClick={() => void handleStartExport()}
                   className="w-full rounded-md bg-[#5BC0EB] py-2 text-xs font-semibold text-[#0B0D12] transition hover:bg-[#77CCE0] disabled:opacity-40"
                 >
-                  Export {project.export.width}×{project.export.height}{' '}
-                  {project.export.container.toUpperCase()}
+                  {t('Export {width}×{height} {container}', {
+                    width: project.export.width,
+                    height: project.export.height,
+                    container: project.export.container.toUpperCase(),
+                  })}
                 </button>
               ) : (
                 <button
@@ -1578,7 +1654,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   onClick={cancelExport}
                   className="w-full rounded-md border border-rose-500/50 bg-rose-500/15 py-2 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/25"
                 >
-                  Cancel export
+                  {t('Cancel export')}
                 </button>
               )}
 
@@ -1597,12 +1673,12 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   </div>
                   <div className="flex justify-between text-[#9BA4B8]">
                     <span>
-                      Frame {exportProgress.frame} / {exportProgress.totalFrames}
+                      {t('Frame {frame} / {total}', { frame: exportProgress.frame, total: exportProgress.totalFrames })}
                     </span>
                     <span>{exportProgress.currentFps.toFixed(1)} fps</span>
                   </div>
                   <div className="flex justify-between text-[#6F788E]">
-                    <span>ETA {exportProgress.etaSeconds.toFixed(1)}s</span>
+                    <span>{t('ETA {seconds}s', { seconds: exportProgress.etaSeconds.toFixed(1) })}</span>
                     <span>{(exportProgress.bytesWritten / (1024 * 1024)).toFixed(2)} MB</span>
                   </div>
                 </div>
@@ -1617,7 +1693,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               {lastExportResult && !isExporting && (
                 <div className="rounded-md border border-emerald-500/30 bg-emerald-950/30 p-2.5 text-xs text-emerald-200">
                   <div className="font-medium">
-                    Export complete ({lastExportResult.averageFps.toFixed(1)} fps avg)
+                    {t('Export complete ({fps} fps avg)', { fps: lastExportResult.averageFps.toFixed(1) })}
                   </div>
                   <div className="mt-1 truncate text-[11px] text-emerald-300/80" title={lastExportResult.targetPath}>
                     {lastExportResult.targetPath}

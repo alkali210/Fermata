@@ -170,6 +170,32 @@ describe('Project store concurrency, playback request isolation & bitmap cache',
     expect(sharedAudioEngine.getExternalPcm()).toBeUndefined();
   });
 
+  it('keeps per-note MuseScore dynamics on import and reopen without a MIDI overlay', async () => {
+    const quarter = '<pitch><step>C</step><octave>4</octave></pitch><duration>1</duration>';
+    const musicXml = `<score-partwise version="4.0">
+      <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+      <part id="P1"><measure number="1">
+        <attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+        <direction><sound dynamics="54.44"/></direction>
+        <note dynamics="25.56">${quarter}<tie type="start"/><type>quarter</type></note>
+        <note dynamics="100">${quarter}<tie type="stop"/><type>quarter</type></note>
+        <note dynamics="124.44">${quarter}<type>quarter</type></note>
+        <note>${quarter}<type>quarter</type></note>
+      </measure></part></score-partwise>`;
+    globalThis.window = {
+      fermata: { convertMuseScore: async () => ({ musicXml, warnings: [] }) },
+    } as unknown as Window & typeof globalThis;
+    const store = useProjectStore.getState();
+    await store.loadScoreBytes(Uint8Array.of(), 'dynamics.mscz');
+    const imported = useProjectStore.getState();
+    expect(imported.timeline?.performanceNotes.map(({ velocity }) => velocity)).toEqual([23, 112, 49]);
+    expect(imported.timeline?.performanceNotes[0]?.scoreNoteIds).toHaveLength(2);
+    const saved = parseProjectDocument(serializeProjectDocument(imported.project));
+    globalThis.window = {} as Window & typeof globalThis;
+    await store.setProjectDocument(saved);
+    expect(useProjectStore.getState().timeline?.performanceNotes).toEqual(imported.timeline?.performanceNotes);
+  });
+
   it('keeps the current score and clears import progress when MuseScore conversion fails', async () => {
     const store = useProjectStore.getState();
     await store.loadDemoScore();

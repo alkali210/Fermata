@@ -1,0 +1,81 @@
+import type { TimelineIR, TrackInfo } from '@core/model/timeline';
+import { resolveAppLocale, translate, type AppLocale, type MessageValues } from '../shared/locale';
+
+let locale: AppLocale = 'en';
+
+export async function initializeLocale(): Promise<void> {
+  const osLocale = await window.fermata?.getLocale?.().catch(() => undefined);
+  locale = osLocale ?? resolveAppLocale(navigator.languages?.[0], navigator.language);
+  document.documentElement.lang = locale;
+}
+
+export function t(message: string, values?: MessageValues): string {
+  return translate(locale, message, values);
+}
+
+export function formatTrackName(track: TrackInfo, timeline: TimelineIR | null): string {
+  if (locale === 'en' || timeline?.tracks.find((source) => source.id === track.id)?.name !== track.name) {
+    return track.name;
+  }
+  const staff = track.staff;
+  const label = staff === 1 ? 'Right Hand' : staff === 2 ? 'Left Hand' : `Staff ${staff}`;
+  const suffix = ` — ${label}`;
+  if (!track.name.endsWith(suffix)) return track.name;
+  const translatedLabel = staff === 1 || staff === 2 ? t(label) : t('Staff {staff}', { staff });
+  return `${track.name.slice(0, -label.length)}${translatedLabel}`;
+}
+
+// Translate known diagnostic envelopes while retaining paths and raw platform/library details.
+const pathErrors = [
+  'Background video is not a regular file: ',
+  'Background video file size is out of range: ',
+  'Missing background video: ',
+  'Cannot access background video: ',
+  'Missing asset file: ',
+  'Path escapes allowed root directory: ',
+  'Unknown export stream: ',
+];
+const nestedErrors = [
+  'Malformed MusicXML: ',
+  'Invalid or corrupted MXL archive: ',
+  'Invalid or corrupted MuseScore archive: ',
+  'Verovio failed to load MusicXML: ',
+  'Verovio failed to apply options: ',
+  'Could not export MusicXML from the MuseScore score: ',
+  'MuseScore could not export playback MIDI: ',
+  'MuseScore could not render playback audio: ',
+];
+
+export function localizeDiagnostic(message: string, context?: string): string {
+  if (locale === 'en') return message;
+  // Electron prepends an IPC channel and error type to failures crossing the bridge.
+  const detail = message.replace(/^Error invoking remote method 'fermata:[^']+': (?:Error: )?/, '');
+  const translated = t(detail);
+  if (translated !== detail) return translated;
+
+  const pathPrefix = pathErrors.find((prefix) => detail.startsWith(prefix));
+  if (pathPrefix) return t(`${pathPrefix}{path}`, { path: detail.slice(pathPrefix.length) });
+  const nestedPrefix = nestedErrors.find((prefix) => detail.startsWith(prefix));
+  if (nestedPrefix) return t(`${nestedPrefix}{detail}`, { detail: localizeDiagnostic(detail.slice(nestedPrefix.length)) });
+
+  const codec = /^Unsupported video codec (\S+) \(([^)]*)\) at (\d+x\d+) @ (\d+) fps$/.exec(detail);
+  if (codec) {
+    return t('Unsupported video codec {codec} ({profile}) at {resolution} @ {fps} fps', {
+      codec: codec[1]!, profile: codec[2]!, resolution: codec[3]!, fps: codec[4]!,
+    });
+  }
+  const textureSize = /^WebGPU adapter maxTextureDimension2D \((\d+)\) is below 4096 required for 4K rendering\.$/.exec(detail);
+  if (textureSize) {
+    return t('WebGPU adapter maxTextureDimension2D ({size}) is below 4096 required for 4K rendering.', { size: textureSize[1]! });
+  }
+  const unlinkedNotes = /^MuseScore MIDI could not be linked to (\d+) note\(s\); those notes use MusicXML dynamics and beat positions\.$/.exec(detail);
+  if (unlinkedNotes) {
+    return t('MuseScore MIDI could not be linked to {count} note(s); those notes use MusicXML dynamics and beat positions.', { count: unlinkedNotes[1]! });
+  }
+  const shortenedTies = /^MuseScore MIDI ended before (\d+) written tie\(s\); those notes use MusicXML release positions\.$/.exec(detail);
+  if (shortenedTies) {
+    return t('MuseScore MIDI ended before {count} written tie(s); those notes use MusicXML release positions.', { count: shortenedTies[1]! });
+  }
+
+  return context ? t('{context}: {detail}', { context: t(context), detail }) : detail;
+}
