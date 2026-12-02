@@ -62,9 +62,32 @@ export interface TimedParticleTrigger extends ParticleTrigger {
 }
 
 // The non-mixed entries are ordered to match the particle shader's style IDs.
-export const PARTICLE_STYLES = ['mixed', 'spark', 'bokeh', 'glint', 'mist', 'comet', 'ribbon'] as const;
+export const PARTICLE_STYLES = [
+  'mixed', 'spark', 'bokeh', 'glint', 'mist', 'comet', 'ribbon', 'cinder', 'firefly',
+] as const;
 type ParticleStyle = (typeof PARTICLE_STYLES)[number];
-const LIFE_MULTIPLIERS = [0.82, 1, 1, 1.2, 1.1, 1.35] as const;
+interface ParticleProfile {
+  spread: number;
+  speed: readonly [number, number];
+  life: number;
+  size: number;
+  sway: readonly [number, number];
+  frequency: readonly [number, number];
+  gravity: number;
+  attack: number;
+  emissive: number;
+}
+
+const PROFILES: readonly ParticleProfile[] = [
+  { spread: 0.31, speed: [1.45, 2.05], life: 0.82, size: 0.68, sway: [0.02, 0.075], frequency: [2.2, 4.3], gravity: 1, attack: 0.032, emissive: 2.2 }, // Spark
+  { spread: 0.29, speed: [0.33, 0.8], life: 1, size: 1, sway: [0.02, 0.075], frequency: [2.2, 4.3], gravity: 0.28, attack: 0.032, emissive: 1.85 }, // Bokeh
+  { spread: 0.29, speed: [0.78, 1.18], life: 1, size: 1, sway: [0.02, 0.075], frequency: [2.2, 4.3], gravity: 1, attack: 0.032, emissive: 1.85 }, // Glint
+  { spread: 0.29, speed: [0.16, 0.38], life: 1.2, size: 1.2, sway: [0.19, 0.36], frequency: [2.2, 4.3], gravity: 0.1, attack: 0.22, emissive: 1.15 }, // Mist
+  { spread: 0.22, speed: [1.2, 1.65], life: 1.1, size: 1, sway: [0.02, 0.075], frequency: [2.2, 4.3], gravity: 1, attack: 0.032, emissive: 1.85 }, // Comet
+  { spread: 0.14, speed: [0.78, 1.18], life: 1.35, size: 0.82, sway: [0.13, 0.25], frequency: [3.6, 5.4], gravity: 1, attack: 0.09, emissive: 2.5 }, // Ribbon
+  { spread: 0.39, speed: [0.8, 1.72], life: 0.9, size: 0.72, sway: [0.04, 0.15], frequency: [4.4, 7.5], gravity: 0.44, attack: 0.018, emissive: 2.35 }, // Cinder
+  { spread: 0.26, speed: [0.24, 0.65], life: 1.42, size: 1.05, sway: [0.17, 0.40], frequency: [2.9, 5.4], gravity: 0.13, attack: 0.16, emissive: 2.1 }, // Firefly
+];
 export const PARTICLE_FLOATS_PER_INSTANCE = 12;
 const RIBBON_STRIKE_CAP = 28;
 const RIBBON_HOLD_CAP = 8;
@@ -180,7 +203,7 @@ function hashTriggerSeed(baseSeed: number, trigger: TimedParticleTrigger): numbe
 export function getParticleMaxLifeSeconds(config: ParticleSimConfig): number {
   const index = PARTICLE_STYLES.indexOf(config.style) - 1;
   // Mist is the longest-lived particle in the original mixed effect.
-  return config.lifeSeconds[1] * LIFE_MULTIPLIERS[index < 0 ? 3 : index]!;
+  return config.lifeSeconds[1] * PROFILES[index < 0 ? 3 : index]!.life;
 }
 
 /**
@@ -330,20 +353,14 @@ export function evaluateDeterministicParticlesAt(
       const style = selectedStyle < 0
         ? (styleRoll < 0.38 ? 0 : styleRoll < 0.7 ? 1 : styleRoll < 0.85 ? 2 : 3)
         : selectedStyle;
-      const spread = style === 0 ? 0.31 : style === 4 ? 0.22 : style === 5 ? 0.14 : 0.29;
-      const angle = rng.nextRange(-Math.PI * (0.5 + spread), -Math.PI * (0.5 - spread));
-      const speedMul = style === 0 ? rng.nextRange(1.45, 2.05)
-        : style === 4 ? rng.nextRange(1.2, 1.65)
-          : style === 3 ? rng.nextRange(0.16, 0.38)
-            : style === 1 ? rng.nextRange(0.33, 0.8) : rng.nextRange(0.78, 1.18);
+      const profile = PROFILES[style]!;
+      const angle = rng.nextRange(-Math.PI * (0.5 + profile.spread), -Math.PI * (0.5 - profile.spread));
+      const speedMul = rng.nextRange(...profile.speed);
       const speed = rng.nextRange(...config.speed) * speedMul * impact;
-      const maxLife = rng.nextRange(...config.lifeSeconds) * LIFE_MULTIPLIERS[style]!;
-      const styleSize = style === 3 ? 1.2 : style === 0 ? 0.68 : style === 5 ? 0.82 : 1;
-      const size = rng.nextRange(...config.size) * (0.46 + impact * 0.54) * styleSize;
-      const swayAmp = style === 5 ? speed * rng.nextRange(0.13, 0.25)
-        : style === 3 ? speed * rng.nextRange(0.19, 0.36)
-          : speed * rng.nextRange(0.02, 0.075);
-      const swayFreq = style === 5 ? rng.nextRange(3.6, 5.4) : rng.nextRange(2.2, 4.3);
+      const maxLife = rng.nextRange(...config.lifeSeconds) * profile.life;
+      const size = rng.nextRange(...config.size) * (0.46 + impact * 0.54) * profile.size;
+      const swayAmp = speed * rng.nextRange(...profile.sway);
+      const swayFreq = rng.nextRange(...profile.frequency);
       const swayPhase = rng.nextRange(0, Math.PI * 2);
       const twinkleFreq = rng.nextRange(5.5, 13.0);
 
@@ -353,7 +370,7 @@ export function evaluateDeterministicParticlesAt(
 
       const vx0 = Math.cos(angle) * speed;
       const vy0 = Math.sin(angle) * speed;
-      const lift = style === 3 ? gravity * 0.10 : style === 1 ? gravity * 0.28 : gravity;
+      const lift = gravity * profile.gravity;
       const y = trigger.y + vy0 * travel +
         (invDamping ? lift * invDamping * (age - travel) : 0.5 * lift * age * age);
       const vy = vy0 * drag + lift * travel;
@@ -365,8 +382,16 @@ export function evaluateDeterministicParticlesAt(
       const envelope = style === 0
         ? smoothUnit((1 - progress) / 0.82) * Math.exp(-progress * 2.2)
         : smoothUnit((1 - progress) / (style === 5 ? 0.58 : 0.75));
-      const attack = smoothUnit(age / Math.min(maxLife * 0.35, style === 3 ? 0.22 : style === 5 ? 0.09 : 0.032));
-      const twinkle = style === 1 || style === 2 ? 0.66 + 0.34 * Math.sin(age * twinkleFreq + swayPhase) : 1;
+      const attack = smoothUnit(age / Math.min(maxLife * 0.35, profile.attack));
+      let twinkle = 1;
+      if (style === 1 || style === 2) {
+        twinkle = 0.66 + 0.34 * Math.sin(age * twinkleFreq + swayPhase);
+      } else if (style === 6) {
+        twinkle = (1 - progress) * (0.83 + 0.17 * Math.sin(age * twinkleFreq * 2 + swayPhase));
+      } else if (style === 7) {
+        // Each mote lights up at its own phase, without a shared flash across a chord.
+        twinkle = 0.08 + 0.92 * Math.pow(0.5 + 0.5 * Math.sin(age * twinkleFreq * 0.65 + swayPhase), 3);
+      }
       if (style === 5) {
         if (held) ++ribbonHolds;
         else ++ribbonStrikes;
@@ -382,7 +407,7 @@ export function evaluateDeterministicParticlesAt(
         size: style === 3 ? size * (0.65 + 0.8 * smoothUnit(progress)) : size,
         colorIndex: trigger.colorIndex,
         alpha: attack * envelope * (0.25 + 0.75 * Math.pow(velocityScale, 1.4)) * (held ? 0.68 : 1),
-        emissive: (style === 5 ? 2.5 : style === 0 ? 2.2 : style === 3 ? 1.15 : 1.85) * (0.52 + 0.48 * velocityScale),
+        emissive: profile.emissive * (0.52 + 0.48 * velocityScale),
         style,
         twinkle,
         ...(trigger.customColor ? { customColor: trigger.customColor } : {}),

@@ -61,8 +61,9 @@ export interface ScoreVisualConfig {
 }
 
 export const WATERFALL_NOTE_STYLES = ['flat', 'glossy', 'neon', 'capsule', 'outline'] as const;
-export const CONTACT_STYLES = ['soft', 'pulse', 'off'] as const;
-export const LIGHT_BAND_STYLES = ['glow', 'aurora', 'laser', 'off'] as const;
+export const HIT_LINE_BEAM_STYLES = ['steady', 'floating'] as const;
+export const CONTACT_STYLES = ['soft', 'pulse', 'shockwave', 'current', 'off'] as const;
+export const LIGHT_BAND_STYLES = ['glow', 'aurora', 'laser', 'streamline', 'off'] as const;
 
 export type WaterfallNoteStyle = (typeof WATERFALL_NOTE_STYLES)[number];
 
@@ -91,6 +92,9 @@ export interface WaterfallVisualConfig {
     colorHex: string;
     thicknessPx: number;
     glowIntensity: number;
+    beamStyle: (typeof HIT_LINE_BEAM_STYLES)[number];
+    beamSpeed: number;
+    beamLiftPx: number;
     contactStyle: (typeof CONTACT_STYLES)[number];
     contactIntensity: number;
     bandStyle: (typeof LIGHT_BAND_STYLES)[number];
@@ -250,6 +254,9 @@ export function createDefaultVisualPreset(): VisualPreset {
         colorHex: '#7ADAF5',
         thicknessPx: 1.5,
         glowIntensity: 0.75,
+        beamStyle: 'steady',
+        beamSpeed: 1,
+        beamLiftPx: 24,
         contactStyle: 'soft',
         contactIntensity: 1,
         bandStyle: 'glow',

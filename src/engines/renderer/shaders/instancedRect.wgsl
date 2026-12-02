@@ -1,7 +1,7 @@
 struct SceneUniforms {
   viewportSize: vec2f,
   logicalScale: f32,
-  _pad: f32,
+  hitLineEnabled: f32,
   waterfallClip: vec4f, // left, top, right, hit-line, clipped to the stage
 };
 
@@ -12,7 +12,8 @@ struct RectInstance {
   params: vec4f,       // cornerRadiusPx, emissiveBoost, glowSoftnessPx, borderHighlight
   // Kind: flat=0, whiteKey=1, blackKey=2, softRect=3, softContact=4, glowBand=5,
   // glossy=6, neon=7, capsule=8, outline=9, pulseContact=10, auroraBand=11, laserBand=12.
-  styleInfo: vec4f,    // styleKind, keypress/note radiance, strike/progress/phase, black-key flag
+  // shockwave=13, currentContact=14, streamlineBand=15.
+  styleInfo: vec4f,    // styleKind, keypress/note radiance, strike/progress/phase, black-key flag/current phase
 };
 
 @group(0) @binding(0) var<uniform> uScene: SceneUniforms;
@@ -74,7 +75,7 @@ fn sdRoundedBox(p: vec2f, b: vec2f, r: f32) -> f32 {
 @fragment
 fn fsMain(in: VsOut) -> @location(0) vec4f {
   let styleKind = u32(in.styleInfo.x + 0.5);
-  let isContact = styleKind == 4u || styleKind == 10u;
+  let isContact = styleKind == 4u || styleKind == 10u || styleKind == 13u || styleKind == 14u;
   if (isContact || styleKind == 5u || styleKind >= 7u) {
     let clip = uScene.waterfallClip;
     // Contact straddles the line; bands and stylized note halos stay above it.
@@ -91,6 +92,34 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     let edge = 1.0 - smoothstep(0.76, 1.0, max(dx, abs(p.y)));
     let needle = exp(-p.x * p.x * 8.5 - abs(p.y) * 19.0);
     let colored = in.colorTop.rgb;
+    if (styleKind == 13u) {
+      // A leading ring splits from a faint inner echo, with only a reflection below the line.
+      let radius = length(vec2f(p.x, p.y * 1.22));
+      let travel = 0.08 + 0.88 * (1.0 - pow(1.0 - progress, 2.0));
+      let front = (radius - travel) * 27.0;
+      let echo = (radius - travel * 0.69) * 15.0;
+      let reflectance = 1.0 - 0.81 * smoothstep(0.0, 0.20, p.y);
+      let ring = exp(-front * front);
+      let glow = exp(-front * front * 0.16) * 0.51 + exp(-echo * echo) * (0.37 * progress);
+      let flash = needle * (1.0 - smoothstep(0.0, 0.28, progress));
+      let hot = mix(colored, vec3f(1.0), 0.55);
+      let energy = (colored * glow + hot * ring * 0.79) * reflectance + hot * flash * 1.9;
+      return vec4f(energy * (edge * in.params.y), 1.0);
+    }
+    if (styleKind == 14u) {
+      // Contact-line energy runs outward in two strands, shrinking to the plane at the edges.
+      let wave = dx * 22.0 - in.styleInfo.w;
+      let amplitude = smoothstep(0.0, 0.22, dx) * (1.0 - dx);
+      let a = p.y - amplitude * sin(wave) * 0.31;
+      let b = p.y + amplitude * sin(wave + 1.55) * 0.43;
+      let strands = exp(-a * a * 130.0) * 0.72 + exp(-b * b * 94.0) * 0.46;
+      let mid = exp(-p.y * p.y * 8.0 - dx * dx * 2.8);
+      let glints = strands * (0.36 + 0.64 * pow(0.5 + 0.5 * cos(wave), 3.0));
+      let hot = mix(colored, vec3f(1.0), 0.55);
+      let energy = colored * (strands + mid * 0.46) + hot * (glints + 1.8 * needle * (1.0 - progress));
+      return vec4f(energy * (edge * in.params.y), 1.0);
+    }
+
     if (styleKind == 10u) {
       // A fast lateral wave stays on the contact plane; only a faint crest rises off it.
       let travel = 0.08 + 0.82 * (1.0 - (1.0 - progress) * (1.0 - progress));
@@ -114,14 +143,28 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     return vec4f(energy * (edge * in.params.y), 1.0);
   }
 
-  if (styleKind == 5u || styleKind == 11u || styleKind == 12u) {
+  if (styleKind == 5u || styleKind == 11u || styleKind == 12u || styleKind == 15u) {
     let p = in.localPx / max(in.halfSize, vec2f(1.0));
     let height = clamp(0.5 - 0.5 * p.y, 0.0, 1.0);
     let phase = in.styleInfo.z;
     let fade = (1.0 - smoothstep(0.57, 1.0, height)) * (1.0 - smoothstep(0.72, 1.0, abs(p.x)));
     var body: f32;
     var core: f32;
-    if (styleKind == 11u) {
+    if (styleKind == 15u) {
+      // Three rooted filaments curve apart with packets of light climbing each filament.
+      let fan = smoothstep(0.0, 0.85, height);
+      body = exp(-p.x * p.x * mix(15.0, 6.0, fan)) * 0.22;
+      core = 0.0;
+      for (var i = 0; i < 3; i++) {
+        let lane = f32(i);
+        let drift = sin(height * 9.0 - phase + lane * 2.094);
+        let cx = fan * ((lane - 1.0) * 0.38 + drift * 0.26) + sin(height * 5.3 - 2.0 * phase) * fan * 0.18;
+        let d = p.x - cx;
+        let packet = pow(0.5 + 0.5 * cos(height * 24.0 - 3.0 * phase + lane * 2.094), 4.0);
+        body += exp(-d * d * 42.0) * (0.19 + 0.18 * packet);
+        core += exp(-d * d * 210.0) * (0.12 + packet * 0.65);
+      }
+    } else if (styleKind == 11u) {
       // Phase travels away from the key; folds share the same root but separate higher up.
       let wave = phase * 2.0 - height * 9.2;
       let spread = sqrt(height);
@@ -192,6 +235,9 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     let activeRgb = in.colorTop.rgb;
     rgb = mix(rgb, activeRgb * (1.0 + emissive * 0.55), hitWash * 0.85);
     rgb += activeRgb * emissive * exp(-vT * 4.5) * 0.65;
+    if (uScene.hitLineEnabled > 0.0) {
+      rgb += beamReflection(in.pos.xy) * (0.43 + 0.57 * sideEdge);
+    }
 
     return vec4f(rgb, fillAlpha * in.colorTop.a);
   }
@@ -216,6 +262,9 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     let activeBoost = press * (0.45 + 0.55 * plateau) * (1.0 + emissive * 0.65);
     rgb = mix(rgb, glowColor * (1.0 + emissive * 0.65), clamp(activeBoost, 0.0, 0.96));
     rgb += glowColor * press * smoothstep(0.82, 0.98, vT) * 0.45;
+    if (uScene.hitLineEnabled > 0.0) {
+      rgb += beamReflection(in.pos.xy) * (0.29 + 0.35 * plateau);
+    }
 
     let finalRgb = mix(glowColor * (0.4 + emissive * 0.6), rgb, fillAlpha);
     return vec4f(finalRgb, alpha);

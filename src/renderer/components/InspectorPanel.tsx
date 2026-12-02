@@ -11,7 +11,7 @@ import {
   Waves,
 } from 'lucide-react';
 import { buildDefaultExportFileName } from '@core/model/filename';
-import { CONTACT_STYLES, LIGHT_BAND_STYLES, WATERFALL_NOTE_STYLES } from '@core/model/project';
+import { CONTACT_STYLES, HIT_LINE_BEAM_STYLES, LIGHT_BAND_STYLES, WATERFALL_NOTE_STYLES } from '@core/model/project';
 import { resolveCompositionTiming } from '@core/model/timing';
 import { PARTICLE_STYLES } from '@core/model/visualState';
 import { probeExactExportConfig, type ExactExportProbeResult } from '@engines/export/codecProbe';
@@ -1029,6 +1029,13 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               />
               {v.waterfall.hitLine.enabled && (
                 <>
+                  <ChoiceRow
+                    label={t('Beam style')}
+                    value={v.waterfall.hitLine.beamStyle}
+                    options={HIT_LINE_BEAM_STYLES}
+                    labels={{ steady: 'Steady beam', floating: 'Floating wave' }}
+                    onChange={(style) => updateProject((d) => { d.visual.waterfall.hitLine.beamStyle = style; })}
+                  />
                   <ColorRow
                     label={t('Hit line color')}
                     value={v.waterfall.hitLine.colorHex}
@@ -1050,6 +1057,28 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                       })
                     }
                   />
+                  {v.waterfall.hitLine.beamStyle !== 'steady' && (
+                    <>
+                      <SliderRow
+                        label={t('Beam animation speed')}
+                        value={v.waterfall.hitLine.beamSpeed}
+                        min={0}
+                        max={3}
+                        step={0.05}
+                        suffix="×"
+                        onChange={(val) => updateProject((d) => { d.visual.waterfall.hitLine.beamSpeed = val; })}
+                      />
+                      <SliderRow
+                        label={t('Beam halo spread')}
+                        value={v.waterfall.hitLine.beamLiftPx}
+                        min={0}
+                        max={48}
+                        step={1}
+                        suffix=" px"
+                        onChange={(val) => updateProject((d) => { d.visual.waterfall.hitLine.beamLiftPx = val; })}
+                      />
+                    </>
+                  )}
                 </>
               )}
             </Section>
@@ -1059,7 +1088,10 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 label={t('Contact response')}
                 value={v.waterfall.hitLine.contactStyle}
                 options={CONTACT_STYLES}
-                labels={{ soft: 'Soft flare', pulse: 'Expanding pulse', off: 'Off' }}
+                labels={{
+                  soft: 'Soft flare', pulse: 'Expanding pulse', shockwave: 'Shockwave',
+                  current: 'Contact current', off: 'Off',
+                }}
                 onChange={(style) => updateProject((d) => { d.visual.waterfall.hitLine.contactStyle = style; })}
               />
               {v.waterfall.hitLine.contactStyle !== 'off' && (
@@ -1076,7 +1108,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 label={t('Light band')}
                 value={v.waterfall.hitLine.bandStyle}
                 options={LIGHT_BAND_STYLES}
-                labels={{ glow: 'Glow', aurora: 'Aurora', laser: 'Laser', off: 'Off' }}
+                labels={{ glow: 'Glow', aurora: 'Aurora', laser: 'Laser', streamline: 'Streamlines', off: 'Off' }}
                 onChange={(style) => updateProject((d) => { d.visual.waterfall.hitLine.bandStyle = style; })}
               />
               {v.waterfall.hitLine.bandStyle !== 'off' && (
@@ -1187,7 +1219,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 options={PARTICLE_STYLES}
                 labels={{
                   mixed: 'Mixed', spark: 'Sparks', bokeh: 'Bokeh', glint: 'Glints',
-                  mist: 'Mist', comet: 'Comets', ribbon: 'Ribbons',
+                  mist: 'Mist', comet: 'Comets', ribbon: 'Ribbons', cinder: 'Cinders', firefly: 'Fireflies',
                 }}
                 onChange={(style) => updateProject((d) => { d.visual.particles.style = style; })}
               />

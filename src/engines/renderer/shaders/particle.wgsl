@@ -56,10 +56,17 @@ fn vsMain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) ->
       let extent = select(clamp(1.5 + logicalSpeed * 0.018, 1.6, 9.0),
                           clamp(4.0 + logicalSpeed * 0.02, 4.0, 10.0), kind == 4u);
       offset = dir * ((c.x - 0.66) * extent) + ortho * (c.y * select(0.92, 1.28, kind == 4u));
+    } else if (kind == 6u) {
+      let dir = select(vec2f(0.0, -1.0), vel / max(speed, 0.0001), speed > 0.0001);
+      let ortho = vec2f(-dir.y, dir.x);
+      let extent = clamp(1.25 + logicalSpeed * 0.006, 1.3, 3.1);
+      offset = dir * ((c.x - 0.23) * extent) + ortho * c.y;
     } else if (kind == 3u) {
       offset = c * vec2f(3.9, 2.85);
     } else if (kind == 2u) {
       offset = c * 1.65;
+    } else if (kind == 7u) {
+      offset = c * vec2f(2.4, 1.85);
     } else {
       offset = c * 1.45;
     }
@@ -106,6 +113,17 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     return vec4f(color * ((1.00 + 1.2 * pin) * in.emissive), shape * opacity);
   }
 
+  if (kind == 6u) {
+    // Compact angular fragments rather than spark streaks; the hot core cools into the track hue.
+    let q = x - 0.23;
+    let shard = 1.0 - smoothstep(0.82, 1.08, abs(q) * 2.6 + abs(y + q * 0.22) * 2.1);
+    let aura = exp(-q * q * 10.0 - y * y * 4.4) * (1.0 - smoothstep(0.65, 1.0, max(abs(x), abs(y))));
+    let heat = in.twinkle;
+    let warm = mix(tint, vec3f(1.0, 0.33, 0.065), 0.39);
+    let color = mix(tint, mix(warm, vec3f(1.0, 0.91, 0.74), shard * 0.7), heat);
+    return vec4f(color * in.emissive, opacity * (shard * 0.78 + aura * 0.22) * (0.31 + 0.69 * heat));
+  }
+
   let r2 = dot(in.localUv, in.localUv);
   if (r2 >= 1.0) {
     discard;
@@ -122,6 +140,13 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     let pin = exp(-r2 * 18.0);
     let glint = min(1.0, (0.57 * spikes + 0.5 * pin) * in.twinkle);
     return vec4f(mix(tint, vec3f(1.0), pin * 0.50) * in.emissive, opacity * glint * edge);
+  }
+  if (kind == 7u) {
+    let halo = exp(-r2 * 3.6);
+    let seed = exp(-x * x * 75.0 - y * y * 39.0);
+    let pulse = in.twinkle;
+    return vec4f(mix(tint, vec3f(1.0), seed * 0.66) * in.emissive,
+                 opacity * pulse * (halo * 0.35 + seed * 0.65) * edge);
   }
 
   let pin = exp(-r2 * 41.0);

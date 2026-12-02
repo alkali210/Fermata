@@ -2,6 +2,7 @@ import {
   createDefaultProjectDocument,
   createDefaultVisualPreset,
   CONTACT_STYLES,
+  HIT_LINE_BEAM_STYLES,
   LIGHT_BAND_STYLES,
   SCHEMA_VERSION,
   WATERFALL_NOTE_STYLES,
@@ -424,6 +425,20 @@ function validateVisualPresetObject(parsed: Record<string, unknown>, pathPrefix:
                       d.waterfall.hitLine.glowIntensity,
                       (v, p) => expectNumber(v, p, { min: 0 }),
                       hp,
+                    ),
+                    beamStyle: readOptionalField(
+                      hObj, 'beamStyle', d.waterfall.hitLine.beamStyle,
+                      (v, p) => v === 'braided' || v === 'prismatic'
+                        ? 'floating' : expectChoice(v, p, HIT_LINE_BEAM_STYLES),
+                      hp,
+                    ),
+                    beamSpeed: readOptionalField(
+                      hObj, 'beamSpeed', d.waterfall.hitLine.beamSpeed,
+                      (v, p) => expectNumber(v, p, { min: 0, max: 3 }), hp,
+                    ),
+                    beamLiftPx: readOptionalField(
+                      hObj, 'beamLiftPx', d.waterfall.hitLine.beamLiftPx,
+                      (v, p) => expectNumber(v, p, { min: 0, max: 48 }), hp,
                     ),
                     contactStyle: readOptionalField(
                       hObj, 'contactStyle', d.waterfall.hitLine.contactStyle,

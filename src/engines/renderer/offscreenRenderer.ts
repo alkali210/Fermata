@@ -14,6 +14,7 @@ import type { ScoreFollowState } from '@engines/score/scoreFollower';
 import type { WebGpuDeviceContext } from './webgpuContext';
 import backgroundWgsl from './shaders/background.wgsl?raw';
 import bgBlurWgsl from './shaders/bgBlur.wgsl?raw';
+import beamLightWgsl from './shaders/beamLight.wgsl?raw';
 import instancedRectWgsl from './shaders/instancedRect.wgsl?raw';
 import hitLineWgsl from './shaders/hitLine.wgsl?raw';
 import particleWgsl from './shaders/particle.wgsl?raw';
@@ -23,17 +24,21 @@ import bloomWgsl from './shaders/bloom.wgsl?raw';
 const MAX_RECT_INSTANCES = 4096;
 const RECT_FLOATS_PER_INSTANCE = 20; // 80 bytes
 const MAX_PARTICLE_INSTANCES = 4096;
+const BEAM_SAMPLE_COUNT = 256; // Matches beamLight.wgsl.
+const BEAM_HEADER_FLOATS = 16;
+const BEAM_FALLOFF_EDGE = Math.exp(-4.5);
 
 const BLACK_KEY_SEMITONES = new Set([1, 3, 6, 8, 10]);
 const CONTACT_PULSE_MICROS = 280_000;
+const CONTACT_SHOCKWAVE_MICROS = 420_000;
 const NOTE_STYLE_KIND = {
   flat: 0, glossy: 6, neon: 7, capsule: 8, outline: 9,
 } satisfies Record<VisualPreset['waterfall']['noteStyle'], number>;
 const CONTACT_STYLE_KIND = {
-  off: 0, soft: 4, pulse: 10,
+  off: 0, soft: 4, pulse: 10, shockwave: 13, current: 14,
 } satisfies Record<VisualPreset['waterfall']['hitLine']['contactStyle'], number>;
 const BAND_STYLE_KIND = {
-  off: 0, glow: 5, aurora: 11, laser: 12,
+  off: 0, glow: 5, aurora: 11, laser: 12, streamline: 15,
 } satisfies Record<VisualPreset['waterfall']['hitLine']['bandStyle'], number>;
 
 function noteVelocityScale(velocity: number, responsive: boolean): number {
@@ -183,7 +188,7 @@ export class WebGpuOffscreenRenderer {
   private readonly rectStaging = new Float32Array(MAX_RECT_INSTANCES * RECT_FLOATS_PER_INSTANCE);
   private readonly particleStaging = new Float32Array(MAX_PARTICLE_INSTANCES * PARTICLE_FLOATS_PER_INSTANCE);
 
-  private readonly hitUniformData = new Float32Array(12);
+  private readonly hitUniformData = new Float32Array(BEAM_HEADER_FLOATS + BEAM_SAMPLE_COUNT * 4);
   private readonly scoreUniformData = new ArrayBuffer(384);
   private readonly scoreUniformF32 = new Float32Array(this.scoreUniformData);
   private readonly scoreUniformU32 = new Uint32Array(this.scoreUniformData);
@@ -207,7 +212,7 @@ export class WebGpuOffscreenRenderer {
   private cachedKeyByPitch = new Map<number, KeyGeometry>();
   private readonly activeNoteByPitch = new Array<PerformanceNoteEvent | undefined>(128);
   private readonly releasedNoteByPitch = new Array<PerformanceNoteEvent | undefined>(128);
-  private readonly pulseNoteByPitch = new Array<PerformanceNoteEvent | undefined>(128);
+  private readonly strikeNoteByPitch = new Array<PerformanceNoteEvent | undefined>(128);
   private readonly releaseGlowByPitch = new Float32Array(128);
 
   constructor(
@@ -291,7 +296,7 @@ export class WebGpuOffscreenRenderer {
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
     this.hitLineUniformBuf = this.device.createBuffer({
-      size: 48,
+      size: this.hitUniformData.byteLength,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.particleStorageBuf = this.device.createBuffer({
@@ -340,13 +345,14 @@ export class WebGpuOffscreenRenderer {
       entries: [
         { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
         { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       ],
     });
     const scenePipelineLayout = this.device.createPipelineLayout({
       bindGroupLayouts: [sceneBindGroupLayout],
     });
 
-    const rectMod = this.device.createShaderModule({ code: instancedRectWgsl });
+    const rectMod = this.device.createShaderModule({ code: `${beamLightWgsl}\n${instancedRectWgsl}` });
     this.rectPipeline = this.device.createRenderPipeline({
       layout: scenePipelineLayout,
       vertex: { module: rectMod, entryPoint: 'vsMain' },
@@ -369,7 +375,7 @@ export class WebGpuOffscreenRenderer {
       primitive: { topology: 'triangle-list' },
     });
 
-    const hitMod = this.device.createShaderModule({ code: hitLineWgsl });
+    const hitMod = this.device.createShaderModule({ code: `${beamLightWgsl}\n${hitLineWgsl}` });
     this.hitLinePipeline = this.device.createRenderPipeline({
       layout: 'auto',
       vertex: { module: hitMod, entryPoint: 'vsMain' },
@@ -464,11 +470,12 @@ export class WebGpuOffscreenRenderer {
       entries: [
         { binding: 0, resource: { buffer: this.sceneUniformBuf } },
         { binding: 1, resource: { buffer: this.rectStorageBuf } },
+        { binding: 2, resource: { buffer: this.hitLineUniformBuf } },
       ],
     });
     this.hitLineBindGroup = this.device.createBindGroup({
       layout: this.hitLinePipeline.getBindGroupLayout(0),
-      entries: [{ binding: 0, resource: { buffer: this.hitLineUniformBuf } }],
+      entries: [{ binding: 2, resource: { buffer: this.hitLineUniformBuf } }],
     });
     this.particleBindGroup = this.device.createBindGroup({
       layout: this.particlePipeline.getBindGroupLayout(0),
@@ -769,6 +776,9 @@ export class WebGpuOffscreenRenderer {
     const kbdTop = H - pad - kbdH + visual.layout.keyboard.offsetYRatio * innerH;
     const waterfallBottom = Math.max(waterfallTop + 10 * uiScale, kbdTop);
     const waterfallH = waterfallBottom - waterfallTop;
+    const waterfallVisible = visual.layout.waterfall.visible;
+    const { hitLine, velocityResponsive, releaseDecaySeconds: decaySec } = visual.waterfall;
+    const drawHitLine = waterfallVisible && hitLine.enabled && hitLine.glowIntensity > 0;
 
     // 2. Background uniforms
     this.bgUniformF32[0] = W;
@@ -811,6 +821,7 @@ export class WebGpuOffscreenRenderer {
     this.sceneUniformData[0] = W;
     this.sceneUniformData[1] = H;
     this.sceneUniformData[2] = uiScale;
+    this.sceneUniformData[3] = Number(drawHitLine);
     this.sceneUniformData[4] = pad;
     this.sceneUniformData[5] = Math.max(pad, waterfallTop);
     this.sceneUniformData[6] = W - pad;
@@ -924,13 +935,10 @@ export class WebGpuOffscreenRenderer {
     const maxMidi = visual.waterfall.keyboard.maxMidiPitch;
     this.ensureKeyGeometry(minMidi, maxMidi);
 
-    const { hitLine, velocityResponsive, releaseDecaySeconds: decaySec } = visual.waterfall;
-    const waterfallVisible = visual.layout.waterfall.visible;
     const keyboardVisible = visual.layout.keyboard.visible && kbdH > 2;
     const contactCenterY = Math.min(waterfallBottom, H - pad - 0.5);
     const kbdOpacity = visual.waterfall.keyboard.opacity;
     const drawKeys = keyboardVisible && kbdOpacity > 0.001;
-    const drawHitLine = waterfallVisible && hitLine.enabled && hitLine.glowIntensity > 0;
     const contactKind =
       waterfallVisible && hitLine.contactIntensity > 0
         ? CONTACT_STYLE_KIND[hitLine.contactStyle]
@@ -939,24 +947,26 @@ export class WebGpuOffscreenRenderer {
       waterfallVisible && hitLine.bandIntensity > 0
         ? BAND_STYLE_KIND[hitLine.bandStyle]
         : 0;
-    const needsHeldResponse = drawKeys || contactKind === CONTACT_STYLE_KIND.soft || bandKind !== 0;
-    const hasPulse = contactKind === CONTACT_STYLE_KIND.pulse;
+    const shockwave = contactKind === CONTACT_STYLE_KIND.shockwave;
+    const current = contactKind === CONTACT_STYLE_KIND.current;
+    const strikeDurationMicros = shockwave ? CONTACT_SHOCKWAVE_MICROS
+      : contactKind === CONTACT_STYLE_KIND.pulse ? CONTACT_PULSE_MICROS : 0;
+    const needsHeldResponse = drawKeys || drawHitLine || contactKind === CONTACT_STYLE_KIND.soft || current || bandKind !== 0;
     const releaseLookbackMicros =
       needsHeldResponse && decaySec > 0 ? Math.ceil(decaySec * 6 * 1_000_000) : 0;
     const releaseWindowStart = perfMicros - releaseLookbackMicros;
-    const pulseWindowStart = perfMicros - CONTACT_PULSE_MICROS;
-    const { activeNoteByPitch, releasedNoteByPitch, pulseNoteByPitch, releaseGlowByPitch } = this;
+    const strikeWindowStart = perfMicros - strikeDurationMicros;
+    const { activeNoteByPitch, releasedNoteByPitch, strikeNoteByPitch, releaseGlowByPitch } = this;
     activeNoteByPitch.fill(undefined);
     releasedNoteByPitch.fill(undefined);
-    pulseNoteByPitch.fill(undefined);
+    if (strikeDurationMicros) strikeNoteByPitch.fill(undefined);
     releaseGlowByPitch.fill(0);
-    if (needsHeldResponse || hasPulse) {
-      const responseWindowStart = hasPulse ? Math.min(releaseWindowStart, pulseWindowStart) : releaseWindowStart;
-      for (const note of getNotesInWindow(timeline, responseWindowStart, perfMicros)) {
+    if (needsHeldResponse || strikeDurationMicros) {
+      for (const note of getNotesInWindow(timeline, Math.min(releaseWindowStart, strikeWindowStart), perfMicros)) {
         const pitch = note.midiPitch;
         if (!visibleTracks.has(note.trackId) || !this.cachedKeyByPitch.has(pitch)) continue;
         // The window is onset-sorted. The newest strike wins when two notes share a lane.
-        if (hasPulse && note.startMicros > pulseWindowStart) pulseNoteByPitch[pitch] = note;
+        if (strikeDurationMicros && note.startMicros > strikeWindowStart) strikeNoteByPitch[pitch] = note;
         if (!needsHeldResponse) continue;
         if (note.endMicros > perfMicros) {
           activeNoteByPitch[pitch] = note;
@@ -1079,9 +1089,9 @@ export class WebGpuOffscreenRenderer {
         const kx = pad + k.xNorm * innerW + keyPad;
         const kw = Math.max(2 * uiScale, k.wNorm * innerW - keyPad * 2);
         const activeNote = activeNoteByPitch[k.midiPitch];
-        const activeCol = activeNote && trackColorMap.get(activeNote.trackId);
+        const litNote = activeNote ?? releasedNoteByPitch[k.midiPitch];
         const glow = releaseGlowByPitch[k.midiPitch] ?? 0;
-        const press = activeCol ? 1.0 : glow * 0.72;
+        const press = activeNote ? 1 : glow * 0.72;
         const pressOffsetY = press * 2.0 * uiScale;
         const kh = kbdH - pressOffsetY;
 
@@ -1094,8 +1104,8 @@ export class WebGpuOffscreenRenderer {
         ];
         let emissive = pedalVal * 0.04;
 
-        if (activeCol || glow > 0.02) {
-          const hitCol = activeCol ?? [0.22, 0.74, 0.97, 1];
+        if (litNote && (activeNote || glow > 0.02)) {
+          const hitCol = trackColorMap.get(litNote.trackId)!;
           topC = [
             topC[0] * (1 - press * 0.88) + hitCol[0] * press * 0.88,
             topC[1] * (1 - press * 0.88) + hitCol[1] * press * 0.88,
@@ -1160,9 +1170,9 @@ export class WebGpuOffscreenRenderer {
         const kx = pad + k.xNorm * innerW;
         const kw = Math.max(2 * uiScale, k.wNorm * innerW);
         const activeNote = activeNoteByPitch[k.midiPitch];
-        const activeCol = activeNote && trackColorMap.get(activeNote.trackId);
+        const litNote = activeNote ?? releasedNoteByPitch[k.midiPitch];
         const glow = releaseGlowByPitch[k.midiPitch] ?? 0;
-        const press = activeCol ? 1.0 : glow * 0.72;
+        const press = activeNote ? 1 : glow * 0.72;
         const pressOffsetY = press * 1.5 * uiScale;
         const kh = kbdH * 0.62;
 
@@ -1170,8 +1180,8 @@ export class WebGpuOffscreenRenderer {
         let botC = blackBase;
         let emissive = pedalVal * 0.04;
 
-        if (activeCol || glow > 0.02) {
-          const hitCol = activeCol ?? [0.22, 0.74, 0.97, 1];
+        if (litNote && (activeNote || glow > 0.02)) {
+          const hitCol = trackColorMap.get(litNote.trackId)!;
           topC = [
             topC[0] * (1 - press) + hitCol[0] * press,
             topC[1] * (1 - press) + hitCol[1] * press,
@@ -1235,22 +1245,28 @@ export class WebGpuOffscreenRenderer {
         const glow = releaseGlowByPitch[pitch] ?? 0;
         const heldGain = heldNote ? 1 : glow * 0.72;
         const sustainedNote = heldNote ?? (glow > 0.02 ? releasedNoteByPitch[pitch] : undefined);
-        const contactNote = hasPulse ? pulseNoteByPitch[pitch] : sustainedNote;
+        const contactNote = strikeDurationMicros ? strikeNoteByPitch[pitch] : sustainedNote;
         if (!contactNote && !sustainedNote) continue;
         const cx = pad + (key.xNorm + key.wNorm * 0.5) * innerW;
         const w = Math.max(2 * uiScale, key.wNorm * innerW - (key.isBlack ? 0 : 2 * uiScale));
         if (contactKind !== 0 && contactNote) {
           const col = trackColorMap.get(contactNote.trackId)!;
           const ageSec = (perfMicros - contactNote.startMicros) / 1_000_000;
-          const strikeAge = Math.min(1, ageSec * 7.5);
-          const progress = hasPulse ? ageSec / (CONTACT_PULSE_MICROS / 1_000_000) : strikeAge;
-          const gain = hasPulse ? Math.pow(1 - progress, 1.55) : heldGain * (0.26 + 0.9 * Math.exp(-ageSec * 17));
+          const progress = strikeDurationMicros
+            ? (perfMicros - contactNote.startMicros) / strikeDurationMicros
+            : Math.min(1, ageSec * 7.5);
+          const gain = strikeDurationMicros
+            ? Math.pow(1 - progress, shockwave ? 1.15 : 1.55)
+            : heldGain * (0.26 + 0.9 * Math.exp(-ageSec * 17));
           const intensity = gain * noteVelocityScale(contactNote.velocity, velocityResponsive) * hitLine.contactIntensity;
-          const flareW = hasPulse ? Math.max(155 * uiScale, w * 5.6) : Math.max(62 * uiScale, w * 2.7);
-          const flareH = hasPulse ? Math.max(48 * uiScale, w * 1.8) : Math.max(45 * uiScale, w * 1.5);
+          const flareW = current ? Math.max(170 * uiScale, w * 6.5) : shockwave ? Math.max(190 * uiScale, w * 6.4)
+            : strikeDurationMicros ? Math.max(155 * uiScale, w * 5.6) : Math.max(62 * uiScale, w * 2.7);
+          const flareH = current ? 25 * uiScale : shockwave ? Math.max(96 * uiScale, w * 2.6)
+            : strikeDurationMicros ? Math.max(48 * uiScale, w * 1.8) : Math.max(45 * uiScale, w * 1.5);
+          const phase = current ? (ageSec * 12.5 + pitch * 0.73) % (2 * Math.PI) : 0;
           this.writeRectInstance(
             rectCount++, cx - flareW * 0.5, contactCenterY - flareH * 0.5, flareW, flareH,
-            col, col, 0, intensity, 1, 0, contactKind, 0, progress,
+            col, col, 0, intensity, 1, 0, contactKind, 0, progress, phase,
           );
         }
 
@@ -1261,9 +1277,9 @@ export class WebGpuOffscreenRenderer {
           const bandH = maxBandH * rise * (heldNote ? 1 : 0.7 + glow * 0.3);
           const intensity = heldGain * noteVelocityScale(sustainedNote.velocity, velocityResponsive) *
             hitLine.bandIntensity;
-          const bandW = bandKind === BAND_STYLE_KIND.aurora
-            ? Math.max(48 * uiScale, w * 2.85)
-            : Math.max(26 * uiScale, w * 2.25);
+          const bandW = bandKind === BAND_STYLE_KIND.streamline ? Math.max(72 * uiScale, w * 3.6)
+            : bandKind === BAND_STYLE_KIND.aurora ? Math.max(48 * uiScale, w * 2.85)
+              : Math.max(26 * uiScale, w * 2.25);
           const phase = ((perfMicros - sustainedNote.startMicros) * 5.3e-6 + pitch * 0.73) % (2 * Math.PI);
           this.writeRectInstance(
             rectCount++, cx - bandW * 0.5, waterfallBottom - bandH, bandW, bandH,
@@ -1409,7 +1425,7 @@ export class WebGpuOffscreenRenderer {
       }
     }
 
-    // 7. Hit line uniforms
+    // 7. One horizontal HDR light field feeds both the edge and the key surfaces.
     if (drawHitLine) {
       this.hitUniformData[0] = W;
       this.hitUniformData[1] = H;
@@ -1420,6 +1436,40 @@ export class WebGpuOffscreenRenderer {
       this.hitUniformData[9] = uiScale;
       this.hitUniformData[10] = pad;
       this.hitUniformData[11] = W - pad;
+      const floatingBeam = hitLine.beamStyle === 'floating';
+      this.hitUniformData[12] = Number(floatingBeam);
+      // A bounded phase preserves precision on long timelines; all harmonics wrap together.
+      this.hitUniformData[13] = floatingBeam
+        ? ((compositionMicros * hitLine.beamSpeed / 4_000_000) % 1) * 2 * Math.PI : 0;
+      this.hitUniformData[14] = floatingBeam ? hitLine.beamLiftPx * uiScale : 0;
+      this.hitUniformData[15] = Math.max(pad, waterfallTop);
+      const field = this.hitUniformData;
+      field.fill(0, BEAM_HEADER_FLOATS);
+      const lastSample = BEAM_SAMPLE_COUNT - 1;
+      for (const key of this.cachedKeys) {
+        const pitch = key.midiPitch;
+        const held = activeNoteByPitch[pitch];
+        const note = held ?? releasedNoteByPitch[pitch];
+        if (!note) continue;
+
+        const ageSec = (perfMicros - note.startMicros) / 1_000_000;
+        const envelope = held ? 0.38 + 1.36 * Math.exp(-ageSec * 12) : releaseGlowByPitch[pitch]! * 0.38;
+        const gain = envelope * noteVelocityScale(note.velocity, velocityResponsive);
+        const color = trackColorMap.get(note.trackId)!;
+        const center = (key.xNorm + key.wNorm * 0.5) * lastSample;
+        const sigma = Math.max(43 * uiScale / innerW, key.wNorm * 1.55) * lastSample;
+        const from = Math.max(0, Math.ceil(center - sigma * 3));
+        const to = Math.min(lastSample, Math.floor(center + sigma * 3));
+        for (let sample = from; sample <= to; sample++) {
+          const d = (sample - center) / sigma;
+          const weight = gain * (Math.exp(-0.5 * d * d) - BEAM_FALLOFF_EDGE);
+          const o = BEAM_HEADER_FLOATS + sample * 4;
+          field[o] = field[o]! + color[0] * weight;
+          field[o + 1] = field[o + 1]! + color[1] * weight;
+          field[o + 2] = field[o + 2]! + color[2] * weight;
+          field[o + 3] = field[o + 3]! + weight;
+        }
+      }
       this.device.queue.writeBuffer(this.hitLineUniformBuf, 0, this.hitUniformData);
     }
 

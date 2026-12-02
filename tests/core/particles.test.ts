@@ -79,6 +79,7 @@ describe('seeded particles', () => {
 
   it.each([
     ['spark', 0], ['bokeh', 1], ['glint', 2], ['mist', 3], ['comet', 4], ['ribbon', 5],
+    ['cinder', 6], ['firefly', 7],
   ] as const)('emits only the selected %s shape even with simultaneous strikes', (style, shaderId) => {
     const config = { ...createDefaultVisualPreset().particles, style };
     const timed = triggers.map((trigger, triggerSeed) => ({ ...trigger, triggerSeed, timeSec: 1 }));
@@ -96,6 +97,20 @@ describe('seeded particles', () => {
     const timed = [{ ...triggers[0]!, triggerSeed: 0, timeSec: 0 }];
     expect(evaluateDeterministicParticlesAt(timed, 1.2, 42, config)[0]?.alpha).toBeGreaterThan(0);
     expect(evaluateDeterministicParticlesAt(timed, 1.35, 42, config)).toEqual([]);
+  });
+
+  it('keeps held fireflies within their own lifetime window without losing the last pulse', () => {
+    const config = {
+      ...createDefaultVisualPreset().particles,
+      style: 'firefly' as const,
+      lifeSeconds: [1, 1] as const,
+    };
+    const trigger = { ...triggers[0]!, triggerSeed: 31, timeSec: 1, densityScale: 0.4 };
+    expect(evaluateDeterministicParticlesAt([trigger], 0.99, 42, config)).toEqual([]);
+    const [mote] = evaluateDeterministicParticlesAt([trigger], 2.24, 42, config);
+    expect(mote?.alpha).toBeGreaterThan(0);
+    expect(mote?.y).toBeLessThan(trigger.y);
+    expect(evaluateDeterministicParticlesAt([trigger], 2.43, 42, config)).toEqual([]);
   });
 
   it('keeps ribbon trajectories finite and ballistic when damping is zero', () => {

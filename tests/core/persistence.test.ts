@@ -19,13 +19,16 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     doc.visual.bloom.intensity = 1.15;
     doc.visual.waterfall.noteStyle = 'neon';
     Object.assign(doc.visual.waterfall.hitLine, {
-      contactStyle: 'pulse',
+      beamStyle: 'floating',
+      beamSpeed: 1.6,
+      beamLiftPx: 32,
+      contactStyle: 'shockwave',
       contactIntensity: 0.4,
-      bandStyle: 'aurora',
+      bandStyle: 'streamline',
       bandIntensity: 2.3,
       bandHeightPx: 200,
     });
-    doc.visual.particles.style = 'ribbon';
+    doc.visual.particles.style = 'cinder';
     doc.visual.particles.streamStrength = 0;
     doc.visual.waterfall.keyboard.whiteKeyColorHex = '#DCE6F8';
     doc.visual.waterfall.keyboard.blackKeyColorHex = '#241B35';
@@ -65,6 +68,34 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     expect(restoredPreset.score.backplate.enabled).toBe(true);
     expect(restoredPreset.waterfall).toEqual(preset.waterfall);
     expect(restoredPreset.particles).toEqual(preset.particles);
+  });
+
+  it('reopens a standalone preset for quiet performances with a contact current and fireflies', () => {
+    const preset = createDefaultVisualPreset();
+    preset.waterfall.hitLine.contactStyle = 'current';
+    preset.particles.style = 'firefly';
+    const reopened = parseVisualPreset(serializeVisualPreset(preset));
+    expect(reopened.waterfall.hitLine.contactStyle).toBe('current');
+    expect(reopened.particles.style).toBe('firefly');
+  });
+
+  it('preserves zero animation speed and halo spread for a frozen hit line', () => {
+    const preset = createDefaultVisualPreset();
+    Object.assign(preset.waterfall.hitLine, { beamStyle: 'floating', beamSpeed: 0, beamLiftPx: 0 });
+    const restored = parseVisualPreset(serializeVisualPreset(preset));
+    expect(restored.waterfall.hitLine).toMatchObject({ beamStyle: 'floating', beamSpeed: 0, beamLiftPx: 0 });
+  });
+
+  it.each(['braided', 'prismatic'])('opens a saved %s beam as a floating wave', (beamStyle) => {
+    const visual = {
+      schemaVersion: SCHEMA_VERSION,
+      waterfall: { hitLine: { beamStyle, beamSpeed: 1.6, beamLiftPx: 30 } },
+    };
+    const preset = parseVisualPreset(JSON.stringify(visual));
+    const project = parseProjectDocument(JSON.stringify({ schemaVersion: SCHEMA_VERSION, visual }));
+    const expected = { beamStyle: 'floating', beamSpeed: 1.6, beamLiftPx: 30 };
+    expect(preset.waterfall.hitLine).toMatchObject(expected);
+    expect(project.visual.waterfall.hitLine).toMatchObject(expected);
   });
 
   it('round-trips video backgrounds as linked assets in projects and presets', () => {
@@ -122,6 +153,7 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     expect(legacyPreset.waterfall.noteStyle).toBe('glossy');
     expect(legacyPreset.waterfall.hitLine).toMatchObject({
       enabled: false, glowIntensity: 1.5, contactStyle: 'soft', bandStyle: 'glow',
+      beamStyle: 'steady',
       contactIntensity: 1, bandIntensity: 1, bandHeightPx: 115,
     });
     expect(legacyPreset.particles).toMatchObject({
@@ -221,6 +253,9 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
   });
 
   it.each([
+    [{ waterfall: { hitLine: { beamStyle: 'invalid' } } }, 'beamStyle'],
+    [{ waterfall: { hitLine: { beamSpeed: -0.05 } } }, 'beamSpeed'],
+    [{ waterfall: { hitLine: { beamLiftPx: 49 } } }, 'beamLiftPx'],
     [{ waterfall: { hitLine: { contactStyle: 'invalid' } } }, 'contactStyle'],
     [{ waterfall: { hitLine: { bandStyle: 'invalid' } } }, 'bandStyle'],
     [{ waterfall: { hitLine: { contactIntensity: -1 } } }, 'contactIntensity'],
