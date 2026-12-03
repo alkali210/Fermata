@@ -9,17 +9,21 @@ function browserLocale(): AppLocale {
 
 function applyLocale(nextLocale: AppLocale): void {
   locale = nextLocale;
-  document.documentElement.lang = locale;
+  if (typeof document !== 'undefined') {
+    document.documentElement.lang = locale;
+  }
 }
 
 export async function initializeLocale(): Promise<LocalePreference> {
-  const settings = await window.fermata?.getLocaleSettings?.().catch(() => undefined);
+  const settings = typeof window !== 'undefined'
+    ? await window.fermata?.getLocaleSettings?.().catch(() => undefined)
+    : undefined;
   applyLocale(settings?.locale ?? browserLocale());
   return settings?.preference ?? 'system';
 }
 
 export async function setLocalePreference(preference: LocalePreference): Promise<void> {
-  const effective = window.fermata?.setLocalePreference
+  const effective = typeof window !== 'undefined' && window.fermata?.setLocalePreference
     ? await window.fermata.setLocalePreference(preference)
     : preference === 'system' ? browserLocale() : preference;
   applyLocale(effective);
@@ -63,9 +67,18 @@ const nestedErrors = [
 ];
 
 export function localizeDiagnostic(message: string, context?: string): string {
-  if (locale === 'en') return message;
   // Electron prepends an IPC channel and error type to failures crossing the bridge.
   const detail = message.replace(/^Error invoking remote method 'fermata:[^']+': (?:Error: )?/, '');
+  const bgVideo = /^Could not (open|decode) background video "([^"]+)": ([\s\S]+)$/.exec(detail);
+  if (bgVideo) {
+    const action = bgVideo[1] === 'decode' ? 'decode' : 'open';
+    const template =
+      action === 'decode'
+        ? 'Could not decode background video "{path}": {detail}'
+        : 'Could not open background video "{path}": {detail}';
+    return t(template, { path: bgVideo[2]!, detail: localizeDiagnostic(bgVideo[3]!) });
+  }
+  if (locale === 'en') return detail;
   const translated = t(detail);
   if (translated !== detail) return translated;
 

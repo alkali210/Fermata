@@ -134,6 +134,23 @@ describe('background video clock', () => {
     }
   });
 
+  it('holds the first decodable frame instead of flashing null when its timestamp lags track origin', async () => {
+    const first = frame(0.06);
+    const second = frame(0.14);
+    useTrack(0, 0.2, [first, second]);
+    const video = await openBackgroundVideo(selectedPath, bridge);
+    try {
+      expect(await video.frameAt(0)).toBe(first.canvas);
+      expect(await video.frameAt(30_000)).toBe(first.canvas);
+      expect(await video.frameAt(60_000)).toBe(first.canvas);
+      expect(await video.frameAt(140_000)).toBe(second.canvas);
+      // Loop wraparound should also hold the first decodable frame rather than returning null.
+      expect(await video.frameAt(200_000)).toBe(first.canvas);
+    } finally {
+      video.dispose();
+    }
+  });
+
   it('reports an undecodable selected video instead of returning the fallback frame', async () => {
     useTrack(0, 1, []);
     const video = await openBackgroundVideo(selectedPath, bridge);

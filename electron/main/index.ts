@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, screen, type FileFilter, type IpcMainInvokeEvent } from 'electron';
-import { type FileHandle, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { type FileHandle, mkdir, open, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { WindowsPlatformAdapter } from './platform/windowsAdapter';
@@ -40,7 +40,13 @@ function t(message: string, values?: MessageValues): string {
 const assetAuthorizer = new ProjectAssetAuthorizer({
   confirmExternalAssets: async (projectFilePath, externalAssets) => {
     const win = activeMainWindow ?? undefined;
-    const assetList = externalAssets.map((a) => `• [${t(a.kind)}] ${a.resolvedPath}`).join('\n');
+    const assetList = externalAssets
+      .map((a) =>
+        a.targetPath
+          ? `• [${t(a.kind)}] ${a.resolvedPath} -> ${a.targetPath}`
+          : `• [${t(a.kind)}] ${a.resolvedPath}`,
+      )
+      .join('\n');
     const opts: Electron.MessageBoxOptions = {
       type: 'warning',
       title: t('Allow external project assets?'),
@@ -191,7 +197,8 @@ function registerIpcHandlers(
     assertAuthorizedSender(event);
     const filePath = await chooseOpenFile(event, fileFilters[kind] ?? []);
     if (filePath === null) return null;
-    if (isBackgroundVideoPath(filePath)) {
+    const canonicalPath = await realpath(filePath).catch(() => filePath);
+    if (isBackgroundVideoPath(filePath) || isBackgroundVideoPath(canonicalPath)) {
       throw new Error('Use the background video picker to open video files');
     }
     const buf = await readFile(filePath);
@@ -210,7 +217,8 @@ function registerIpcHandlers(
     assertAuthorizedSender(event);
     const filePath = await chooseOpenFile(event, backgroundVideoFilters);
     if (filePath === null) return null;
-    if (!isBackgroundVideoPath(filePath)) {
+    const canonicalPath = await realpath(filePath).catch(() => filePath);
+    if (!isBackgroundVideoPath(filePath) || !isBackgroundVideoPath(canonicalPath)) {
       throw new Error('Background videos must be MP4, MOV, or WebM files');
     }
     assetAuthorizer.authorizeUserPickedPath(filePath);

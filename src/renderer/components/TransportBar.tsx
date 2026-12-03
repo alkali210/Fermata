@@ -22,8 +22,15 @@ export function TransportBar() {
 
   const timing = resolveCompositionTiming(project, timeline);
   const durationUs = timing.totalDurationMicros;
+  const displayMicros = Math.min(currentMicros, durationUs);
   const trimStartUs = Math.min(project.trim.startMicros, durationUs);
   const trimEndUs = Math.min(project.trim.endMicros ?? durationUs, durationUs);
+  const trimOutMinUs = Math.min(durationUs, trimStartUs + 100_000);
+  const trimOutStepUs = 50_000;
+  const maxReachableTrimOutUs =
+    trimOutMinUs >= durationUs
+      ? durationUs
+      : trimOutMinUs + Math.floor((durationUs - trimOutMinUs) / trimOutStepUs) * trimOutStepUs;
 
   return (
     <footer className="flex min-h-[70px] shrink-0 flex-wrap items-center gap-3 border-t border-[#222838] bg-[#11141C] px-3 py-1.5 select-none">
@@ -49,7 +56,7 @@ export function TransportBar() {
       </div>
 
       <div className="w-28 shrink-0 font-mono text-xs tabular-nums text-[#E8ECF4]">
-        <span>{formatTimecode(currentMicros)}</span>
+        <span>{formatTimecode(displayMicros)}</span>
         <span className="text-[#667085]"> / {formatTimecode(durationUs)}</span>
       </div>
 
@@ -97,15 +104,15 @@ export function TransportBar() {
             <span>{t('Trim out')}</span>
             <input
               type="range"
-              min={Math.min(durationUs, trimStartUs + 100_000)}
+              min={trimOutMinUs}
               max={Math.max(100_000, durationUs)}
-              step={50_000}
+              step={trimOutStepUs}
               disabled={!timeline}
               value={trimEndUs}
               onChange={(e) => {
                 const v = Number(e.target.value);
                 updateProject((d) => {
-                  d.trim.endMicros = v >= durationUs - 10_000 ? null : asCompositionMicros(v);
+                  d.trim.endMicros = v >= maxReachableTrimOutUs ? null : asCompositionMicros(v);
                 }, false);
               }}
               className="h-1 w-16 xl:w-24 cursor-pointer accent-[#E8B86D]"

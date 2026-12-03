@@ -138,7 +138,8 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     if (styleKind == 13u) {
       // A leading ring splits from a faint inner echo, with only a reflection below the line.
       let radius = length(vec2f(p.x, p.y * 1.22));
-      let travel = 0.08 + 0.88 * (1.0 - pow(1.0 - progress, 2.0));
+      let oneMinusP = 1.0 - progress;
+      let travel = 0.08 + 0.88 * (1.0 - oneMinusP * oneMinusP);
       let front = (radius - travel) * 27.0;
       let echo = (radius - travel * 0.69) * 15.0;
       let reflectance = 1.0 - 0.81 * smoothstep(0.0, 0.20, p.y);
@@ -157,7 +158,8 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
       let b = p.y + amplitude * sin(wave + 1.55) * 0.43;
       let strands = exp(-a * a * 130.0) * 0.72 + exp(-b * b * 94.0) * 0.46;
       let mid = exp(-p.y * p.y * 8.0 - dx * dx * 2.8);
-      let glints = strands * (0.36 + 0.64 * pow(0.5 + 0.5 * cos(wave), 3.0));
+      let waveCos = 0.5 + 0.5 * cos(wave);
+      let glints = strands * (0.36 + 0.64 * waveCos * waveCos * waveCos);
       let hot = mix(colored, vec3f(1.0), 0.55);
       let energy = colored * (strands + mid * 0.46) + hot * (glints + 1.8 * needle * (1.0 - progress));
       return vec4f(energy * (edge * in.params.y), 1.0);
@@ -210,7 +212,9 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
         let drift = sin(height * 9.0 - phase + lane * 2.094);
         let cx = fan * ((lane - 1.0) * 0.38 + drift * 0.26) + sin(height * 5.3 - 2.0 * phase) * fan * 0.18;
         let d = p.x - cx;
-        let packet = pow(0.5 + 0.5 * cos(height * 24.0 - 3.0 * phase + lane * 2.094), 4.0);
+        let packetWave = 0.5 + 0.5 * cos(height * 24.0 - 3.0 * phase + lane * 2.094);
+        let packetSq = packetWave * packetWave;
+        let packet = packetSq * packetSq;
         body += exp(-d * d * 42.0) * (0.19 + 0.18 * packet);
         core += exp(-d * d * 210.0) * (0.12 + packet * 0.65);
       }
@@ -311,7 +315,8 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
 
     let lipStart = mix(0.89, 0.94, press);
     let lipFactor = smoothstep(lipStart - 0.015, lipStart + 0.015, vT);
-    let lipHighlight = exp(-pow((vT - lipStart) * 55.0, 2.0)) * 0.25 * (1.0 - press * 0.5);
+    let lipDist = (vT - lipStart) * 55.0;
+    let lipHighlight = exp(-(lipDist * lipDist)) * 0.25 * (1.0 - press * 0.5);
     rgb = mix(rgb, rgb * 0.68, lipFactor) + vec3f(lipHighlight);
 
     let activeRgb = in.colorTop.rgb;
@@ -350,7 +355,8 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
   if (styleKind == 6u) {
     let isBlackKey = step(0.5, in.styleInfo.w);
     let pitchShade = mix(1.0, 0.78, isBlackKey);
-    let glassRidge = exp(-pow((uT - 0.24) * 4.2, 2.0)) * 0.28;
+    let ridgeDist = (uT - 0.24) * 4.2;
+    let glassRidge = exp(-(ridgeDist * ridgeDist)) * 0.28;
     let softCore = (1.0 - pow(abs(uT - 0.5) * 2.0, 1.8)) * 0.14;
     let outerBevelDark = mix(1.0, 0.48, smoothstep(-1.6, 0.0, dist));
     let innerSpecularRim = (1.0 - smoothstep(-2.4, -0.4, dist)) * smoothstep(-3.4, -1.6, dist) * (0.28 + in.params.w * 0.25);

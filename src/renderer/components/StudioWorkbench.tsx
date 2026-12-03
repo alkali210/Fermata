@@ -64,8 +64,16 @@ export function StudioWorkbench({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) {
-        if (e.code === 'Space' && (target as HTMLInputElement).type === 'range') {
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'SELECT' ||
+          target.tagName === 'OPTION' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable ||
+          Boolean(target.closest('select')))
+      ) {
+        if (e.code === 'Space' && target.tagName === 'INPUT' && (target as HTMLInputElement).type === 'range') {
           // Allow Space to control transport instead of slider toggle
         } else {
           return;

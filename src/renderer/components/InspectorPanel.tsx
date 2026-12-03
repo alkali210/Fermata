@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Eye,
   EyeOff,
@@ -66,6 +66,27 @@ function ChoiceRow<T extends string>({
   );
 }
 
+function useContinuousHistoryEdit() {
+  const editIdRef = useRef<number | null>(null);
+
+  const end = () => {
+    if (editIdRef.current !== null) {
+      useProjectStore.getState().endContinuousEdit(editIdRef.current);
+      editIdRef.current = null;
+    }
+  };
+
+  const begin = () => {
+    if (editIdRef.current === null) {
+      editIdRef.current = useProjectStore.getState().beginContinuousEdit();
+    }
+  };
+
+  useEffect(() => end, []);
+
+  return { begin, end };
+}
+
 function SliderRow({
   label,
   value,
@@ -83,6 +104,7 @@ function SliderRow({
   suffix?: string;
   onChange: (next: number) => void;
 }) {
+  const { begin, end } = useContinuousHistoryEdit();
   return (
     <label className="block space-y-1">
       <div className="flex items-center justify-between text-xs">
@@ -98,6 +120,12 @@ function SliderRow({
         max={max}
         step={step}
         value={value}
+        onPointerDown={() => {
+          begin();
+          window.addEventListener('pointerup', end, { once: true });
+          window.addEventListener('pointercancel', end, { once: true });
+        }}
+        onBlur={end}
         onChange={(e) => onChange(Number(e.target.value))}
         className="h-1 w-full cursor-pointer accent-[#5BC0EB]"
       />
@@ -136,6 +164,7 @@ function ColorRow({
   value: string;
   onChange: (hex: string) => void;
 }) {
+  const { begin, end } = useContinuousHistoryEdit();
   return (
     <label className="flex items-center justify-between text-xs">
       <span className="text-[#959FB3]">{label}</span>
@@ -144,6 +173,8 @@ function ColorRow({
         <input
           type="color"
           value={value}
+          onFocus={begin}
+          onBlur={end}
           onChange={(e) => onChange(e.target.value)}
           className="h-5 w-7 cursor-pointer rounded border border-[#2B3346] bg-transparent p-0"
         />

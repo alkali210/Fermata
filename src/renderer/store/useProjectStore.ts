@@ -33,6 +33,22 @@ export const sharedAudioEngine = new PlaybackAudioEngine();
 let playActionSeq = 0;
 let documentLoadSeq = 0;
 let verovioRenderSeq = 0;
+let externalAudioSeq = 0;
+let nextContinuousEditId = 0;
+let activeContinuousEditId: number | null = null;
+let continuousEditRecorded = false;
+
+type PreparedExternalAudio = Awaited<ReturnType<PlaybackAudioEngine['decodeAudioToPrepared']>>;
+
+export interface HistoryEntry {
+  project: ProjectDocument;
+  soundFontBuffer: ArrayBuffer | null;
+  soundFontName: string | null;
+  externalAudioName: string | null;
+  preparedExternalAudio: PreparedExternalAudio | null;
+  backgroundImageBytes: Uint8Array | null;
+  backgroundImageName: string | null;
+}
 
 export interface ProjectStoreState {
   project: ProjectDocument;
@@ -46,8 +62,8 @@ export interface ProjectStoreState {
   assetWarnings: string[];
   isLoadingScore: boolean;
 
-  past: ProjectDocument[];
-  future: ProjectDocument[];
+  past: HistoryEntry[];
+  future: HistoryEntry[];
 
   isPlaying: boolean;
   currentMicros: number;
@@ -56,6 +72,7 @@ export interface ProjectStoreState {
   soundFontBuffer: ArrayBuffer | null;
   soundFontName: string | null;
   externalAudioName: string | null;
+  preparedExternalAudio: PreparedExternalAudio | null;
   backgroundImageBytes: Uint8Array | null;
   backgroundImageName: string | null;
   backgroundBitmapVersion: number;
@@ -76,6 +93,8 @@ export interface ProjectStoreState {
     updater: (draft: ProjectDocument) => void,
     recordHistory?: boolean,
   ) => void;
+  beginContinuousEdit: () => number;
+  endContinuousEdit: (editId?: number) => void;
   setProjectDocument: (doc: ProjectDocument) => Promise<void>;
   applyVisualPreset: (preset: VisualPreset) => void;
   resetVisualDefaults: () => void;
@@ -164,7 +183,175 @@ function computeSynthCacheKey(project: ProjectDocument, sfName: string): string 
   return `${project.title}|${sfName}|${muteKey}|t${tailTenths}`;
 }
 
-export const useProjectStore = create<ProjectStoreState>((set, get) => ({
+function cloneVisualPresetForEdit(visual: VisualPreset): VisualPreset {
+  const bg = visual.background;
+  const background: VisualPreset['background'] =
+    bg.kind === 'linear-gradient'
+      ? { ...bg, stops: bg.stops.map((s) => ({ ...s })) }
+      : bg.kind === 'radial-gradient'
+        ? { ...bg, stops: bg.stops.map((s) => ({ ...s })) }
+        : { ...bg };
+  return {
+    ...visual,
+    layout: {
+      ...visual.layout,
+      score: { ...visual.layout.score },
+      waterfall: { ...visual.layout.waterfall },
+      keyboard: { ...visual.layout.keyboard },
+    },
+    background,
+    score: {
+      ...visual.score,
+      backplate: { ...visual.score.backplate },
+    },
+    waterfall: {
+      ...visual.waterfall,
+      keyboard: { ...visual.waterfall.keyboard },
+      hitLine: { ...visual.waterfall.hitLine },
+    },
+    particles: {
+      ...visual.particles,
+      palette: [...visual.particles.palette],
+    },
+    bloom: { ...visual.bloom },
+  };
+}
+
+function cloneProjectForEdit(prev: ProjectDocument): ProjectDocument {
+  // Share immutable multi-MB embedded payloads (score, embeddedAudio, embeddedSoundFont,
+  // background.bytesBase64 string) by reference instead of deep-cloning them on every edit.
+  return {
+    ...prev,
+    tracks: prev.tracks.map((tr) => ({ ...tr })),
+    visual: cloneVisualPresetForEdit(prev.visual),
+    audio: { ...prev.audio },
+    export: { ...prev.export, fps: { ...prev.export.fps } },
+    timing: { ...prev.timing },
+    trim: { ...prev.trim },
+  };
+}
+
+function captureHistoryEntry(s: ProjectStoreState): HistoryEntry {
+  return {
+    project: s.project,
+    soundFontBuffer: s.soundFontBuffer,
+    soundFontName: s.soundFontName,
+    externalAudioName: s.externalAudioName,
+    preparedExternalAudio: s.preparedExternalAudio,
+    backgroundImageBytes: s.backgroundImageBytes,
+    backgroundImageName: s.backgroundImageName,
+  };
+}
+
+function needsVerovioRerender(a: ProjectDocument, b: ProjectDocument): boolean {
+  return (
+    a.visual.score.inverted !== b.visual.score.inverted ||
+    a.visual.score.colorHex !== b.visual.score.colorHex ||
+    a.visual.score.highlightColorHex !== b.visual.score.highlightColorHex ||
+    a.visual.score.preferEncodedSystemBreaks !== b.visual.score.preferEncodedSystemBreaks ||
+    (a.export.height > a.export.width) !== (b.export.height > b.export.width)
+  );
+}
+
+function clampProjectTrimAndCursor(
+  next: ProjectDocument,
+  timeline: TimelineIR | null,
+  currentMicros: number,
+): number {
+  if (!timeline) return currentMicros;
+  const maxUs = resolveCompositionTiming(next, timeline).totalDurationMicros;
+  if (next.trim.endMicros !== null && next.trim.endMicros >= maxUs) {
+    next.trim.endMicros = null;
+  }
+  const effectiveEndUs = next.trim.endMicros ?? maxUs;
+  if (maxUs > 0 && next.trim.startMicros >= effectiveEndUs) {
+    next.trim.startMicros = asCompositionMicros(Math.max(0, effectiveEndUs - 100_000));
+  } else if (next.trim.startMicros > maxUs) {
+    next.trim.startMicros = asCompositionMicros(0);
+  }
+  return Math.min(currentMicros, maxUs);
+}
+
+function trackMutesDiffer(a: ProjectDocument, b: ProjectDocument): boolean {
+  if (a.tracks.length !== b.tracks.length) return true;
+  for (let i = 0; i < a.tracks.length; i++) {
+    if (a.tracks[i]!.id !== b.tracks[i]!.id || a.tracks[i]!.muted !== b.tracks[i]!.muted) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resetContinuousEdit(): void {
+  activeContinuousEditId = null;
+  continuousEditRecorded = false;
+}
+
+export const useProjectStore = create<ProjectStoreState>((set, get) => {
+  const restoreHistoryEntry = (
+    state: ProjectStoreState,
+    target: HistoryEntry,
+    nextPast: HistoryEntry[],
+    nextFuture: HistoryEntry[],
+  ): void => {
+    resetContinuousEdit();
+    externalAudioSeq++;
+
+    if (target.preparedExternalAudio !== state.preparedExternalAudio) {
+      sharedAudioEngine.setPreparedExternalAudio(target.preparedExternalAudio);
+    }
+    const volumeOrMuteChanged =
+      target.project.audio.volume !== state.project.audio.volume ||
+      target.project.audio.muted !== state.project.audio.muted;
+    if (volumeOrMuteChanged) {
+      sharedAudioEngine.setVolumeAndMute(target.project.audio.volume, target.project.audio.muted);
+    }
+    const synthChanged =
+      target.soundFontBuffer !== state.soundFontBuffer ||
+      target.soundFontName !== state.soundFontName ||
+      target.project.timing.tailSeconds !== state.project.timing.tailSeconds ||
+      trackMutesDiffer(state.project, target.project);
+    if (synthChanged) {
+      sharedAudioEngine.invalidateSynthCache();
+    }
+    const bgChanged = target.backgroundImageBytes !== state.backgroundImageBytes;
+    const timingChanged =
+      state.timeline !== null &&
+      resolveCompositionTiming(state.project, state.timeline).leadInMicros !==
+        resolveCompositionTiming(target.project, state.timeline).leadInMicros;
+    const clampedMicros = state.timeline
+      ? Math.min(state.currentMicros, resolveCompositionTiming(target.project, state.timeline).totalDurationMicros)
+      : state.currentMicros;
+    const audioChanged =
+      volumeOrMuteChanged ||
+      synthChanged ||
+      timingChanged ||
+      target.preparedExternalAudio !== state.preparedExternalAudio ||
+      target.project.audio.source !== state.project.audio.source ||
+      target.project.audio.audioOffsetMs !== state.project.audio.audioOffsetMs;
+
+    set((s) => ({
+      project: target.project,
+      soundFontBuffer: target.soundFontBuffer,
+      soundFontName: target.soundFontName,
+      externalAudioName: target.externalAudioName,
+      preparedExternalAudio: target.preparedExternalAudio,
+      backgroundImageBytes: target.backgroundImageBytes,
+      backgroundImageName: target.backgroundImageName,
+      backgroundBitmapVersion: bgChanged ? s.backgroundBitmapVersion + 1 : s.backgroundBitmapVersion,
+      currentMicros: clampedMicros,
+      past: nextPast,
+      future: nextFuture,
+    }));
+    if (needsVerovioRerender(state.project, target.project)) {
+      void get().rerenderVerovioScore();
+    }
+    if (state.isPlaying && audioChanged) {
+      void get().resyncLiveAudio();
+    }
+  };
+
+  return {
   project: createDefaultProjectDocument('Untitled Score'),
   isNewProject: true,
   timeline: null,
@@ -186,6 +373,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
   soundFontBuffer: null,
   soundFontName: null,
   externalAudioName: null,
+  preparedExternalAudio: null,
   backgroundImageBytes: null,
   backgroundImageName: null,
   backgroundBitmapVersion: 0,
@@ -201,6 +389,8 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
   loadScoreBytes: async (bytes, fileName, filePath) => {
     const loadSeq = ++documentLoadSeq;
     verovioRenderSeq++;
+    externalAudioSeq++;
+    resetContinuousEdit();
     set({ scoreError: null, assetWarnings: [], isLoadingScore: true });
     try {
       const isMuseScore = /\.mscz$/i.test(fileName);
@@ -299,7 +489,12 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         scoreAsset: imported.scoreAsset,
         verovioResult: vrv,
         scoreLayoutIndex: layoutIndex,
-        ...(replaceAudio ? { externalAudioName: nextAudio?.fileName ?? null } : {}),
+        ...(replaceAudio
+          ? {
+              externalAudioName: nextAudio?.fileName ?? null,
+              preparedExternalAudio: preparedAudio,
+            }
+          : {}),
         ...(replaceFont
           ? {
               soundFontBuffer: nextSoundFont ? soundFontArrayBuffer(nextSoundFont.bytes) : null,
@@ -354,20 +549,43 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
     }
   },
 
+  beginContinuousEdit: () => {
+    const id = ++nextContinuousEditId;
+    activeContinuousEditId = id;
+    continuousEditRecorded = false;
+    return id;
+  },
+
+  endContinuousEdit: (editId) => {
+    if (editId === undefined || activeContinuousEditId === editId) {
+      resetContinuousEdit();
+    }
+  },
+
   updateProject: (updater, recordHistory = true) => {
-    const prev = get().project;
-    const next = structuredClone(prev);
+    const state = get();
+    const prevEntry = captureHistoryEntry(state);
+    const next = cloneProjectForEdit(state.project);
     updater(next);
+    const clampedMicros = clampProjectTrimAndCursor(next, state.timeline, state.currentMicros);
+    const shouldPushHistory =
+      recordHistory && (activeContinuousEditId === null || !continuousEditRecorded);
+    if (shouldPushHistory && activeContinuousEditId !== null) {
+      continuousEditRecorded = true;
+    }
     set((s) => ({
       project: next,
-      past: recordHistory ? [...s.past.slice(-(MAX_UNDO_HISTORY - 1)), prev] : s.past,
-      future: recordHistory ? [] : s.future,
+      currentMicros: clampedMicros,
+      past: shouldPushHistory ? [...s.past.slice(-(MAX_UNDO_HISTORY - 1)), prevEntry] : s.past,
+      future: shouldPushHistory ? [] : s.future,
     }));
   },
 
   setProjectDocument: async (doc) => {
     const loadSeq = ++documentLoadSeq;
     verovioRenderSeq++;
+    externalAudioSeq++;
+    resetContinuousEdit();
     set({ scoreError: null, isLoadingScore: true });
     try {
       let imported: Awaited<ReturnType<MusicXmlImporter['importFromBytes']>> | null = null;
@@ -544,6 +762,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
         soundFontBuffer: nextSoundFontBuffer,
         soundFontName: nextSoundFontName,
         externalAudioName: nextExternalAudioName,
+        preparedExternalAudio,
         backgroundImageBytes: nextBgBytes,
         backgroundImageName: nextBgName,
         scoreError: null,
@@ -585,27 +804,19 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
   },
 
   undo: () => {
-    const { past, project, future } = get();
-    if (past.length === 0) return;
-    const previous = past[past.length - 1]!;
-    set({
-      project: previous,
-      past: past.slice(0, -1),
-      future: [project, ...future],
-    });
-    void get().rerenderVerovioScore();
+    const state = get();
+    if (state.past.length === 0) return;
+    const target = state.past[state.past.length - 1]!;
+    const currentEntry = captureHistoryEntry(state);
+    restoreHistoryEntry(state, target, state.past.slice(0, -1), [currentEntry, ...state.future]);
   },
 
   redo: () => {
-    const { past, project, future } = get();
-    if (future.length === 0) return;
-    const next = future[0]!;
-    set({
-      project: next,
-      past: [...past, project],
-      future: future.slice(1),
-    });
-    void get().rerenderVerovioScore();
+    const state = get();
+    if (state.future.length === 0) return;
+    const target = state.future[0]!;
+    const currentEntry = captureHistoryEntry(state);
+    restoreHistoryEntry(state, target, [...state.past, currentEntry], state.future.slice(1));
   },
 
   toggleTrackVisible: (trackId) => {
@@ -665,66 +876,100 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
   },
 
   loadSoundFontBytes: (bytes, name, filePath) => {
+    resetContinuousEdit();
     sharedAudioEngine.invalidateSynthCache();
-    set({
-      soundFontBuffer: soundFontArrayBuffer(bytes),
-      soundFontName: name,
-      audioError: null,
-    });
-    get().updateProject((draft) => {
-      draft.audio.soundFontPath = filePath ?? name;
-      delete draft.audio.embeddedSoundFont;
-      draft.audio.source = 'synth';
+    const nextBuf = soundFontArrayBuffer(bytes);
+    set((s) => {
+      const prevEntry = captureHistoryEntry(s);
+      const next = cloneProjectForEdit(s.project);
+      next.audio.soundFontPath = filePath ?? name;
+      delete next.audio.embeddedSoundFont;
+      next.audio.source = 'synth';
+      return {
+        project: next,
+        soundFontBuffer: nextBuf,
+        soundFontName: name,
+        audioError: null,
+        past: [...s.past.slice(-(MAX_UNDO_HISTORY - 1)), prevEntry],
+        future: [],
+      };
     });
     void get().resyncLiveAudio();
   },
 
   clearSoundFont: () => {
+    resetContinuousEdit();
     sharedAudioEngine.invalidateSynthCache();
-    set({
-      soundFontBuffer: null,
-      soundFontName: null,
-      audioError: null,
-    });
-    get().updateProject((draft) => {
-      draft.audio.soundFontPath = undefined;
-      delete draft.audio.embeddedSoundFont;
-      if (draft.audio.source === 'synth') {
-        draft.audio.source = get().externalAudioName ? 'external' : 'silent';
+    set((s) => {
+      const prevEntry = captureHistoryEntry(s);
+      const next = cloneProjectForEdit(s.project);
+      next.audio.soundFontPath = undefined;
+      delete next.audio.embeddedSoundFont;
+      if (next.audio.source === 'synth') {
+        next.audio.source = s.externalAudioName ? 'external' : 'silent';
       }
+      return {
+        project: next,
+        soundFontBuffer: null,
+        soundFontName: null,
+        audioError: null,
+        past: [...s.past.slice(-(MAX_UNDO_HISTORY - 1)), prevEntry],
+        future: [],
+      };
     });
     void get().resyncLiveAudio();
   },
 
   loadExternalAudioBytes: async (bytes, name, filePath) => {
+    const reqSeq = ++externalAudioSeq;
+    const capturedDocLoadSeq = documentLoadSeq;
     try {
-      await sharedAudioEngine.decodeExternalAudio(bytes);
-      set({ externalAudioName: name, audioError: null });
-      get().updateProject((draft) => {
-        draft.audio.externalAudioPath = filePath ?? name;
-        delete draft.audio.embeddedAudio;
-        draft.audio.source = 'external';
+      const prepared = await sharedAudioEngine.decodeAudioToPrepared(bytes);
+      if (reqSeq !== externalAudioSeq || capturedDocLoadSeq !== documentLoadSeq) return;
+      resetContinuousEdit();
+      sharedAudioEngine.setPreparedExternalAudio(prepared);
+      set((s) => {
+        const prevEntry = captureHistoryEntry(s);
+        const next = cloneProjectForEdit(s.project);
+        next.audio.externalAudioPath = filePath ?? name;
+        delete next.audio.embeddedAudio;
+        next.audio.source = 'external';
+        return {
+          project: next,
+          externalAudioName: name,
+          preparedExternalAudio: prepared,
+          audioError: null,
+          past: [...s.past.slice(-(MAX_UNDO_HISTORY - 1)), prevEntry],
+          future: [],
+        };
       });
       await get().resyncLiveAudio();
     } catch (err) {
+      if (reqSeq !== externalAudioSeq || capturedDocLoadSeq !== documentLoadSeq) return;
       set({ audioError: t('Failed to decode external audio: {detail}', { detail: localizeDiagnostic((err as Error).message) }) });
     }
   },
 
   loadBackgroundImageBytes: (bytes, name, filePath) => {
-    set((s) => ({
-      backgroundImageBytes: bytes,
-      backgroundImageName: name,
-      backgroundBitmapVersion: s.backgroundBitmapVersion + 1,
-    }));
-    get().updateProject((draft) => {
-      draft.visual.background = {
+    resetContinuousEdit();
+    set((s) => {
+      const prevEntry = captureHistoryEntry(s);
+      const next = cloneProjectForEdit(s.project);
+      next.visual.background = {
         kind: 'image',
         sourcePath: filePath || name,
         ...(filePath ? {} : { bytesBase64: encodeBytesToBase64(bytes) }),
         fit: 'cover',
         dimOpacity: 0.35,
         blurPx: 0,
+      };
+      return {
+        project: next,
+        backgroundImageBytes: bytes,
+        backgroundImageName: name,
+        backgroundBitmapVersion: s.backgroundBitmapVersion + 1,
+        past: [...s.past.slice(-(MAX_UNDO_HISTORY - 1)), prevEntry],
+        future: [],
       };
     });
   },
@@ -890,4 +1135,5 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => ({
   cancelExport: () => {
     get().exportAbortController?.abort();
   },
-}));
+  };
+});

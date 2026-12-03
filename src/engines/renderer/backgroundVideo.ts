@@ -131,7 +131,7 @@ export async function openBackgroundVideo(
             lookahead = null;
           }
           if (prefetchError !== undefined) throw prefetchError;
-          return current?.canvas ?? null;
+          return (current ?? lookahead)?.canvas ?? null;
         } catch (error) {
           if (!sink) return null;
           throw backgroundVideoError('decode', filePath, error);

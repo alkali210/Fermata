@@ -11,6 +11,7 @@ export interface ProjectAssetReference {
 export interface ExternalAssetPromptEntry {
   rawRef: string;
   resolvedPath: string;
+  targetPath?: string;
   kind: ProjectAssetKind;
 }
 
@@ -37,6 +38,10 @@ const ALLOWED_EXTENSIONS: Record<ProjectAssetKind, readonly string[]> = {
 
 export function isBackgroundVideoPath(filePath: string): boolean {
   return BACKGROUND_VIDEO_EXTENSIONS.includes(extname(filePath).toLowerCase());
+}
+
+function isAllowedAssetExtension(kind: ProjectAssetKind, filePath: string): boolean {
+  return ALLOWED_EXTENSIONS[kind].includes(extname(filePath).toLowerCase());
 }
 
 export function normalizePathKey(filePath: string): string {
@@ -144,17 +149,16 @@ export class ProjectAssetAuthorizer {
     this.userPickedPaths.add(normalizePathKey(filePath));
   }
 
-  private async isRealpathContained(rootDir: string, targetPath: string): Promise<boolean> {
+  private async resolveCanonicalPath(
+    targetPath: string,
+  ): Promise<{ exists: true; realPath: string } | { exists: false; missing: boolean }> {
     try {
-      const [realRoot, realTarget] = await Promise.all([
-        this.realpathFn(rootDir),
-        this.realpathFn(targetPath),
-      ]);
-      return isPathInsideDir(realRoot, realTarget);
+      const realPath = await this.realpathFn(targetPath);
+      return { exists: true, realPath };
     } catch (err) {
       // Allow missing files to pass through so readAuthorizedFile reports missing=true cleanly
       const code = (err as NodeJS.ErrnoException)?.code;
-      return code === 'ENOENT';
+      return { exists: false, missing: code === 'ENOENT' };
     }
   }
 
@@ -167,13 +171,15 @@ export class ProjectAssetAuthorizer {
     // Replace active scope immediately so opening a new project revokes previous project grants
     this.activeProjectScope = scope;
 
+    const baseDirTarget = await this.resolveCanonicalPath(baseDir);
+    const realBaseDir = baseDirTarget.exists ? baseDirTarget.realPath : baseDir;
+
     const refs = extractProjectAssetRefs(rawJson);
     const externalPending: ExternalAssetPromptEntry[] = [];
     const seenKeys = new Set<string>();
 
     for (const { rawRef, kind } of refs) {
-      const ext = extname(rawRef).toLowerCase();
-      if (!ALLOWED_EXTENSIONS[kind].includes(ext)) {
+      if (!isAllowedAssetExtension(kind, rawRef)) {
         continue;
       }
 
@@ -184,17 +190,36 @@ export class ProjectAssetAuthorizer {
       }
       seenKeys.add(key);
 
-      if (this.userPickedPaths.has(key)) {
+      const target = await this.resolveCanonicalPath(resolvedPath);
+      if (target.exists && !isAllowedAssetExtension(kind, target.realPath)) {
+        // Reject symlinks whose real target violates the extension allowlist.
+        continue;
+      }
+      if (!target.exists && !target.missing) {
+        continue;
+      }
+
+      if (
+        this.userPickedPaths.has(key) ||
+        (target.exists && this.userPickedPaths.has(normalizePathKey(target.realPath)))
+      ) {
         scope.assets.set(key, { resolvedPath, kind, requireInsideBaseDir: false });
         continue;
       }
 
-      if (isPathInsideDir(baseDir, resolvedPath) && (await this.isRealpathContained(baseDir, resolvedPath))) {
+      const isContained =
+        isPathInsideDir(baseDir, resolvedPath) &&
+        (target.exists ? isPathInsideDir(realBaseDir, target.realPath) : target.missing);
+      if (isContained) {
         scope.assets.set(key, { resolvedPath, kind, requireInsideBaseDir: true });
         continue;
       }
 
-      externalPending.push({ rawRef, resolvedPath, kind });
+      const targetPath =
+        target.exists && normalizePathKey(target.realPath) !== key ? target.realPath : undefined;
+      externalPending.push(
+        targetPath ? { rawRef, resolvedPath, targetPath, kind } : { rawRef, resolvedPath, kind },
+      );
     }
 
     if (externalPending.length === 0) {
@@ -226,11 +251,39 @@ export class ProjectAssetAuthorizer {
         : resolve(scope.baseDir, requestedPath);
       const entry = scope.assets.get(normalizePathKey(scopedCandidate));
       if (entry) {
-        if (
-          entry.requireInsideBaseDir &&
-          (!isPathInsideDir(scope.baseDir, entry.resolvedPath) ||
-            !(await this.isRealpathContained(scope.baseDir, entry.resolvedPath)))
-        ) {
+        const target = await this.resolveCanonicalPath(entry.resolvedPath);
+        if (target.exists) {
+          if (!isAllowedAssetExtension(entry.kind, target.realPath)) {
+            return {
+              ok: false,
+              resolvedPath: target.realPath,
+              error: 'Path target has disallowed file type',
+            };
+          }
+          if (entry.requireInsideBaseDir) {
+            const baseTarget = await this.resolveCanonicalPath(scope.baseDir);
+            if (
+              !isPathInsideDir(scope.baseDir, entry.resolvedPath) ||
+              !baseTarget.exists ||
+              !isPathInsideDir(baseTarget.realPath, target.realPath)
+            ) {
+              return {
+                ok: false,
+                resolvedPath: entry.resolvedPath,
+                error: 'Path escapes active project directory',
+              };
+            }
+          }
+          return { ok: true, resolvedPath: target.realPath };
+        }
+        if (!target.missing) {
+          return {
+            ok: false,
+            resolvedPath: entry.resolvedPath,
+            error: 'Path escapes active project directory',
+          };
+        }
+        if (entry.requireInsideBaseDir && !isPathInsideDir(scope.baseDir, entry.resolvedPath)) {
           return {
             ok: false,
             resolvedPath: entry.resolvedPath,
@@ -244,7 +297,18 @@ export class ProjectAssetAuthorizer {
     if (isAbsolute(requestedPath)) {
       const absResolved = resolve(requestedPath);
       if (this.userPickedPaths.has(normalizePathKey(absResolved))) {
-        return { ok: true, resolvedPath: absResolved };
+        const target = await this.resolveCanonicalPath(absResolved);
+        if (target.exists) {
+          return { ok: true, resolvedPath: target.realPath };
+        }
+        if (target.missing) {
+          return { ok: true, resolvedPath: absResolved };
+        }
+        return {
+          ok: false,
+          resolvedPath: absResolved,
+          error: 'Path is not authorized (re-import file from disk to grant access)',
+        };
       }
       return {
         ok: false,

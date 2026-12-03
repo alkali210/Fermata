@@ -271,4 +271,129 @@ describe('Project store concurrency, playback request isolation & bitmap cache',
     expect(cache.residentBytes).toBe(0);
     expect(closed).toEqual([2, 1, 3]);
   });
+
+  it('restores sidecar assets and audio state on undo/redo, shares embedded payloads, and coalesces continuous edits', async () => {
+    const store = useProjectStore.getState();
+    await store.loadDemoScore();
+
+    // Seed embedded audio/score payload references to verify updateProject shares them without cloning
+    const scoreRef = useProjectStore.getState().project.score;
+    const sfBytes = new Uint8Array(createMinimalTestSf2());
+    useProjectStore.getState().loadSoundFontBytes(sfBytes, 'Piano.sf2', 'D:/sf/Piano.sf2');
+    const loadedSfBuf = useProjectStore.getState().soundFontBuffer;
+    expect(loadedSfBuf).not.toBeNull();
+
+    // Clear SoundFont -> Undo restores soundFontBuffer and soundFontName
+    useProjectStore.getState().clearSoundFont();
+    expect(useProjectStore.getState().soundFontBuffer).toBeNull();
+    useProjectStore.getState().undo();
+    expect(useProjectStore.getState().soundFontBuffer).toBe(loadedSfBuf);
+    expect(useProjectStore.getState().soundFontName).toBe('Piano.sf2');
+    expect(useProjectStore.getState().project.audio.source).toBe('synth');
+
+    // Replace background image A -> B -> Undo restores A bytes and name
+    const imgA = new Uint8Array([1, 2, 3, 4]);
+    const imgB = new Uint8Array([5, 6, 7, 8]);
+    useProjectStore.getState().loadBackgroundImageBytes(imgA, 'a.png', 'D:/img/a.png');
+    useProjectStore.getState().loadBackgroundImageBytes(imgB, 'b.png', 'D:/img/b.png');
+    useProjectStore.getState().undo();
+    expect(useProjectStore.getState().backgroundImageBytes).toBe(imgA);
+    expect(useProjectStore.getState().backgroundImageName).toBe('a.png');
+
+    // Continuous slider drag records a single history entry and shares project.score by reference
+    const pastBeforeDrag = useProjectStore.getState().past.length;
+    const editId = useProjectStore.getState().beginContinuousEdit();
+    for (let i = 1; i <= 5; i++) {
+      useProjectStore.getState().updateProject((d) => {
+        d.visual.bloom.intensity = 0.2 * i;
+      });
+    }
+    useProjectStore.getState().endContinuousEdit(editId);
+    expect(useProjectStore.getState().past.length).toBe(pastBeforeDrag + 1);
+    expect(useProjectStore.getState().project.score).toBe(scoreRef);
+
+    // Visual-only bloom undo does not trigger Verovio rerender
+    const rerenderSpy = vi.spyOn(useProjectStore.getState(), 'rerenderVerovioScore');
+    useProjectStore.getState().undo();
+    expect(rerenderSpy).not.toHaveBeenCalled();
+
+    // Volume/mute undo syncs sharedAudioEngine.setVolumeAndMute
+    const volSpy = vi.spyOn(sharedAudioEngine, 'setVolumeAndMute');
+    useProjectStore.getState().updateProject((d) => {
+      d.audio.volume = 0.4;
+      d.audio.muted = true;
+    });
+    useProjectStore.getState().undo();
+    expect(volSpy).toHaveBeenCalledWith(1, false);
+  });
+
+  it('ignores stale loadExternalAudioBytes decode after switching project or starting a newer decode', async () => {
+    const store = useProjectStore.getState();
+    await store.loadDemoScore();
+
+    const firstDecode = createDeferred<{
+      buffer: AudioBuffer;
+      pcm: { sampleRate: number; channels: [Float32Array, Float32Array] };
+      durationSeconds: number;
+    }>();
+    const secondPcm = {
+      sampleRate: 48000,
+      channels: [Float32Array.of(0.5), Float32Array.of(-0.5)] as [Float32Array, Float32Array],
+    };
+    const firstPcm = {
+      sampleRate: 48000,
+      channels: [Float32Array.of(0.1), Float32Array.of(-0.1)] as [Float32Array, Float32Array],
+    };
+
+    vi.spyOn(sharedAudioEngine, 'decodeAudioToPrepared')
+      .mockImplementationOnce(() => firstDecode.promise)
+      .mockResolvedValueOnce({ buffer: {} as AudioBuffer, pcm: secondPcm, durationSeconds: 1 });
+
+    const p1 = useProjectStore.getState().loadExternalAudioBytes(Uint8Array.of(1), 'old.wav', 'D:/old.wav');
+    await useProjectStore.getState().loadExternalAudioBytes(Uint8Array.of(2), 'new.wav', 'D:/new.wav');
+
+    // Resolve stale first decode after second has already committed
+    firstDecode.resolve({ buffer: {} as AudioBuffer, pcm: firstPcm, durationSeconds: 1 });
+    await p1;
+
+    expect(useProjectStore.getState().externalAudioName).toBe('new.wav');
+    expect(useProjectStore.getState().project.audio.externalAudioPath).toBe('D:/new.wav');
+    expect(sharedAudioEngine.getExternalPcm()).toBe(secondPcm);
+
+    // Undo restores prior state and removes new.wav from sharedAudioEngine
+    useProjectStore.getState().undo();
+    expect(useProjectStore.getState().externalAudioName).toBeNull();
+    expect(sharedAudioEngine.getExternalPcm()).toBeUndefined();
+  });
+
+  it('clamps trim range and playback cursor when composition duration shrinks', async () => {
+    const store = useProjectStore.getState();
+    await store.loadDemoScore();
+
+    useProjectStore.getState().updateProject((d) => {
+      d.timing.autoLeadIn = false;
+      d.timing.leadInSeconds = 5;
+      d.timing.tailSeconds = 10;
+    });
+    const longDuration = useProjectStore.getState().project.timing.tailSeconds;
+    expect(longDuration).toBe(10);
+
+    // Place trim start and cursor near the tail
+    useProjectStore.getState().updateProject((d) => {
+      d.trim.startMicros = 28_000_000 as typeof d.trim.startMicros;
+      d.trim.endMicros = 30_000_000 as typeof d.trim.endMicros;
+    }, false);
+    useProjectStore.getState().seekToMicros(29_000_000);
+
+    // Shrink lead-in and tail dramatically
+    useProjectStore.getState().updateProject((d) => {
+      d.timing.leadInSeconds = 0;
+      d.timing.tailSeconds = 0.6;
+    });
+
+    const state = useProjectStore.getState();
+    expect(state.project.trim.endMicros).toBeNull();
+    expect(state.project.trim.startMicros).toBeLessThan(20_000_000);
+    expect(state.currentMicros).toBeLessThan(20_000_000);
+  });
 });

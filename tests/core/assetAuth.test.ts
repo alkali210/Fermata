@@ -111,6 +111,80 @@ describe('Project-scoped asset read authorization (PRJ-01 / security)', () => {
       await rm(outsideDir, { recursive: true, force: true });
     }
   });
+
+  it('rejects symlinks to disallowed extensions and reveals real target paths for external symlinks', async () => {
+    const projectDir = await mkdtemp(join(tmpdir(), 'fermata-proj-sym-'));
+    const outsideDir = await mkdtemp(join(tmpdir(), 'fermata-out-sym-'));
+    try {
+      const projectPath = join(projectDir, 'sym.fermata.json');
+      const insideDisguised = resolve(projectDir, 'inside.mp4');
+      const insideSecret = resolve(projectDir, 'secret.env');
+      const outsideDisguised = resolve(projectDir, 'outside-secret.mp4');
+      const outsideSecret = resolve(outsideDir, 'secret.txt');
+      const outsideValidLink = resolve(projectDir, 'external-link.mp4');
+      const outsideValidTarget = resolve(outsideDir, 'real-clip.mp4');
+
+      // 1) In-project and out-of-project symlinks pointing to disallowed extensions are rejected without prompting
+      const confirmDisguised = vi.fn(async () => true);
+      const authDisguised = new ProjectAssetAuthorizer({
+        confirmExternalAssets: confirmDisguised,
+        realpathFn: async (p) => {
+          const r = resolve(p).toLowerCase();
+          if (r === insideDisguised.toLowerCase()) return insideSecret;
+          if (r === outsideDisguised.toLowerCase()) return outsideSecret;
+          return resolve(p);
+        },
+      });
+      await authDisguised.activateProject(
+        projectPath,
+        JSON.stringify({ visual: { background: { kind: 'video', sourcePath: 'inside.mp4' } } }),
+      );
+      expect(confirmDisguised).not.toHaveBeenCalled();
+      expect((await authDisguised.resolveAuthorizedRead('inside.mp4')).ok).toBe(false);
+
+      await authDisguised.activateProject(
+        projectPath,
+        JSON.stringify({ visual: { background: { kind: 'video', sourcePath: 'outside-secret.mp4' } } }),
+      );
+      expect(confirmDisguised).not.toHaveBeenCalled();
+      expect((await authDisguised.resolveAuthorizedRead('outside-secret.mp4')).ok).toBe(false);
+
+      // 2) External symlink pointing to a valid video extension reveals targetPath in prompt and resolves to realpath
+      const confirmValid = vi.fn(async () => true);
+      let swappedTarget: string | null = null;
+      const authValid = new ProjectAssetAuthorizer({
+        confirmExternalAssets: confirmValid,
+        realpathFn: async (p) => {
+          if (resolve(p).toLowerCase() === outsideValidLink.toLowerCase()) {
+            return swappedTarget ?? outsideValidTarget;
+          }
+          return resolve(p);
+        },
+      });
+      await authValid.activateProject(
+        projectPath,
+        JSON.stringify({ visual: { background: { kind: 'video', sourcePath: 'external-link.mp4' } } }),
+      );
+      expect(confirmValid).toHaveBeenCalledWith(projectPath, [
+        {
+          rawRef: 'external-link.mp4',
+          resolvedPath: outsideValidLink,
+          targetPath: outsideValidTarget,
+          kind: 'video',
+        },
+      ]);
+      const authorized = await authValid.resolveAuthorizedRead('external-link.mp4');
+      expect(authorized).toEqual({ ok: true, resolvedPath: outsideValidTarget });
+
+      // 3) Post-activation symlink swap to a disallowed file type is rejected on read
+      swappedTarget = outsideSecret;
+      const afterSwap = await authValid.resolveAuthorizedRead('external-link.mp4');
+      expect(afterSwap.ok).toBe(false);
+    } finally {
+      await rm(projectDir, { recursive: true, force: true });
+      await rm(outsideDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('Background video file access', () => {
