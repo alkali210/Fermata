@@ -3,7 +3,7 @@ struct BloomUniforms {
   threshold: f32,
   intensity: f32,
   radius: f32,
-  _pad0: f32,
+  mediaBackground: f32,
   _pad1: f32,
   _pad2: f32,
 };
@@ -12,6 +12,7 @@ struct BloomUniforms {
 @group(0) @binding(1) var linearSampler: sampler;
 @group(0) @binding(2) var texMain: texture_2d<f32>;
 @group(0) @binding(3) var texBloom: texture_2d<f32>;
+@group(0) @binding(4) var texBackground: texture_2d<f32>;
 
 struct VsOut {
   @builtin(position) pos: vec4f,
@@ -88,10 +89,16 @@ fn linearToSrgb(c: vec3f) -> vec3f {
 
 @fragment
 fn fsComposite(in: VsOut) -> @location(0) vec4f {
-  let scene = textureSample(texMain, linearSampler, in.uv).rgb;
+  let scene = textureSample(texMain, linearSampler, in.uv);
   let bloom = textureSample(texBloom, linearSampler, in.uv).rgb;
-  let hdr = scene + bloom * uBloom.intensity;
-  let mapped = acesFilmic(hdr);
-  let srgb = linearToSrgb(mapped);
+  let hdr = scene.rgb + bloom * uBloom.intensity;
+  var display: vec3f;
+  if (uBloom.mediaBackground != 0.0) {
+    let background = textureLoad(texBackground, vec2i(in.pos.xy), 0).rgb;
+    display = clamp(hdr + background * (1.0 - scene.a), vec3f(0.0), vec3f(1.0));
+  } else {
+    display = acesFilmic(hdr);
+  }
+  let srgb = linearToSrgb(display);
   return vec4f(srgb, 1.0);
 }

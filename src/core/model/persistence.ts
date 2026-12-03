@@ -2,6 +2,7 @@ import {
   createDefaultProjectDocument,
   createDefaultVisualPreset,
   CONTACT_STYLES,
+  DEFAULT_MEDIA_BACKGROUND_COLOR,
   HIT_LINE_BEAM_STYLES,
   LIGHT_BAND_STYLES,
   SCHEMA_VERSION,
@@ -199,6 +200,7 @@ function validateBackground(raw: unknown, path: string): BackgroundConfig {
       kind,
       sourcePath: expectString(obj['sourcePath'], `${path}.sourcePath`),
       fit,
+      colorHex: readOptionalField(obj, 'colorHex', DEFAULT_MEDIA_BACKGROUND_COLOR, expectRgbHex, path),
       dimOpacity: expectNumber(obj['dimOpacity'] ?? 0.3, `${path}.dimOpacity`, { min: 0, max: 1 }),
       blurPx: expectNumber(obj['blurPx'] ?? 0, `${path}.blurPx`, { min: 0, max: 64 }),
     } satisfies BackgroundConfig;
@@ -232,7 +234,17 @@ function validateVisualPresetObject(parsed: Record<string, unknown>, pathPrefix:
             keyboard:
               lObj['keyboard'] === undefined
                 ? d.layout.keyboard
-                : validateLayoutZone(lObj['keyboard'], d.layout.keyboard, `${lp}.keyboard`),
+                : (() => {
+                    const kp = `${lp}.keyboard`;
+                    const kObj = assertObject(lObj['keyboard'], kp);
+                    return {
+                      ...validateLayoutZone(kObj, d.layout.keyboard, kp),
+                      widthRatio: readOptionalField(kObj, 'widthRatio', d.layout.keyboard.widthRatio,
+                        (v, p) => expectNumber(v, p, { exclusiveMin: 0, max: 1 }), kp),
+                      offsetXPx: readOptionalField(kObj, 'offsetXPx', d.layout.keyboard.offsetXPx, expectNumber, kp),
+                      offsetYPx: readOptionalField(kObj, 'offsetYPx', undefined, expectNumber, kp),
+                    };
+                  })(),
             gapPx: readOptionalField(lObj, 'gapPx', d.layout.gapPx, (v, p) => expectNumber(v, p, { min: 0 }), lp),
             paddingPx: readOptionalField(
               lObj,

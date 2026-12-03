@@ -1,5 +1,6 @@
 import { secondsToMicros } from '../time/clock';
 import type { ProjectDocument, VisualPreset } from './project';
+import { resolveStageLayout } from './stageLayout';
 import type { TimelineIR } from './timeline';
 
 export interface ResolvedCompositionTiming {
@@ -18,16 +19,8 @@ export function computeWaterfallFallSeconds(
   canvasWidth: number,
   canvasHeight: number,
 ): number {
-  const W = Math.max(1, canvasWidth);
-  const H = Math.max(1, canvasHeight);
-  const uiScale = Math.min(W, H) / 1080;
-  const pad = visual.layout.paddingPx * uiScale;
-  const innerH = Math.max(1, H - pad * 2);
-  const kbdH = visual.layout.keyboard.visible ? innerH * visual.layout.keyboard.heightRatio : 0;
-  const waterfallTop = pad + visual.layout.waterfall.offsetYRatio * innerH;
-  const kbdTop = H - pad - kbdH + visual.layout.keyboard.offsetYRatio * innerH;
-  const waterfallBottom = Math.max(waterfallTop + 10 * uiScale, kbdTop);
-  const waterfallH = waterfallBottom - waterfallTop;
+  const { uiScale, keyboardTop, waterfallTop } = resolveStageLayout(visual.layout, canvasWidth, canvasHeight);
+  const waterfallH = keyboardTop - waterfallTop;
   const pxPerSec = Math.max(10 * uiScale, visual.waterfall.speedPxPerSecond * uiScale);
   return waterfallH / pxPerSec;
 }

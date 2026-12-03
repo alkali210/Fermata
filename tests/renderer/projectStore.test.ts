@@ -95,6 +95,7 @@ describe('Project store concurrency, playback request isolation & bitmap cache',
       sourcePath: 'b-bg.png',
       bytesBase64: btoa(String.fromCharCode(...bgB)),
       fit: 'cover',
+      colorHex: '#000000',
       dimOpacity: 0.25,
       blurPx: 0,
     };
@@ -282,6 +283,14 @@ describe('Project store concurrency, playback request isolation & bitmap cache',
     await useProjectStore.getState().setProjectDocument(parsed);
     expect(useProjectStore.getState().backgroundImageBytes).toEqual(rawBg);
     expect(useProjectStore.getState().backgroundImageName).toBe('dropped-cover.png');
+    useProjectStore.getState().updateProject((draft) => {
+      if (draft.visual.background.kind === 'image') {
+        draft.visual.background.fit = 'contain';
+        draft.visual.background.colorHex = '#14385A';
+        draft.visual.background.dimOpacity = 0;
+        draft.visual.background.blurPx = 3;
+      }
+    });
 
     // Case 2: file path known -> stores sourcePath without duplicating bytesBase64
     useProjectStore.getState().loadBackgroundImageBytes(rawBg, 'picked.png', 'D:/proj/picked.png');
@@ -290,6 +299,7 @@ describe('Project store concurrency, playback request isolation & bitmap cache',
     if (bgWithPath.kind === 'image') {
       expect(bgWithPath.sourcePath).toBe('D:/proj/picked.png');
       expect(bgWithPath.bytesBase64).toBeUndefined();
+      expect(bgWithPath).toMatchObject({ fit: 'contain', colorHex: '#14385A', dimOpacity: 0, blurPx: 3 });
     }
   });
 

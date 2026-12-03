@@ -22,7 +22,7 @@ fn vsMain(@builtin(vertex_index) vid: u32) -> VsOut {
   let xPx = mix(uHit.xRange.x, uHit.xRange.y, c.x);
   let above = select(68.0 * uHit.logicalScale, filamentReach(), uHit.motion.x == 2.0);
   let top = max(uHit.motion.w, uHit.yPos - above - uHit.coreHalfWidthPx - 1.0);
-  let bottom = min(uHit.viewportSize.y - uHit.xRange.x, uHit.yPos + 96.0 * uHit.logicalScale + uHit.coreHalfWidthPx);
+  let bottom = min(uHit.viewportSize.y, uHit.yPos + 96.0 * uHit.logicalScale + uHit.coreHalfWidthPx);
   let yPx = select(top, bottom, c.y > 0.0);
   let ndc = vec2f(
     (xPx / uHit.viewportSize.x) * 2.0 - 1.0,

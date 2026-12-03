@@ -112,7 +112,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
   let band = isLightBand(styleKind);
   if (isContact || isNote || band) {
     let clip = uScene.waterfallClip;
-    if (any(in.pos.xy < clip.xy) || in.pos.x >= clip.z || in.pos.y >= uScene.viewportSize.y - clip.x) {
+    if (any(in.pos.xy < clip.xy) || in.pos.x >= clip.z) {
       discard;
     }
     if (isNote) {

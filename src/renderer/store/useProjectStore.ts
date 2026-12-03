@@ -6,6 +6,7 @@ import {
   createCustomGradientFromTrack,
   createDefaultProjectDocument,
   createDefaultVisualPreset,
+  DEFAULT_MEDIA_BACKGROUND_COLOR,
   getProjectTracks,
   resolveProjectTimeline,
   type ProjectDocument,
@@ -1024,13 +1025,15 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
     set((s) => {
       const prevEntry = captureHistoryEntry(s);
       const next = cloneProjectForEdit(s.project);
+      const previous = next.visual.background;
       next.visual.background = {
         kind: 'image',
         sourcePath: filePath || name,
         ...(filePath ? {} : { bytesBase64: encodeBytesToBase64(bytes) }),
-        fit: 'cover',
-        dimOpacity: 0.35,
-        blurPx: 0,
+        fit: previous.kind === 'image' ? previous.fit : 'cover',
+        colorHex: previous.kind === 'image' ? previous.colorHex : DEFAULT_MEDIA_BACKGROUND_COLOR,
+        dimOpacity: previous.kind === 'image' ? previous.dimOpacity : 0.35,
+        blurPx: previous.kind === 'image' ? previous.blurPx : 0,
       };
       return {
         project: next,

@@ -1,6 +1,7 @@
 import type { PerformanceNoteEvent, TimelineIR } from '@core/model/timeline';
 import { getNotesInWindow, getPedalStateAt } from '@core/model/timeline';
 import { getNoteGradientColors, resolveTrackNoteGradient, type VisualPreset } from '@core/model/project';
+import { resolveStageLayout } from '@core/model/stageLayout';
 import {
   evaluateDeterministicParticlesAt,
   PARTICLE_FLOATS_PER_INSTANCE,
@@ -146,6 +147,7 @@ export class WebGpuOffscreenRenderer {
   private bgBlurView!: GPUTextureView;
   private hdrTexture!: GPUTexture;
   private hdrView!: GPUTextureView;
+  private mediaKeyboardLayer: { texture: GPUTexture; view: GPUTextureView; bindGroup: GPUBindGroup } | null = null;
   private bloomTextures: GPUTexture[] = [];
   private bloomViews: GPUTextureView[] = [];
 
@@ -337,7 +339,8 @@ export class WebGpuOffscreenRenderer {
 
     const additiveBlend: GPUBlendState = {
       color: { srcFactor: 'src-alpha', dstFactor: 'one', operation: 'add' },
-      alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+      // Light adds energy, not coverage; the background still shows through.
+      alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
     };
 
     const bgMod = this.device.createShaderModule({ code: backgroundWgsl });
@@ -444,6 +447,7 @@ export class WebGpuOffscreenRenderer {
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
         { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       ],
     });
     const bloomLayout = this.device.createPipelineLayout({
@@ -519,6 +523,8 @@ export class WebGpuOffscreenRenderer {
     this.bgHdrTexture?.destroy();
     this.bgBlurTexture?.destroy();
     this.hdrTexture?.destroy();
+    this.mediaKeyboardLayer?.texture.destroy();
+    this.mediaKeyboardLayer = null;
     for (const tex of this.bloomTextures) tex.destroy();
 
     this.bgHdrTexture = this.device.createTexture({
@@ -530,13 +536,7 @@ export class WebGpuOffscreenRenderer {
         GPUTextureUsage.COPY_SRC,
     });
     this.bgHdrView = this.bgHdrTexture.createView();
-    this.keyboardLayerBindGroup = this.device.createBindGroup({
-      layout: this.keyboardLayerPipeline.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: { buffer: this.sceneUniformBuf } },
-        { binding: 1, resource: this.bgHdrView },
-      ],
-    });
+    this.keyboardLayerBindGroup = this.createKeyboardLayerBindGroup(this.bgHdrView);
 
     const blurW = Math.max(1, Math.floor(width / 2));
     const blurH = Math.max(1, Math.floor(height / 2));
@@ -598,6 +598,7 @@ export class WebGpuOffscreenRenderer {
           { binding: 1, resource: this.linearSampler },
           { binding: 2, resource: mainView },
           { binding: 3, resource: bloomView },
+          { binding: 4, resource: bufIdx === 7 ? this.bgHdrView : this.dummyFloatView },
         ],
       });
 
@@ -611,6 +612,30 @@ export class WebGpuOffscreenRenderer {
       makeBloomBg(6, this.bloomViews[1]!, this.dummyFloatView),
       makeBloomBg(7, this.hdrView, this.bloomViews[0]!),
     ];
+  }
+
+  private createKeyboardLayerBindGroup(view: GPUTextureView): GPUBindGroup {
+    return this.device.createBindGroup({
+      layout: this.keyboardLayerPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: this.sceneUniformBuf } },
+        { binding: 1, resource: view },
+      ],
+    });
+  }
+
+  private getMediaKeyboardLayer() {
+    // Media remains live until final composition. Only translucency needs its own scratch layer.
+    if (!this.mediaKeyboardLayer) {
+      const texture = this.device.createTexture({
+        size: { width: this.width, height: this.height },
+        format: this.hdrFormat,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      const view = texture.createView();
+      this.mediaKeyboardLayer = { texture, view, bindGroup: this.createKeyboardLayerBindGroup(view) };
+    }
+    return this.mediaKeyboardLayer;
   }
 
   resize(width: number, height: number): void {
@@ -722,7 +747,7 @@ export class WebGpuOffscreenRenderer {
       texture?.destroy();
       texture = this.device.createTexture({
         size: { width, height },
-        format: 'rgba8unorm',
+        format: 'rgba8unorm-srgb',
         usage:
           GPUTextureUsage.TEXTURE_BINDING |
           GPUTextureUsage.COPY_DST |
@@ -733,7 +758,7 @@ export class WebGpuOffscreenRenderer {
       this.bgImageSize = [width, height];
       this.bgBindGroup = this.createBgBindGroup(this.bgView);
     }
-    this.device.queue.copyExternalImageToTexture({ source }, { texture }, { width, height });
+    this.device.queue.copyExternalImageToTexture({ source }, { texture, colorSpace: 'srgb' }, { width, height });
   }
 
   private ensureKeyGeometry(minMidi: number, maxMidi: number): void {
@@ -794,20 +819,16 @@ export class WebGpuOffscreenRenderer {
     const perfMicros = compositionMicros - (params.leadInMicros ?? 0);
     const W = this.width;
     const H = this.height;
-    // Uniform logical canvas scale anchored at 1080p minor axis so preview and export match visually.
-    const uiScale = Math.min(W, H) / 1080;
-
-    const pad = visual.layout.paddingPx * uiScale;
-    const innerW = Math.max(1, W - pad * 2);
-    const innerH = Math.max(1, H - pad * 2);
+    const {
+      uiScale, pad, innerW, innerH, waterfallTop,
+      keyboardLeft: kbdLeft, keyboardTop: kbdTop, keyboardWidth: kbdW, keyboardHeight: kbdH,
+    } = resolveStageLayout(visual.layout, W, H);
 
     // 1. Layout 3 zones — waterfall enters from top edge smoothly behind transparent score
     const scoreH = visual.layout.score.visible ? innerH * visual.layout.score.heightRatio : 0;
-    const kbdH = visual.layout.keyboard.visible ? innerH * visual.layout.keyboard.heightRatio : 0;
+    const kbdRight = kbdLeft + kbdW;
     const scoreTop = pad + visual.layout.score.offsetYRatio * innerH;
-    const waterfallTop = pad + visual.layout.waterfall.offsetYRatio * innerH;
-    const kbdTop = H - pad - kbdH + visual.layout.keyboard.offsetYRatio * innerH;
-    const waterfallBottom = Math.max(waterfallTop + 10 * uiScale, kbdTop);
+    const waterfallBottom = kbdTop;
     const waterfallH = waterfallBottom - waterfallTop;
     const waterfallVisible = visual.layout.waterfall.visible;
     const { hitLine, velocityResponsive, releaseDecaySeconds: decaySec } = visual.waterfall;
@@ -819,6 +840,7 @@ export class WebGpuOffscreenRenderer {
     this.bgUniformF32[2] = this.bgImageSize[0];
     this.bgUniformF32[3] = this.bgImageSize[1];
     const bg = visual.background;
+    const mediaBackground = bg.kind === 'image' || bg.kind === 'video';
     if (bg.kind === 'solid') {
       this.bgUniformU32[4] = 0;
       this.bgUniformU32[5] = 0;
@@ -843,9 +865,7 @@ export class WebGpuOffscreenRenderer {
       this.bgUniformU32[5] = bg.fit === 'cover' ? 0 : 1;
       this.bgUniformF32[6] = 0;
       this.bgUniformF32[7] = bg.dimOpacity;
-      const fallbackBg = parseHexToLinearRgba('#0B0D12', 1);
-      this.bgUniformF32.set(fallbackBg, 8);
-      this.bgUniformF32.set(fallbackBg, 12);
+      this.bgUniformF32.set(parseHexToLinearRgba(bg.colorHex), 8);
       this.bgUniformF32[16] = bg.blurPx * uiScale;
     }
     this.device.queue.writeBuffer(this.bgUniformBuf, 0, this.bgUniformData);
@@ -856,10 +876,10 @@ export class WebGpuOffscreenRenderer {
     this.sceneUniformData[2] = uiScale;
     const kbdOpacity = visual.waterfall.keyboard.opacity;
     this.sceneUniformData[3] = kbdOpacity;
-    this.sceneUniformData[4] = pad;
-    this.sceneUniformData[5] = Math.max(pad, waterfallTop);
-    this.sceneUniformData[6] = W - pad;
-    this.sceneUniformData[7] = Math.min(H - pad, waterfallBottom);
+    this.sceneUniformData[4] = kbdLeft;
+    this.sceneUniformData[5] = waterfallTop;
+    this.sceneUniformData[6] = kbdRight;
+    this.sceneUniformData[7] = waterfallBottom;
     this.device.queue.writeBuffer(this.sceneUniformBuf, 0, this.sceneUniformData);
 
     // 4. Score overlay uniforms — preserve exact single-system bitmap aspect ratio inside panel
@@ -994,7 +1014,7 @@ export class WebGpuOffscreenRenderer {
     this.ensureKeyGeometry(minMidi, maxMidi);
 
     const keyboardVisible = visual.layout.keyboard.visible && kbdH > 2;
-    const contactCenterY = Math.min(waterfallBottom, H - pad - 0.5);
+    const contactCenterY = Math.min(waterfallBottom, H - 0.5);
     const drawKeys = keyboardVisible && kbdOpacity > 0;
     const filament = drawHitLine && hitLine.beamStyle === 'filament';
     const lineTint = drawHitLine ? parseHexToLinearRgba(hitLine.colorHex) : null;
@@ -1048,9 +1068,9 @@ export class WebGpuOffscreenRenderer {
     // 5c. Waterfall note instances
     const noteStartIdx = rectCount;
     let spillNoteCount = 0;
-    const pxPerSec = visual.waterfall.speedPxPerSecond * uiScale;
-    const lookAheadMicros = Math.ceil((waterfallH / Math.max(10 * uiScale, pxPerSec)) * 1_000_000);
-    const visibleNotes = waterfallVisible
+    const pxPerSec = Math.max(10, visual.waterfall.speedPxPerSecond) * uiScale;
+    const lookAheadMicros = Math.ceil((waterfallH / pxPerSec) * 1_000_000);
+    const visibleNotes = waterfallVisible && waterfallH > 0
       ? getNotesInWindow(timeline, perfMicros - 50_000, perfMicros + lookAheadMicros)
       : [];
 
@@ -1067,8 +1087,8 @@ export class WebGpuOffscreenRenderer {
       const key = this.cachedKeyByPitch.get(note.midiPitch);
       if (!key) continue;
 
-      const x = pad + key.xNorm * innerW + noteGap * 0.5;
-      const w = Math.max(2 * uiScale, key.wNorm * innerW - noteGap);
+      const x = kbdLeft + key.xNorm * kbdW + noteGap * 0.5;
+      const w = Math.max(2 * uiScale, key.wNorm * kbdW - noteGap);
 
       const yBottom =
         waterfallBottom - ((note.startMicros - perfMicros) / 1_000_000) * pxPerSec;
@@ -1136,7 +1156,7 @@ export class WebGpuOffscreenRenderer {
       // Subtle dark fallboard felt rail at top edge of keyboard
       const railH = Math.max(2, 4 * uiScale);
       this.writeRectInstance(
-        rectCount++, pad, kbdTop - railH * 0.4, innerW, railH,
+        rectCount++, kbdLeft, kbdTop - railH * 0.4, kbdW, railH,
         [0.03, 0.008, 0.012, 0.92], [0.01, 0.01, 0.014, 0.96], 0, 0, 1, 0, 3,
       );
 
@@ -1144,8 +1164,8 @@ export class WebGpuOffscreenRenderer {
       // Pass 1: White keys (styleKind = 1)
       for (const k of this.cachedKeys) {
         if (k.isBlack) continue;
-        const kx = pad + k.xNorm * innerW + keyPad;
-        const kw = Math.max(2 * uiScale, k.wNorm * innerW - keyPad * 2);
+        const kx = kbdLeft + k.xNorm * kbdW + keyPad;
+        const kw = Math.max(2 * uiScale, k.wNorm * kbdW - keyPad * 2);
         const activeNote = activeNoteByPitch[k.midiPitch];
         const litNote = activeNote ?? releasedNoteByPitch[k.midiPitch];
         const glow = releaseGlowByPitch[k.midiPitch] ?? 0;
@@ -1188,8 +1208,8 @@ export class WebGpuOffscreenRenderer {
       // Pass 2: Soft cast shadows under black keys (styleKind = 3)
       for (const k of this.cachedKeys) {
         if (!k.isBlack) continue;
-        const kx = pad + k.xNorm * innerW;
-        const kw = Math.max(2 * uiScale, k.wNorm * innerW);
+        const kx = kbdLeft + k.xNorm * kbdW;
+        const kw = Math.max(2 * uiScale, k.wNorm * kbdW);
         const kh = kbdH * 0.62;
         this.writeRectInstance(
           rectCount++, kx + 1.5 * uiScale, kbdTop + uiScale, kw + 2.5 * uiScale, kh + 3.5 * uiScale,
@@ -1200,8 +1220,8 @@ export class WebGpuOffscreenRenderer {
       // Pass 3: Black keys (styleKind = 2)
       for (const k of this.cachedKeys) {
         if (!k.isBlack) continue;
-        const kx = pad + k.xNorm * innerW;
-        const kw = Math.max(2 * uiScale, k.wNorm * innerW);
+        const kx = kbdLeft + k.xNorm * kbdW;
+        const kw = Math.max(2 * uiScale, k.wNorm * kbdW);
         const activeNote = activeNoteByPitch[k.midiPitch];
         const litNote = activeNote ?? releasedNoteByPitch[k.midiPitch];
         const glow = releaseGlowByPitch[k.midiPitch] ?? 0;
@@ -1239,9 +1259,9 @@ export class WebGpuOffscreenRenderer {
         const pedH = Math.max(2, 4 * uiScale);
         this.writeRectInstance(
           rectCount++,
-          pad + innerW * 0.25,
+          kbdLeft + kbdW * 0.25,
           kbdTop + kbdH - pedH,
-          innerW * 0.5,
+          kbdW * 0.5,
           pedH,
           pedCol,
           pedCol,
@@ -1267,8 +1287,8 @@ export class WebGpuOffscreenRenderer {
         const sustainedNote = heldNote ?? (glow > 0.02 ? releasedNoteByPitch[pitch] : undefined);
         const contactNote = strikeDurationMicros ? strikeNoteByPitch[pitch] : sustainedNote;
         if (!contactNote && !sustainedNote) continue;
-        const cx = pad + (key.xNorm + key.wNorm * 0.5) * innerW;
-        const w = Math.max(2 * uiScale, key.wNorm * innerW - (key.isBlack ? 0 : 2 * uiScale));
+        const cx = kbdLeft + (key.xNorm + key.wNorm * 0.5) * kbdW;
+        const w = Math.max(2 * uiScale, key.wNorm * kbdW - (key.isBlack ? 0 : 2 * uiScale));
         if (contactKind !== 0 && contactNote) {
           const col = trackColorMap.get(contactNote.trackId)!;
           const ageSec = (perfMicros - contactNote.startMicros) / 1_000_000;
@@ -1356,7 +1376,7 @@ export class WebGpuOffscreenRenderer {
             ]
           : [palCol[0], palCol[1], palCol[2]];
 
-        const keyCenterX = pad + (key.xNorm + key.wNorm * 0.5) * innerW;
+        const keyCenterX = kbdLeft + (key.xNorm + key.wNorm * 0.5) * kbdW;
 
         // Primary onset burst
         if (note.startMicros >= lookbackStart && note.startMicros <= perfMicros) {
@@ -1379,7 +1399,7 @@ export class WebGpuOffscreenRenderer {
           stepUs <= perfMicros && stepUs < note.endMicros;
           stepUs += sustainStepUs
         ) {
-          const jitterX = ((((seedMix ^ stepUs) & 0xff) / 255) - 0.5) * key.wNorm * innerW * 0.7;
+          const jitterX = ((((seedMix ^ stepUs) & 0xff) / 255) - 0.5) * key.wNorm * kbdW * 0.7;
           triggers.push({
             x: keyCenterX + jitterX,
             y: waterfallBottom,
@@ -1409,7 +1429,7 @@ export class WebGpuOffscreenRenderer {
       );
 
       const ribbonClip = visual.particles.style === 'ribbon'
-        ? { left: pad, top: Math.max(pad, waterfallTop), right: W - pad, bottom: H - pad }
+        ? { left: kbdLeft, top: waterfallTop, right: kbdRight, bottom: H }
         : undefined;
       for (const p of evaluatedParticles) {
         if (particleCount === MAX_PARTICLE_INSTANCES) break;
@@ -1454,15 +1474,15 @@ export class WebGpuOffscreenRenderer {
       this.hitUniformData.set(lineTint!, 4);
       this.hitUniformData[8] = hitLine.glowIntensity;
       this.hitUniformData[9] = uiScale;
-      this.hitUniformData[10] = pad;
-      this.hitUniformData[11] = W - pad;
+      this.hitUniformData[10] = kbdLeft;
+      this.hitUniformData[11] = kbdRight;
       const animated = hitLine.beamStyle !== 'steady';
       this.hitUniformData[12] = filament ? 2 : Number(animated);
       // Filament knots evolve over 16 turns. Bound the clock without resetting them every turn.
       const turns = animated ? (compositionMicros * hitLine.beamSpeed / 4_000_000) % (filament ? 16 : 1) : 0;
       this.hitUniformData[13] = turns * 2 * Math.PI;
       this.hitUniformData[14] = animated ? hitLine.beamLiftPx * uiScale : 0;
-      this.hitUniformData[15] = Math.max(pad, waterfallTop);
+      this.hitUniformData[15] = waterfallTop;
       const field = this.hitUniformData;
       field.fill(0, BEAM_HEADER_FLOATS);
       const lastSample = BEAM_SAMPLE_COUNT - 1;
@@ -1479,7 +1499,7 @@ export class WebGpuOffscreenRenderer {
         const center = (key.xNorm + key.wNorm * 0.5) * lastSample;
         // Keep adjacent filament strikes distinct, even on the black keys of a chord.
         const sigma = filament ? Math.max(1, key.wNorm * 0.58 * lastSample)
-          : Math.max(43 * uiScale / innerW, key.wNorm * 1.55) * lastSample;
+          : Math.max(43 * uiScale / kbdW, key.wNorm * 1.55) * lastSample;
         const from = Math.max(0, Math.ceil(center - sigma * 3));
         const to = Math.min(lastSample, Math.floor(center + sigma * 3));
         for (let sample = from; sample <= to; sample++) {
@@ -1502,6 +1522,7 @@ export class WebGpuOffscreenRenderer {
       this.bloomUniformData[2] = visual.bloom.threshold;
       this.bloomUniformData[3] = visual.bloom.enabled ? visual.bloom.intensity : 0;
       this.bloomUniformData[4] = Math.min(2.0, Math.max(0.0, visual.bloom.radiusPx / 8.0));
+      this.bloomUniformData[5] = Number(mediaBackground);
       this.device.queue.writeBuffer(this.bloomUniformBufs[idx]!, 0, this.bloomUniformData);
     };
     writeBloomBuf(0, W, H);
@@ -1514,7 +1535,7 @@ export class WebGpuOffscreenRenderer {
     writeBloomBuf(7, W, H);
 
     const shouldGaussianBlurBg =
-      (bg.kind === 'image' || bg.kind === 'video') && this.bgView !== null && bg.blurPx > 0.25;
+      mediaBackground && this.bgView !== null && bg.blurPx > 0.25;
     if (shouldGaussianBlurBg) {
       const blurH = this.bgBlurTexture.height;
       const sigmaFull = bg.blurPx * uiScale * 0.55;
@@ -1589,11 +1610,13 @@ export class WebGpuOffscreenRenderer {
       blurVPass.end();
     }
 
-    encoder.copyTextureToTexture(
-      { texture: this.bgHdrTexture },
-      { texture: this.hdrTexture },
-      { width: W, height: H },
-    );
+    if (!mediaBackground) {
+      encoder.copyTextureToTexture(
+        { texture: this.bgHdrTexture },
+        { texture: this.hdrTexture },
+        { width: W, height: H },
+      );
+    }
 
     const sceneDescriptor: GPURenderPassDescriptor = {
       colorAttachments: [
@@ -1604,7 +1627,12 @@ export class WebGpuOffscreenRenderer {
         },
       ],
     };
-    let scenePass = encoder.beginRenderPass(sceneDescriptor);
+    // Media is SDR. Keep it out of the foreground bloom and composite it after lighting.
+    let scenePass = mediaBackground
+      ? encoder.beginRenderPass({ colorAttachments: [{
+          view: this.hdrView, clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store',
+        }] })
+      : encoder.beginRenderPass(sceneDescriptor);
     const railRow = Math.max(0, Math.min(H, Math.ceil(waterfallBottom - 0.5)));
 
     if (noteInstanceCount > 0) {
@@ -1623,12 +1651,12 @@ export class WebGpuOffscreenRenderer {
 
     if (keyInstanceCount > 0) {
       const translucent = kbdOpacity < 1;
+      const mediaLayer = translucent && mediaBackground ? this.getMediaKeyboardLayer() : null;
       if (translucent) {
-        // The score was the last reader of the background. Reuse its HDR target as
-        // transparent scratch instead of allocating a second full-resolution layer.
+        // With procedural backgrounds, the score was the last reader of the background target.
         scenePass.end();
         scenePass = encoder.beginRenderPass({ colorAttachments: [{
-          view: this.bgHdrView, clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store',
+          view: mediaLayer?.view ?? this.bgHdrView, clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store',
         }] });
       }
       scenePass.setPipeline(this.rectPipeline);
@@ -1643,7 +1671,7 @@ export class WebGpuOffscreenRenderer {
         const to = Math.max(from, Math.min(H, Math.ceil(kbdTop + kbdH) + margin));
         scenePass.setScissorRect(0, from, W, to - from);
         scenePass.setPipeline(this.keyboardLayerPipeline);
-        scenePass.setBindGroup(0, this.keyboardLayerBindGroup);
+        scenePass.setBindGroup(0, mediaLayer?.bindGroup ?? this.keyboardLayerBindGroup);
         scenePass.draw(3);
         scenePass.setScissorRect(0, 0, W, H);
       }
@@ -1766,6 +1794,7 @@ export class WebGpuOffscreenRenderer {
     this.bgHdrTexture.destroy();
     this.bgBlurTexture.destroy();
     this.hdrTexture.destroy();
+    this.mediaKeyboardLayer?.texture.destroy();
     for (const tex of this.bloomTextures) tex.destroy();
     this.dummyTex.destroy();
     this.dummyFloatTex.destroy();

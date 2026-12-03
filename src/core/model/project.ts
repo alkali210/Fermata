@@ -35,7 +35,11 @@ interface LayoutZoneConfig {
 export interface LayoutConfig {
   score: LayoutZoneConfig;
   waterfall: LayoutZoneConfig;
-  keyboard: LayoutZoneConfig;
+  keyboard: LayoutZoneConfig & {
+    widthRatio: number;
+    offsetXPx: number;
+    offsetYPx?: number;
+  };
   gapPx: number;
   paddingPx: number;
 }
@@ -45,9 +49,12 @@ interface GradientStop {
   colorHex: string;
 }
 
+export const DEFAULT_MEDIA_BACKGROUND_COLOR = '#000000';
+
 interface MediaBackground {
   sourcePath: string;
   fit: 'cover' | 'contain';
+  colorHex: string;
   dimOpacity: number;
   blurPx: number;
 }
@@ -245,7 +252,7 @@ export function createDefaultVisualPreset(): VisualPreset {
     layout: {
       score: { visible: true, heightRatio: 0.34, offsetYRatio: 0 },
       waterfall: { visible: true, heightRatio: 0.51, offsetYRatio: 0 },
-      keyboard: { visible: true, heightRatio: 0.15, offsetYRatio: 0 },
+      keyboard: { visible: true, heightRatio: 0.15, offsetYRatio: 0, widthRatio: 1, offsetXPx: 0 },
       gapPx: 0,
       paddingPx: 0,
     },

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createDefaultProjectDocument } from '@core/model/project';
+import { resolveStageLayout } from '@core/model/stageLayout';
 import { createTimelineIR } from '@core/model/timeline';
 import {
   compositionToTimelineMicros,
@@ -21,6 +22,47 @@ describe('Composition timing, auto lead-in, and outro tail', () => {
     const portrait = computeWaterfallFallSeconds(doc.visual, 1080, 1920);
     // 1920 * (1 - 0.15) = 1632 px at 320 px/s => 5.1 s
     expect(portrait).toBeCloseTo(1632 / 320, 5);
+  });
+
+  it.each([[1920, 1080], [1080, 1920], [3840, 2160]])(
+    'keeps shifted keys and waterfall timing within a %i×%i stage',
+    (width, height) => {
+      const { visual } = createDefaultProjectDocument();
+      const { keyboard } = visual.layout;
+      const scale = Math.min(width, height) / 1080;
+      visual.layout.paddingPx = 32;
+      keyboard.widthRatio = 0.75;
+      keyboard.offsetXPx = 120;
+      keyboard.offsetYPx = 160;
+      const moved = resolveStageLayout(visual.layout, width, height);
+      expect(moved.keyboardLeft).toBeCloseTo(152 * scale);
+      expect(computeWaterfallFallSeconds(visual, width, height)).toBeCloseTo(
+        ((height / scale - 64) * 0.85 - 160) / 320,
+      );
+
+      keyboard.offsetXPx = keyboard.offsetYPx = -10_000;
+      const low = resolveStageLayout(visual.layout, width, height);
+      expect(low.offsetXPx).toBe(-32);
+      expect(low.offsetYPx).toBe(-32);
+      expect(low.keyboardLeft).toBe(0);
+      expect(low.keyboardTop + low.keyboardHeight).toBeCloseTo(height);
+
+      keyboard.offsetXPx = keyboard.offsetYPx = 10_000;
+      const high = resolveStageLayout(visual.layout, width, height);
+      expect(high.keyboardLeft + high.keyboardWidth).toBeCloseTo(width);
+      expect(high.keyboardTop).toBeCloseTo(0);
+      expect(computeWaterfallFallSeconds(visual, width, height)).toBe(0);
+    },
+  );
+
+  it('does not let an unpadded full-width keyboard shift sideways or down', () => {
+    const { visual } = createDefaultProjectDocument();
+    visual.layout.keyboard.offsetXPx = 18;
+    visual.layout.keyboard.offsetYPx = -18;
+    const stage = resolveStageLayout(visual.layout, 1920, 1080);
+    expect(stage.keyboardLeft).toBe(0);
+    expect(stage.keyboardWidth).toBe(1920);
+    expect(stage.keyboardTop).toBe(918);
   });
 
   it('calculates autoLeadIn minus pickup time, supports manual lead-in, and adds tailSeconds', () => {

@@ -13,6 +13,7 @@ import {
 import { buildDefaultExportFileName } from '@core/model/filename';
 import {
   CONTACT_STYLES,
+  DEFAULT_MEDIA_BACKGROUND_COLOR,
   getNoteGradientColors,
   getProjectTracks,
   HIT_LINE_BEAM_STYLES,
@@ -22,6 +23,7 @@ import {
   WATERFALL_NOTE_STYLES,
   type WaterfallNoteGradientStyle,
 } from '@core/model/project';
+import { resolveStageLayout } from '@core/model/stageLayout';
 import { resolveCompositionTiming } from '@core/model/timing';
 import { getVoiceTrackLayout } from '@core/model/timeline';
 import { PARTICLE_STYLES } from '@core/model/visualState';
@@ -116,20 +118,20 @@ function SliderRow({
   onChange: (next: number) => void;
 }) {
   const { begin, end } = useContinuousHistoryEdit();
+  const formattedValue = `${Number.isInteger(step) ? value : value.toFixed(2)}${suffix}`;
   return (
     <label className="block space-y-1">
       <div className="flex items-center justify-between text-xs">
         <span className="text-[#959FB3]">{label}</span>
-        <span className="font-mono tabular-nums text-[#E2E7F2]">
-          {Number.isInteger(step) ? value : value.toFixed(2)}
-          {suffix}
-        </span>
+        <span aria-hidden="true" className="font-mono tabular-nums text-[#E2E7F2]">{formattedValue}</span>
       </div>
       <input
         type="range"
         min={min}
         max={max}
         step={step}
+        disabled={min === max}
+        aria-valuetext={formattedValue}
         value={value}
         onPointerDown={() => {
           begin();
@@ -138,7 +140,7 @@ function SliderRow({
         }}
         onBlur={end}
         onChange={(e) => onChange(Number(e.target.value))}
-        className="h-1 w-full cursor-pointer accent-[#5BC0EB]"
+        className="h-1 w-full cursor-pointer accent-[#5BC0EB] disabled:cursor-default disabled:opacity-50"
       />
     </label>
   );
@@ -275,6 +277,10 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
     : [];
   const timing = resolveCompositionTiming(project, timeline);
   const isPortrait = project.export.height > project.export.width;
+  const stage = activeTab === 'stage' ? resolveStageLayout(v.layout, project.export.width, project.export.height) : null;
+  const minKeyboardOffset = Math.ceil(stage?.minOffsetPx ?? 0);
+  const maxKeyboardOffsetX = Math.floor(stage?.maxOffsetXPx ?? 0);
+  const maxKeyboardOffsetY = Math.floor(stage?.maxOffsetYPx ?? 0);
 
   useEffect(() => {
     let cancelled = false;
@@ -367,7 +373,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
       </nav>
 
       <div className="flex-1 overflow-y-auto">
-        {activeTab === 'stage' && (
+        {stage && (
           <>
             <Section title={t('Three-zone layout')}>
               <ToggleRow
@@ -409,6 +415,48 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 onChange={(val) => {
                   updateProject((d) => {
                     d.visual.layout.keyboard.heightRatio = val;
+                  });
+                  if (project.timing.autoLeadIn) {
+                    void resyncLiveAudio();
+                  }
+                }}
+              />
+              <SliderRow
+                label={t('Keyboard width')}
+                value={Math.round(v.layout.keyboard.widthRatio * 100)}
+                min={50}
+                max={100}
+                step={1}
+                suffix="%"
+                onChange={(val) =>
+                  updateProject((d) => {
+                    d.visual.layout.keyboard.widthRatio = val / 100;
+                  })
+                }
+              />
+              <SliderRow
+                label={t('Keyboard horizontal offset')}
+                value={Math.min(maxKeyboardOffsetX, Math.max(minKeyboardOffset, Math.round(stage.offsetXPx)))}
+                min={minKeyboardOffset}
+                max={maxKeyboardOffsetX}
+                step={1}
+                suffix=" px"
+                onChange={(val) =>
+                  updateProject((d) => {
+                    d.visual.layout.keyboard.offsetXPx = val;
+                  })
+                }
+              />
+              <SliderRow
+                label={t('Keyboard vertical offset')}
+                value={Math.min(maxKeyboardOffsetY, Math.max(minKeyboardOffset, Math.round(stage.offsetYPx)))}
+                min={minKeyboardOffset}
+                max={maxKeyboardOffsetY}
+                step={1}
+                suffix=" px"
+                onChange={(val) => {
+                  updateProject((d) => {
+                    d.visual.layout.keyboard.offsetYPx = val;
                   });
                   if (project.timing.autoLeadIn) {
                     void resyncLiveAudio();
@@ -477,10 +525,13 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                             ],
                           };
                         } else {
+                          const previous = d.visual.background;
                           d.visual.background = {
                             kind,
                             sourcePath: kind === 'image' ? backgroundImageName ?? '' : '',
                             fit: 'cover',
+                            colorHex: previous.kind === 'image' || previous.kind === 'video'
+                              ? previous.colorHex : DEFAULT_MEDIA_BACKGROUND_COLOR,
                             dimOpacity: 0.35,
                             blurPx: 0,
                           };
@@ -630,12 +681,22 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                       ))}
                     </div>
                   </div>
+                  <ColorRow
+                    label={t('Background color')}
+                    value={v.background.colorHex}
+                    onChange={(hex) =>
+                      updateProject((d) => {
+                        const bg = d.visual.background;
+                        if (bg.kind === 'image' || bg.kind === 'video') bg.colorHex = hex;
+                      })
+                    }
+                  />
                   <SliderRow
                     label={t('Dim overlay')}
                     value={v.background.dimOpacity}
                     min={0}
-                    max={0.9}
-                    step={0.02}
+                    max={1}
+                    step={0.01}
                     onChange={(val) =>
                       updateProject((d) => {
                         const bg = d.visual.background;

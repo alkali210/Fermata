@@ -195,12 +195,28 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     expect(project.visual.waterfall.hitLine).toMatchObject(expected);
   });
 
+  it('round-trips keyboard placement and keeps older presets at full width', () => {
+    const doc = createDefaultProjectDocument();
+    Object.assign(doc.visual.layout.keyboard, { widthRatio: 0.72, offsetXPx: -20, offsetYPx: 182 });
+    doc.visual.layout.paddingPx = 24;
+    const placement = doc.visual.layout.keyboard;
+    expect(parseProjectDocument(serializeProjectDocument(doc)).visual.layout.keyboard).toEqual(placement);
+    expect(parseVisualPreset(serializeVisualPreset(doc.visual)).layout.keyboard).toEqual(placement);
+    const old = parseVisualPreset(JSON.stringify({
+      schemaVersion: 1, layout: { keyboard: { offsetYRatio: -0.15 } },
+      background: { kind: 'image', fit: 'contain', sourcePath: 'cover.png' },
+    }));
+    expect(old.layout.keyboard).toMatchObject({ widthRatio: 1, offsetXPx: 0, offsetYRatio: -0.15 });
+    expect(old.background).toMatchObject({ colorHex: '#000000' });
+  });
+
   it('round-trips video backgrounds as linked assets in projects and presets', () => {
     const doc = createDefaultProjectDocument('Video backdrop');
     const background = {
       kind: 'video' as const,
       sourcePath: '素材/背景.webm',
       fit: 'contain' as const,
+      colorHex: '#324658',
       dimOpacity: 0.22,
       blurPx: 4,
     };

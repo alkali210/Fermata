@@ -69,13 +69,13 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
       }
     }
     let imgUv = (in.uv - vec2f(0.5, 0.5)) * scale + vec2f(0.5, 0.5);
-    if (imgUv.x < 0.0 || imgUv.x > 1.0 || imgUv.y < 0.0 || imgUv.y > 1.0) {
-      color = vec4f(0.0, 0.0, 0.0, 1.0);
-    } else {
-      color = textureSampleLevel(bgTexture, bgSampler, imgUv, 0.0);
+    if (all(imgUv >= vec2f(0.0)) && all(imgUv <= vec2f(1.0))) {
+      // The media texture's sRGB view decodes to linear light when sampled.
+      let media = textureSampleLevel(bgTexture, bgSampler, imgUv, 0.0);
+      let dimmed = media.rgb * (1.0 - clamp(uBg.dimAmount, 0.0, 1.0));
+      color = vec4f(mix(color.rgb, dimmed, media.a), 1.0);
     }
   }
 
-  let dimmed = color.rgb * (1.0 - clamp(uBg.dimAmount, 0.0, 1.0));
-  return vec4f(dimmed, 1.0);
+  return vec4f(color.rgb, 1.0);
 }
