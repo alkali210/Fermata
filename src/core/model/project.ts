@@ -10,7 +10,7 @@ import {
   type NoteGradientConfig,
   type WaterfallNoteGradientStyle,
 } from './noteGradient';
-import type { TrackInfo } from './timeline';
+import { getVoiceTrackLayout, type TimelineIR, type TrackInfo } from './timeline';
 import type { ParticleSimConfig } from './visualState';
 
 export {
@@ -204,6 +204,8 @@ export interface ProjectDocument {
   title: string;
   score?: ProjectScore;
   tracks: TrackInfo[];
+  splitVoices: boolean;
+  voiceTracks: TrackInfo[];
   visual: VisualPreset;
   audio: AudioConfig;
   export: ExportConfig;
@@ -213,6 +215,19 @@ export interface ProjectDocument {
     /** Null keeps the end of the composition as the trim endpoint. */
     endMicros: CompositionTimeMicros | null;
   };
+}
+
+export function getProjectTracks(project: ProjectDocument): TrackInfo[] {
+  return project.splitVoices ? project.voiceTracks : project.tracks;
+}
+
+export function resolveProjectTimeline(project: ProjectDocument, timeline: TimelineIR): TimelineIR {
+  const settings = getProjectTracks(project);
+  if (project.splitVoices) {
+    const { tracks, performanceNotes } = getVoiceTrackLayout(timeline);
+    return { ...timeline, tracks: settings.length ? settings : tracks, performanceNotes };
+  }
+  return settings.length ? { ...timeline, tracks: settings } : timeline;
 }
 
 export const RESOLUTION_PRESETS = [
@@ -309,6 +324,8 @@ export function createDefaultProjectDocument(title = 'Untitled'): ProjectDocumen
     schemaVersion: SCHEMA_VERSION,
     title,
     tracks: [],
+    splitVoices: false,
+    voiceTracks: [],
     visual: createDefaultVisualPreset(),
     audio: { source: 'silent', volume: 1, muted: false, audioOffsetMs: 0 },
     export: {

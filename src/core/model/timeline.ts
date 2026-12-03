@@ -2,6 +2,10 @@ import type { PerformanceTimeMicros } from '../time/clock';
 import type { Rational } from '../time/rational';
 import type { NoteGradientConfig } from './noteGradient';
 
+export const TRACK_PALETTE = ['#38bdf8', '#a855f7', '#34d399', '#fbbf24', '#f472b6', '#fb7185'] as const;
+
+type ScoreVoice = number | string;
+
 export interface ScoreTime {
   measureIndex: number;
   beat: Rational;
@@ -12,7 +16,7 @@ export interface ScoreNote {
   id: string;
   midiPitch: number;
   staff: number;
-  voice: number;
+  voice: ScoreVoice;
   scoreTime: ScoreTime;
   durationBeats: Rational;
   tiedFromId?: string;
@@ -27,7 +31,7 @@ export interface PerformanceNoteEvent {
   endMicros: PerformanceTimeMicros;
   trackId: string;
   staff: number;
-  voice: number;
+  voice: ScoreVoice;
   scoreNoteIds: string[];
   repeatOccurrence: number;
 }
@@ -57,6 +61,7 @@ export interface TrackInfo {
   id: string;
   name: string;
   staff: number;
+  voice?: ScoreVoice;
   visible: boolean;
   muted: boolean;
   colorHex: string;
@@ -74,6 +79,47 @@ export interface TimelineIR {
   pedalEvents: PedalEvent[];
   repeatOccurrences: RepeatOccurrence[];
   timemap?: Array<{ tstampMs: number; onIds: string[]; offIds: string[] }>;
+}
+
+const voiceLayouts = new WeakMap<TimelineIR, Pick<TimelineIR, 'tracks' | 'performanceNotes'>>();
+
+/** Split each part's staff by written voice without changing playback timing or note links. */
+export function getVoiceTrackLayout(timeline: TimelineIR): Pick<TimelineIR, 'tracks' | 'performanceNotes'> {
+  const cached = voiceLayouts.get(timeline);
+  if (cached) return cached;
+
+  const staves = new Map(timeline.tracks.map((staff) => [
+    staff.id,
+    { staff, voices: new Map<ScoreVoice, TrackInfo>() },
+  ]));
+  const performanceNotes = timeline.performanceNotes.map((note) => {
+    const { staff, voices } = staves.get(note.trackId)!;
+    let track = voices.get(note.voice);
+    if (!track) {
+      track = {
+        ...staff,
+        id: `voice:${JSON.stringify([staff.id, note.voice])}`,
+        name: `${staff.name} — Voice ${note.voice}`,
+        voice: note.voice,
+      };
+      voices.set(note.voice, track);
+    }
+    return { ...note, trackId: track.id };
+  });
+  const tracks: TrackInfo[] = [];
+  for (const { voices } of staves.values()) {
+    const ordered = [...voices.entries()].sort(([a], [b]) => {
+      if (typeof a === 'number') return typeof b === 'number' ? a - b : -1;
+      return typeof b === 'number' ? 1 : a.localeCompare(b);
+    });
+    for (const [, track] of ordered) {
+      track.colorHex = TRACK_PALETTE[tracks.length % TRACK_PALETTE.length]!;
+      tracks.push(track);
+    }
+  }
+  const layout = { tracks, performanceNotes };
+  voiceLayouts.set(timeline, layout);
+  return layout;
 }
 
 function comparePerformanceNotes(a: PerformanceNoteEvent, b: PerformanceNoteEvent): number {

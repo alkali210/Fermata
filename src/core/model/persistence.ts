@@ -699,10 +699,16 @@ function validateTracks(raw: unknown, path: string): TrackInfo[] {
       tObj['noteGradient'] === undefined
         ? undefined
         : validateNoteGradient(tObj['noteGradient'], fallbackGradient, `${tp}.noteGradient`);
+    const voice = tObj['voice'];
     return {
       id: expectString(tObj['id'], `${tp}.id`),
       name: expectString(tObj['name'], `${tp}.name`),
       staff: expectNumber(tObj['staff'], `${tp}.staff`, { integer: true, min: 1 }),
+      ...(voice === undefined ? {} : {
+        voice: typeof voice === 'number'
+          ? expectNumber(voice, `${tp}.voice`, { integer: true })
+          : expectString(voice, `${tp}.voice`),
+      }),
       visible: expectBoolean(tObj['visible'], `${tp}.visible`),
       muted: expectBoolean(tObj['muted'], `${tp}.muted`),
       colorHex: expectString(tObj['colorHex'], `${tp}.colorHex`),
@@ -949,6 +955,10 @@ export function parseProjectDocument(json: string): ProjectDocument {
 
   const tracks =
     parsed['tracks'] === undefined ? defaults.tracks : validateTracks(parsed['tracks'], 'project.tracks');
+  const splitVoices = readOptionalField(parsed, 'splitVoices', defaults.splitVoices, expectBoolean, 'project');
+  const voiceTracks = parsed['voiceTracks'] === undefined
+    ? defaults.voiceTracks
+    : validateTracks(parsed['voiceTracks'], 'project.voiceTracks');
 
   const audio =
     parsed['audio'] === undefined
@@ -1020,6 +1030,8 @@ export function parseProjectDocument(json: string): ProjectDocument {
     title,
     ...(score ? { score } : {}),
     tracks,
+    splitVoices,
+    voiceTracks,
     visual,
     audio,
     export: exportCfg,

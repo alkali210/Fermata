@@ -1,5 +1,5 @@
 import type { ExportProgress, ExportResult } from '@core/interfaces/videoExporter';
-import type { ProjectDocument } from '@core/model/project';
+import { resolveProjectTimeline, type ProjectDocument } from '@core/model/project';
 import type { TimelineIR } from '@core/model/timeline';
 import { resolveCompositionTiming } from '@core/model/timing';
 import { createParticleSystemState } from '@core/model/visualState';
@@ -158,10 +158,7 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
   throwIfExportAborted(params.signal);
 
   const snapshotProject = structuredClone(params.project);
-  const snapshotTimeline: TimelineIR = {
-    ...params.timeline,
-    tracks: snapshotProject.tracks.length > 0 ? structuredClone(snapshotProject.tracks) : params.timeline.tracks,
-  };
+  const snapshotTimeline = { ...resolveProjectTimeline(snapshotProject, params.timeline) };
 
   const { width, height } = snapshotProject.export;
   const timing = resolveCompositionTiming(snapshotProject, snapshotTimeline);

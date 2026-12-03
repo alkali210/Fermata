@@ -260,6 +260,7 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     const legacyProject = parseProjectDocument(JSON.stringify({ schemaVersion: 1, title: 'Legacy' }));
     expect(legacyProject.timing).toEqual({ autoLeadIn: true, leadInSeconds: 2.0, tailSeconds: 2.0 });
     expect(legacyProject.visual.waterfall.noteStyle).toBe('flat');
+    expect(legacyProject.splitVoices).toBe(false);
 
     expect(() => parseProjectDocument('{not-json')).toThrow(/Invalid project JSON/i);
     expect(() =>

@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, FileMusic, ImagePlus, Sparkles } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { AlertTriangle, FileMusic, ImagePlus, Sparkles, X } from 'lucide-react';
+import { resolveProjectTimeline } from '@core/model/project';
 import { createParticleSystemState, type ParticleSystemState } from '@core/model/visualState';
 import { resolveCompositionTiming } from '@core/model/timing';
 import type { TimelineIR } from '@core/model/timeline';
@@ -35,6 +36,62 @@ interface PreviewBackgroundVideo {
   requestedMicros: number;
 }
 
+function DismissPreviewButton({ onDismiss, describedBy, className = '' }: {
+  onDismiss: () => void;
+  describedBy: string;
+  className?: string;
+}) {
+  const label = t('Dismiss preview message');
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      aria-describedby={describedBy}
+      title={label}
+      onClick={(event) => {
+        event.currentTarget.closest('section')?.focus({ preventScroll: true });
+        onDismiss();
+      }}
+      className={`grid size-7 shrink-0 place-items-center rounded hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-current ${className}`}
+    >
+      <X aria-hidden="true" className="size-4" />
+    </button>
+  );
+}
+
+const NOTICE_COLORS = {
+  error: 'border-rose-500/40 bg-rose-950/90 text-rose-200',
+  warning: 'border-amber-500/40 bg-amber-950/90 text-amber-200',
+  status: 'border-[#252D40] bg-[#141824] text-[#ECEFF7]',
+};
+
+function PreviewNotice({ children, onDismiss, tone = 'error', className = '' }: {
+  children: ReactNode;
+  onDismiss: () => void;
+  tone?: keyof typeof NOTICE_COLORS;
+  className?: string;
+}) {
+  const messageId = useId();
+  return (
+    <div className={`flex items-start gap-2 rounded-md border py-1 pl-3 pr-1 text-xs ${NOTICE_COLORS[tone]} ${className}`}>
+      <div id={messageId} role={tone === 'error' ? 'alert' : 'status'} className="min-w-0 flex-1 wrap-anywhere py-1.5">
+        {children}
+      </div>
+      <DismissPreviewButton onDismiss={onDismiss} describedBy={messageId} />
+    </div>
+  );
+}
+
+function ImportingNotice() {
+  const [dismissed, setDismissed] = useState(false);
+  if (dismissed) return null;
+  return (
+    <PreviewNotice tone="status" className="absolute left-3 top-3" onDismiss={() => setDismissed(true)}>
+      {t('Importing score…')}
+    </PreviewNotice>
+  );
+}
+
 export interface StageCanvasProps {
   onGpuReady?: (ctx: WebGpuDeviceContext) => void;
 }
@@ -55,11 +112,17 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
   const [gpuError, setGpuError] = useState<string | null>(null);
   const [backgroundError, setBackgroundError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [showWelcome, setShowWelcome] = useState(true);
+  const welcomeHeadingId = useId();
   const [gpuReadyNonce, setGpuReadyNonce] = useState(0);
   const [textureReadyNonce, setTextureReadyNonce] = useState(0);
 
   const project = useProjectStore((s) => s.project);
   const timeline = useProjectStore((s) => s.timeline);
+  const effectiveTimeline = useMemo(
+    () => timeline ? resolveProjectTimeline(project, timeline) : EMPTY_TIMELINE,
+    [project, timeline],
+  );
   const verovioResult = useProjectStore((s) => s.verovioResult);
   const scoreLayoutIndex = useProjectStore((s) => s.scoreLayoutIndex);
   const scoreError = useProjectStore((s) => s.scoreError);
@@ -283,12 +346,6 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
     if (!renderer) return;
     requestVideoFrame(renderer, compMicros);
 
-    const effectiveTimeline = !timeline
-      ? EMPTY_TIMELINE
-      : project.tracks.length > 0
-        ? { ...timeline, tracks: project.tracks }
-        : timeline;
-
     if (lastSeedRef.current !== project.visual.particles.seed) {
       lastSeedRef.current = project.visual.particles.seed;
       particleStateRef.current = createParticleSystemState(project.visual.particles.seed);
@@ -418,23 +475,6 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
     }
   };
 
-  if (gpuError) {
-    return (
-      <div className="flex flex-1 items-center justify-center bg-[#0B0D12] p-8">
-        <div className="max-w-lg rounded-xl border border-rose-500/30 bg-[#141720] p-6 text-sm">
-          <div className="flex items-center gap-2.5 text-rose-400">
-            <AlertTriangle className="h-5 w-5 shrink-0" />
-            <h2 className="text-base font-semibold">{t('WebGPU hardware context unavailable')}</h2>
-          </div>
-          <p className="mt-2 leading-relaxed text-[#9BA4B8]">{gpuError}</p>
-          <p className="mt-3 text-xs text-[#70798F]">
-            {t('Fermata requires native WebGPU on Windows 10/11 (x64) without WebGL fallback. Update your GPU driver and ensure hardware acceleration is enabled.')}
-          </p>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div
       onDragOver={(e) => {
@@ -445,19 +485,26 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
       onDrop={(e) => void handleDrop(e)}
       className="relative flex flex-1 items-center justify-center overflow-hidden bg-[#0B0D12] p-5"
     >
-      <div
+      <section
+        aria-label={t('Score preview')}
+        tabIndex={-1}
         className={`relative flex items-center justify-center overflow-hidden rounded-lg border border-[#222838] bg-black shadow-2xl transition ${
           isPortrait ? 'h-full max-h-[82vh] aspect-[9/16]' : 'w-full max-w-[1160px] max-h-full aspect-video'
         }`}
       >
         <canvas ref={canvasRef} className="h-full w-full block" />
 
-        {!timeline && (
+        {!timeline && showWelcome && (
           <div className={`absolute inset-0 flex flex-col items-center justify-center px-6 text-center ${backgroundVideoPath ? 'bg-[#0B0D12]/30' : 'bg-[#0B0D12]/90'}`}>
+            <DismissPreviewButton
+              onDismiss={() => setShowWelcome(false)}
+              describedBy={welcomeHeadingId}
+              className="absolute right-3 top-3 text-[#ECEFF7]"
+            />
             <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-[#252D40] bg-[#141824] text-[#5BC0EB]">
               <FileMusic className="h-6 w-6" />
             </div>
-            <h2 className="mt-4 text-base font-semibold text-[#ECEFF7]">
+            <h2 id={welcomeHeadingId} className="mt-4 text-base font-semibold text-[#ECEFF7]">
               {t('Drop a score to begin')}
             </h2>
             <p className="mt-1.5 max-w-md text-xs leading-relaxed text-[#8B94A8]">
@@ -498,39 +545,55 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
           </div>
         )}
 
-        {isLoadingScore && (
-          <div role="status" className="absolute left-3 top-3 rounded-md bg-[#141824] px-3 py-2 text-xs text-[#ECEFF7]">
-            {t('Importing score…')}
-          </div>
-        )}
+        {isLoadingScore && <ImportingNotice />}
 
-        {(scoreError || audioError || backgroundError || assetWarnings.length > 0) && (
-          <div className="absolute bottom-3 left-3 right-3 flex flex-col gap-1.5">
+        {(gpuError || scoreError || audioError || backgroundError || assetWarnings.length > 0) && (
+          <div
+            role="region"
+            aria-label={t('Preview messages')}
+            className="absolute inset-x-3 bottom-3 max-h-[65%] space-y-1.5 overflow-y-auto p-0.5"
+          >
+            {gpuError && (
+              <PreviewNotice onDismiss={() => setGpuError(null)}>
+                <h2 className="flex items-center gap-2 font-semibold">
+                  <AlertTriangle aria-hidden="true" className="size-4 shrink-0" />
+                  {t('WebGPU hardware context unavailable')}
+                </h2>
+                <p className="mt-1">{gpuError}</p>
+                <p className="mt-1">
+                  {t('Fermata requires native WebGPU on Windows 10/11 (x64) without WebGL fallback. Update your GPU driver and ensure hardware acceleration is enabled.')}
+                </p>
+              </PreviewNotice>
+            )}
             {scoreError && (
-              <div className="rounded-md border border-rose-500/40 bg-rose-950/90 px-3 py-2 text-xs text-rose-200">
+              <PreviewNotice onDismiss={() => useProjectStore.setState({ scoreError: null })}>
                 {scoreError}
-              </div>
+              </PreviewNotice>
             )}
             {audioError && (
-              <div className="rounded-md border border-rose-500/40 bg-rose-950/90 px-3 py-2 text-xs text-rose-200">
+              <PreviewNotice onDismiss={() => useProjectStore.setState({ audioError: null })}>
                 {audioError}
-              </div>
+              </PreviewNotice>
             )}
             {backgroundError && (
-              <div role="alert" className="rounded-md border border-rose-500/40 bg-rose-950/90 px-3 py-2 text-xs text-rose-200">
+              <PreviewNotice onDismiss={() => setBackgroundError(null)}>
                 {backgroundError}
-              </div>
+              </PreviewNotice>
             )}
-            {assetWarnings.length > 0 && (
-              <div className="rounded-md border border-amber-500/40 bg-amber-950/90 px-3 py-2 text-xs text-amber-200">
-                {assetWarnings.map((w, idx) => (
-                  <div key={idx}>{w}</div>
-                ))}
-              </div>
-            )}
+            {assetWarnings.map((warning, index) => (
+              <PreviewNotice
+                key={`${index}:${warning}`}
+                tone="warning"
+                onDismiss={() => useProjectStore.setState(({ assetWarnings }) => ({
+                  assetWarnings: assetWarnings.filter((_, i) => i !== index),
+                }))}
+              >
+                {warning}
+              </PreviewNotice>
+            ))}
           </div>
         )}
-      </div>
+      </section>
     </div>
   );
 }

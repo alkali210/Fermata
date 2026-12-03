@@ -1,4 +1,4 @@
-import type { TimelineIR, TrackInfo } from '@core/model/timeline';
+import type { TrackInfo } from '@core/model/timeline';
 import { resolveAppLocale, translate, type AppLocale, type LocalePreference, type MessageValues } from '../shared/locale';
 
 let locale: AppLocale = 'en';
@@ -33,16 +33,18 @@ export function t(message: string, values?: MessageValues): string {
   return translate(locale, message, values);
 }
 
-export function formatTrackName(track: TrackInfo, timeline: TimelineIR | null): string {
-  if (locale === 'en' || timeline?.tracks.find((source) => source.id === track.id)?.name !== track.name) {
+export function formatTrackName(track: TrackInfo, sourceTracks: readonly TrackInfo[]): string {
+  if (locale === 'en' || sourceTracks.find((source) => source.id === track.id)?.name !== track.name) {
     return track.name;
   }
   const staff = track.staff;
   const label = staff === 1 ? 'Right Hand' : staff === 2 ? 'Left Hand' : `Staff ${staff}`;
-  const suffix = ` — ${label}`;
+  const voiceSuffix = track.voice === undefined ? '' : ` — Voice ${track.voice}`;
+  const suffix = ` — ${label}${voiceSuffix}`;
   if (!track.name.endsWith(suffix)) return track.name;
   const translatedLabel = staff === 1 || staff === 2 ? t(label) : t('Staff {staff}', { staff });
-  return `${track.name.slice(0, -label.length)}${translatedLabel}`;
+  const translatedVoice = track.voice === undefined ? '' : ` — ${t('Voice {voice}', { voice: track.voice })}`;
+  return `${track.name.slice(0, -suffix.length)} — ${translatedLabel}${translatedVoice}`;
 }
 
 // Translate known diagnostic envelopes while retaining paths and raw platform/library details.

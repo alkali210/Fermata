@@ -14,6 +14,7 @@ import { buildDefaultExportFileName } from '@core/model/filename';
 import {
   CONTACT_STYLES,
   getNoteGradientColors,
+  getProjectTracks,
   HIT_LINE_BEAM_STYLES,
   LIGHT_BAND_STYLES,
   resolveTrackNoteGradient,
@@ -22,6 +23,7 @@ import {
   type WaterfallNoteGradientStyle,
 } from '@core/model/project';
 import { resolveCompositionTiming } from '@core/model/timing';
+import { getVoiceTrackLayout } from '@core/model/timeline';
 import { PARTICLE_STYLES } from '@core/model/visualState';
 import { probeExactExportConfig, type ExactExportProbeResult } from '@engines/export/codecProbe';
 import { formatTrackName, localizeDiagnostic, t } from '../locale';
@@ -240,6 +242,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
 
   const updateProject = useProjectStore((s) => s.updateProject);
   const rerenderVerovioScore = useProjectStore((s) => s.rerenderVerovioScore);
+  const setSplitVoices = useProjectStore((s) => s.setSplitVoices);
   const toggleTrackVisible = useProjectStore((s) => s.toggleTrackVisible);
   const toggleTrackMuted = useProjectStore((s) => s.toggleTrackMuted);
   const setTrackColor = useProjectStore((s) => s.setTrackColor);
@@ -266,6 +269,10 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
   });
 
   const v = project.visual;
+  const tracks = getProjectTracks(project);
+  const sourceTracks = activeTab === 'waterfall' && timeline
+    ? (project.splitVoices ? getVoiceTrackLayout(timeline) : timeline).tracks
+    : [];
   const timing = resolveCompositionTiming(project, timeline);
   const isPortrait = project.export.height > project.export.width;
 
@@ -857,14 +864,21 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
         {activeTab === 'waterfall' && (
           <>
             <Section title={t('Tracks & staves')}>
-              {project.tracks.length === 0 ? (
+              {timeline && (
+                <ToggleRow
+                  label={t('Split staves by voice')}
+                  checked={project.splitVoices}
+                  onChange={setSplitVoices}
+                />
+              )}
+              {tracks.length === 0 ? (
                 <p className="text-xs text-[#737C90]">{t('Import a score to configure staves.')}</p>
               ) : (
                 <div className="space-y-2">
-                  {project.tracks.map((tr) => {
+                  {tracks.map((tr) => {
                     const effectiveGradient = resolveTrackNoteGradient(tr, v.waterfall.noteGradient);
                     const trackGradientColors = getNoteGradientColors(effectiveGradient);
-                    const trackLabel = formatTrackName(tr, timeline);
+                    const trackLabel = formatTrackName(tr, sourceTracks);
                     return (
                       <div
                         key={tr.id}

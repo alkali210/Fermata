@@ -6,11 +6,13 @@ import {
   createCustomGradientFromTrack,
   createDefaultProjectDocument,
   createDefaultVisualPreset,
+  getProjectTracks,
+  resolveProjectTimeline,
   type ProjectDocument,
   type VisualPreset,
   type WaterfallNoteGradientStyle,
 } from '@core/model/project';
-import type { TimelineIR } from '@core/model/timeline';
+import { getVoiceTrackLayout, type TimelineIR, type TrackInfo } from '@core/model/timeline';
 import { resolveCompositionTiming } from '@core/model/timing';
 import { asCompositionMicros } from '@core/time/clock';
 import { FPS_30, FPS_60 } from '@core/time/rational';
@@ -103,6 +105,7 @@ export interface ProjectStoreState {
   undo: () => void;
   redo: () => void;
 
+  setSplitVoices: (split: boolean) => void;
   toggleTrackVisible: (trackId: string) => void;
   toggleTrackMuted: (trackId: string) => void;
   setTrackColor: (trackId: string, colorHex: string) => void;
@@ -175,14 +178,8 @@ function updateScoreTimemap(asset: ScoreAsset, timeline: TimelineIR, rendered: V
   }
 }
 
-function getEffectiveTimeline(timeline: TimelineIR | null, project: ProjectDocument): TimelineIR | null {
-  if (!timeline) return null;
-  if (project.tracks.length === 0) return timeline;
-  return { ...timeline, tracks: project.tracks };
-}
-
 function computeSynthCacheKey(project: ProjectDocument, sfName: string): string {
-  const muteKey = project.tracks.map((t) => `${t.id}:${t.muted ? 1 : 0}`).join(',');
+  const muteKey = getProjectTracks(project).map((t) => `${t.id}:${t.muted ? 1 : 0}`).join(',');
   const tailTenths = Math.round(Math.max(0.6, Math.min(5, project.timing.tailSeconds)) * 10);
   return `${project.title}|${sfName}|${muteKey}|t${tailTenths}`;
 }
@@ -222,15 +219,20 @@ function cloneVisualPresetForEdit(visual: VisualPreset): VisualPreset {
   };
 }
 
+function cloneTrackSettings(tracks: TrackInfo[]): TrackInfo[] {
+  return tracks.map((track) => ({
+    ...track,
+    ...(track.noteGradient ? { noteGradient: { ...track.noteGradient } } : {}),
+  }));
+}
+
 function cloneProjectForEdit(prev: ProjectDocument): ProjectDocument {
   // Share immutable multi-MB embedded payloads (score, embeddedAudio, embeddedSoundFont,
   // background.bytesBase64 string) by reference instead of deep-cloning them on every edit.
   return {
     ...prev,
-    tracks: prev.tracks.map((tr) => ({
-      ...tr,
-      ...(tr.noteGradient ? { noteGradient: { ...tr.noteGradient } } : {}),
-    })),
+    tracks: cloneTrackSettings(prev.tracks),
+    voiceTracks: cloneTrackSettings(prev.voiceTracks),
     visual: cloneVisualPresetForEdit(prev.visual),
     audio: { ...prev.audio },
     export: { ...prev.export, fps: { ...prev.export.fps } },
@@ -281,11 +283,12 @@ function clampProjectTrimAndCursor(
 }
 
 function trackMutesDiffer(a: ProjectDocument, b: ProjectDocument): boolean {
-  if (a.tracks.length !== b.tracks.length) return true;
-  for (let i = 0; i < a.tracks.length; i++) {
-    if (a.tracks[i]!.id !== b.tracks[i]!.id || a.tracks[i]!.muted !== b.tracks[i]!.muted) {
-      return true;
-    }
+  const lhs = getProjectTracks(a);
+  const rhs = getProjectTracks(b);
+  if (lhs === rhs) return false;
+  if (lhs.length !== rhs.length) return true;
+  for (let i = 0; i < lhs.length; i++) {
+    if (lhs[i]!.id !== rhs[i]!.id || lhs[i]!.muted !== rhs[i]!.muted) return true;
   }
   return false;
 }
@@ -475,6 +478,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
               ...(filePath ? { sourcePath: filePath } : {}),
             },
         tracks: structuredClone(imported.timelineIR.tracks),
+        voiceTracks: currentProj.splitVoices ? cloneTrackSettings(getVoiceTrackLayout(imported.timelineIR).tracks) : [],
         trim: {
           startMicros: asCompositionMicros(0),
           endMicros: null,
@@ -752,6 +756,9 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
             : imported
               ? structuredClone(imported.timelineIR.tracks)
               : [],
+        voiceTracks: doc.splitVoices && doc.voiceTracks.length === 0 && imported
+          ? cloneTrackSettings(getVoiceTrackLayout(imported.timelineIR).tracks)
+          : doc.voiceTracks,
       };
 
       // Atomically replace audio engine state and store state only when this request is still current
@@ -827,16 +834,31 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
     restoreHistoryEntry(state, target, [...state.past, currentEntry], state.future.slice(1));
   },
 
+  setSplitVoices: (split) => {
+    const { project, timeline } = get();
+    if (!timeline || project.splitVoices === split) return;
+    get().updateProject((draft) => {
+      draft.splitVoices = split;
+      if (split && draft.voiceTracks.length === 0) {
+        draft.voiceTracks = cloneTrackSettings(getVoiceTrackLayout(timeline).tracks);
+      }
+    });
+    if (project.audio.source === 'synth') {
+      sharedAudioEngine.invalidateSynthCache();
+      void get().resyncLiveAudio();
+    }
+  },
+
   toggleTrackVisible: (trackId) => {
     get().updateProject((draft) => {
-      const tr = draft.tracks.find((t) => t.id === trackId);
+      const tr = getProjectTracks(draft).find((t) => t.id === trackId);
       if (tr) tr.visible = !tr.visible;
     });
   },
 
   toggleTrackMuted: (trackId) => {
     get().updateProject((draft) => {
-      const tr = draft.tracks.find((t) => t.id === trackId);
+      const tr = getProjectTracks(draft).find((t) => t.id === trackId);
       if (tr) tr.muted = !tr.muted;
     });
     sharedAudioEngine.invalidateSynthCache();
@@ -845,14 +867,14 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
 
   setTrackColor: (trackId, colorHex) => {
     get().updateProject((draft) => {
-      const tr = draft.tracks.find((t) => t.id === trackId);
+      const tr = getProjectTracks(draft).find((t) => t.id === trackId);
       if (tr) tr.colorHex = colorHex;
     });
   },
 
   setTrackNoteGradientStyle: (trackId, style) => {
     get().updateProject((draft) => {
-      const tr = draft.tracks.find((t) => t.id === trackId);
+      const tr = getProjectTracks(draft).find((t) => t.id === trackId);
       if (!tr) return;
       if (style === 'custom') {
         if (tr.noteGradient?.style === 'custom') return;
@@ -873,7 +895,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
 
   setTrackNoteGradientColor: (trackId, edge, colorHex) => {
     get().updateProject((draft) => {
-      const tr = draft.tracks.find((t) => t.id === trackId);
+      const tr = getProjectTracks(draft).find((t) => t.id === trackId);
       if (!tr) return;
       if (!tr.noteGradient || tr.noteGradient.style !== 'custom') {
         tr.noteGradient = createCustomGradientFromTrack(
@@ -1023,9 +1045,8 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
 
   resyncLiveAudio: async () => {
     const { isPlaying, timeline, project, soundFontBuffer, soundFontName } = get();
-    if (!isPlaying) return;
-    const effective = getEffectiveTimeline(timeline, project);
-    if (!effective) return;
+    if (!isPlaying || !timeline) return;
+    const effective = resolveProjectTimeline(project, timeline);
 
     const reqSeq = ++playActionSeq;
     const currentPos = sharedAudioEngine.pause();
@@ -1053,8 +1074,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
 
   togglePlay: async () => {
     const { isPlaying, timeline, project, currentMicros, soundFontBuffer, soundFontName } = get();
-    const effective = getEffectiveTimeline(timeline, project);
-    if (!effective) return;
+    if (!timeline) return;
 
     if (isPlaying) {
       playActionSeq++;
@@ -1062,6 +1082,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
       set({ isPlaying: false, currentMicros: stoppedAt });
       return;
     }
+    const effective = resolveProjectTimeline(project, timeline);
 
     const reqSeq = ++playActionSeq;
     const timing = resolveCompositionTiming(project, effective);
@@ -1134,8 +1155,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
       backgroundImageBytes,
       isExporting,
     } = get();
-    const effective = getEffectiveTimeline(timeline, project);
-    if (!effective || isExporting) return null;
+    if (!timeline || isExporting) return null;
 
     get().pausePlayback();
     const controller = new AbortController();
@@ -1150,7 +1170,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
     try {
       const result = await runFrozenExport({
         project,
-        timeline: effective,
+        timeline,
         rawScoreXml: scoreAsset?.rawXml,
         targetPath,
         soundBankBuffer: soundFontBuffer ?? undefined,

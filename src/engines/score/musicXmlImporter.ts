@@ -3,6 +3,7 @@ import { XMLParser } from 'fast-xml-parser';
 import type { ScoreAsset, ScoreImporter, ScoreImportResult } from '@core/interfaces/scoreImporter';
 import {
   createTimelineIR,
+  TRACK_PALETTE,
   type PedalEvent,
   type PerformanceNoteEvent,
   type RepeatOccurrence,
@@ -18,8 +19,6 @@ import { detectEncodedSystemBreaks, renderScoreWithVerovio } from './verovioEngi
 export const MAX_MXL_UNCOMPRESSED_BYTES = 32 * 1024 * 1024;
 export const MAX_MXL_ENTRIES = 500;
 const MXL_STREAM_CHUNK_BYTES = 64 * 1024;
-
-const TRACK_PALETTE = ['#38bdf8', '#a855f7', '#34d399', '#fbbf24', '#f472b6', '#fb7185'] as const;
 
 type OrderedXmlNode = Record<string, unknown> & {
   ':@'?: Record<string, unknown>;
@@ -870,7 +869,9 @@ export function parseMusicXmlToTimeline(
           const isChord = findChild(inner, 'chord') !== undefined;
           const durVal = isGrace ? 0 : Number.parseFloat(textOf(inner, 'duration') ?? '0');
           const staff = Number.parseInt(textOf(inner, 'staff') ?? '1', 10) || 1;
-          const voice = Number.parseInt(textOf(inner, 'voice') ?? '1', 10) || 1;
+          const voiceText = textOf(inner, 'voice')?.trim() || '1';
+          const voiceNumber = Number(voiceText);
+          const voice = Number.isSafeInteger(voiceNumber) && String(voiceNumber) === voiceText ? voiceNumber : voiceText;
           const track = ensureTrack(partId, partIdx, staff);
 
           const noteStartDivs = isChord ? lastNoteStartDivs : cursorDivs;

@@ -1,6 +1,7 @@
+import { readFile } from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseProjectDocument, serializeProjectDocument } from '@core/model/persistence';
-import { createDefaultProjectDocument } from '@core/model/project';
+import { createDefaultProjectDocument, getProjectTracks, resolveProjectTimeline } from '@core/model/project';
 import { BoundedBitmapCache } from '@engines/export/exportCoordinator';
 import { createMinimalTestSf2 } from '../helpers/minimalSf2';
 import { DEMO_PIANO_MUSICXML } from '../../src/renderer/demo/demoScore';
@@ -168,6 +169,58 @@ describe('Project store concurrency, playback request isolation & bitmap cache',
     expect(demo.externalAudioName).toBeNull();
     expect(demo.soundFontName).toBeNull();
     expect(sharedAudioEngine.getExternalPcm()).toBeUndefined();
+  });
+
+  it('styles three written voices across two MSCZ staves and restores both track modes', async () => {
+    const musicXml = await readFile(new URL('../fixtures/musicxml/01_grand_staff_chords.musicxml', import.meta.url), 'utf8');
+    globalThis.window = {
+      fermata: { convertMuseScore: async () => ({ musicXml, warnings: [] }) },
+    } as unknown as Window & typeof globalThis;
+    const store = useProjectStore.getState();
+    const state = useProjectStore.getState;
+    await store.setProjectDocument(createDefaultProjectDocument());
+    await store.loadScoreBytes(Uint8Array.of(), 'three-voices.mscz');
+    const { timeline, project } = state();
+    const staffTracks = getProjectTracks(project);
+    expect(staffTracks.map(({ staff }) => staff)).toEqual([1, 2]);
+    store.setTrackColor(staffTracks[0]!.id, '#123456');
+
+    store.setSplitVoices(true);
+    const voices = getProjectTracks(state().project);
+    expect(voices.map(({ staff, voice }) => [staff, voice])).toEqual([[1, 1], [1, 2], [2, 5]]);
+    const [upper, inner, lower] = voices;
+    expect(upper!.colorHex).not.toBe(inner!.colorHex);
+    const effective = resolveProjectTimeline(state().project, timeline!);
+    expect(effective.performanceNotes).toEqual(timeline!.performanceNotes.map((note) => ({
+      ...note,
+      trackId: (note.voice === 1 ? upper : note.voice === 2 ? inner : lower)!.id,
+    })));
+
+    store.setTrackColor(inner!.id, '#DE7744');
+    store.setTrackNoteGradientStyle(inner!.id, 'aurora');
+    store.toggleTrackVisible(inner!.id);
+    expect(getProjectTracks(state().project).filter(({ visible }) => !visible).map(({ id }) => id)).toEqual([inner!.id]);
+
+    store.setSplitVoices(false);
+    expect(getProjectTracks(state().project)[0]?.colorHex).toBe('#123456');
+    store.undo();
+    expect(getProjectTracks(state().project).find(({ id }) => id === inner!.id)?.colorHex).toBe('#DE7744');
+    store.redo();
+    expect(getProjectTracks(state().project)[0]?.colorHex).toBe('#123456');
+    store.setSplitVoices(true);
+
+    const saved = parseProjectDocument(serializeProjectDocument(state().project));
+    globalThis.window = {} as Window & typeof globalThis;
+    await store.setProjectDocument(saved);
+    expect(state().project.splitVoices).toBe(true);
+    const reopened = resolveProjectTimeline(state().project, state().timeline!);
+    expect(reopened.tracks.map(({ voice }) => voice)).toEqual([1, 2, 5]);
+    expect(reopened.tracks.find(({ id }) => id === inner!.id)).toMatchObject({
+      colorHex: '#DE7744', visible: false, noteGradient: { style: 'aurora' },
+    });
+    expect(reopened.performanceNotes).toEqual(effective.performanceNotes);
+    store.setSplitVoices(false);
+    expect(getProjectTracks(state().project)[0]?.colorHex).toBe('#123456');
   });
 
   it('keeps per-note MuseScore dynamics on import and reopen without a MIDI overlay', async () => {

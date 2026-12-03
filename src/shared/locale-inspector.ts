@@ -53,6 +53,8 @@ export const inspectorMessages = {
   'Backplate corner radius': '衬底圆角半径',
   'Backplate blur': '衬底模糊',
   'Tracks & staves': '音轨与谱表',
+  'Split staves by voice': '按记谱声部分轨',
+  'Voice {voice}': '声部 {voice}',
   'Import a score to configure staves.': '导入乐谱后可配置谱表。',
   'Track note color': '音轨音符颜色',
   'Toggle waterfall visibility (does not mute audio)': '切换瀑布流显示（不会静音）',
