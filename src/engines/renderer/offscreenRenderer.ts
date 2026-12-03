@@ -1,6 +1,6 @@
 import type { PerformanceNoteEvent, TimelineIR } from '@core/model/timeline';
 import { getNotesInWindow, getPedalStateAt } from '@core/model/timeline';
-import type { VisualPreset } from '@core/model/project';
+import { getNoteGradientColors, resolveTrackNoteGradient, type VisualPreset } from '@core/model/project';
 import {
   evaluateDeterministicParticlesAt,
   PARTICLE_FLOATS_PER_INSTANCE,
@@ -56,7 +56,9 @@ interface KeyGeometry {
   wNorm: number;
 }
 
-function parseHexToLinearRgba(hex: string, alpha = 1): [number, number, number, number] {
+type LinearRgba = [number, number, number, number];
+
+function parseHexToLinearRgba(hex: string, alpha = 1): LinearRgba {
   const clean = hex.replace('#', '');
   const full =
     clean.length === 3
@@ -67,6 +69,14 @@ function parseHexToLinearRgba(hex: string, alpha = 1): [number, number, number, 
   const bSrgb = Number.parseInt(full.slice(4, 6), 16) / 255 || 0;
   const toLin = (c: number) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
   return [toLin(rSrgb), toLin(gSrgb), toLin(bSrgb), alpha];
+}
+
+function sampleNoteGradient(out: LinearRgba, top: LinearRgba, bottom: LinearRgba, t: number): LinearRgba {
+  out[0] = top[0] + (bottom[0] - top[0]) * t;
+  out[1] = top[1] + (bottom[1] - top[1]) * t;
+  out[2] = top[2] + (bottom[2] - top[2]) * t;
+  out[3] = top[3];
+  return out;
 }
 
 function buildKeyboardGeometry(minMidi: number, maxMidi: number): KeyGeometry[] {
@@ -188,6 +198,8 @@ export class WebGpuOffscreenRenderer {
 
   private readonly sceneUniformData = new Float32Array(8);
   private readonly rectStaging = new Float32Array(MAX_RECT_INSTANCES * RECT_FLOATS_PER_INSTANCE);
+  private readonly clippedGradientTop: LinearRgba = [0, 0, 0, 0];
+  private readonly clippedGradientBottom: LinearRgba = [0, 0, 0, 0];
   private readonly particleStaging = new Float32Array(MAX_PARTICLE_INSTANCES * PARTICLE_FLOATS_PER_INSTANCE);
 
   private readonly hitUniformData = new Float32Array(BEAM_HEADER_FLOATS + BEAM_SAMPLE_COUNT * 4);
@@ -741,8 +753,8 @@ export class WebGpuOffscreenRenderer {
     y: number,
     w: number,
     h: number,
-    topRgba: [number, number, number, number],
-    botRgba: [number, number, number, number],
+    topRgba: LinearRgba,
+    botRgba: LinearRgba,
     cornerRadiusPx: number,
     emissiveBoost: number,
     glowSoftnessPx: number,
@@ -944,13 +956,37 @@ export class WebGpuOffscreenRenderer {
     let rectCount = 0;
 
     // 5a. Track lookup + keyboard geometry + history-independent release glow
-    const trackColorMap = new Map<string, [number, number, number, number]>();
+    const { noteGradient, noteOpacity } = visual.waterfall;
+    const trackColorMap = new Map<string, LinearRgba>();
+    const trackGradientMap = new Map<string, { top: LinearRgba; bottom: LinearRgba; spanFullNote: boolean }>();
     const trackIndexMap = new Map<string, number>();
     const visibleTracks = new Set<string>();
     timeline.tracks.forEach((tr, idx) => {
-      trackColorMap.set(tr.id, parseHexToLinearRgba(tr.colorHex, visual.waterfall.noteOpacity));
+      const color = parseHexToLinearRgba(tr.colorHex, noteOpacity);
+      trackColorMap.set(tr.id, color);
       trackIndexMap.set(tr.id, idx);
-      if (tr.visible) visibleTracks.add(tr.id);
+      if (tr.visible) {
+        visibleTracks.add(tr.id);
+        if (waterfallVisible) {
+          const effective = resolveTrackNoteGradient(tr, noteGradient);
+          const paletteColors = getNoteGradientColors(effective);
+          if (paletteColors) {
+            trackGradientMap.set(tr.id, {
+              top: parseHexToLinearRgba(paletteColors.topColorHex, noteOpacity),
+              bottom: parseHexToLinearRgba(paletteColors.bottomColorHex, noteOpacity),
+              spanFullNote: true,
+            });
+          } else if (effective.style === 'track') {
+            trackGradientMap.set(tr.id, {
+              top: [color[0] * 1.25, color[1] * 1.25, color[2] * 1.25, noteOpacity],
+              bottom: color,
+              spanFullNote: false,
+            });
+          } else {
+            trackGradientMap.set(tr.id, { top: color, bottom: color, spanFullNote: false });
+          }
+        }
+      }
     });
 
     const minMidi = visual.waterfall.keyboard.minMidiPitch;
@@ -1045,21 +1081,28 @@ export class WebGpuOffscreenRenderer {
       if (h <= 0.5) continue;
       if (waterfallBottom - clampedBottom < 24 * uiScale) spillNoteCount = rectCount - noteStartIdx + 1;
 
-      const baseCol = trackColorMap.get(note.trackId) ?? [0.22, 0.74, 0.97, 0.95];
       const isStruck = perfMicros >= note.startMicros && perfMicros < note.endMicros;
       const strikeAgeSec = Math.max(0, (perfMicros - note.startMicros) / 1_000_000);
       const hitPulse = isStruck ? Math.exp(-strikeAgeSec * 14) * visual.waterfall.hitPulseIntensity : 0;
       const velScale = noteVelocityScale(note.velocity, velocityResponsive);
       const emissive = visual.waterfall.emissiveIntensity + hitPulse;
 
-      const topCol: [number, number, number, number] = visual.waterfall.noteGradientEnabled
-        ? [
-            Math.min(2, baseCol[0] * 1.25),
-            Math.min(2, baseCol[1] * 1.25),
-            Math.min(2, baseCol[2] * 1.25),
-            baseCol[3],
-          ]
-        : baseCol;
+      let topCol: LinearRgba;
+      let bottomCol: LinearRgba;
+      const trackGrad = trackGradientMap.get(note.trackId)!;
+      if (trackGrad.spanFullNote) {
+        // Sample the full note, so clipping at the stage or keys doesn't stretch its colors.
+        const height = yBottom - yTop;
+        topCol = clampedTop === yTop ? trackGrad.top : sampleNoteGradient(
+          this.clippedGradientTop, trackGrad.top, trackGrad.bottom, (clampedTop - yTop) / height,
+        );
+        bottomCol = clampedBottom === yBottom ? trackGrad.bottom : sampleNoteGradient(
+          this.clippedGradientBottom, trackGrad.top, trackGrad.bottom, (clampedBottom - yTop) / height,
+        );
+      } else {
+        topCol = trackGrad.top;
+        bottomCol = trackGrad.bottom;
+      }
 
       this.writeRectInstance(
         rectCount++,
@@ -1068,7 +1111,7 @@ export class WebGpuOffscreenRenderer {
         w,
         h,
         topCol,
-        baseCol,
+        bottomCol,
         cornerR,
         emissive,
         noteGlowPx,

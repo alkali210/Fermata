@@ -1,7 +1,28 @@
 import { asCompositionMicros, type CompositionTimeMicros } from '../time/clock';
 import { FPS_60, type RationalFps } from '../time/rational';
+import {
+  createCustomGradientFromTrack,
+  getNoteGradientColors,
+  NOTE_GRADIENT_PALETTES,
+  resolveTrackNoteGradient,
+  WATERFALL_NOTE_GRADIENT_STYLES,
+  type NoteGradientColors,
+  type NoteGradientConfig,
+  type WaterfallNoteGradientStyle,
+} from './noteGradient';
 import type { TrackInfo } from './timeline';
 import type { ParticleSimConfig } from './visualState';
+
+export {
+  createCustomGradientFromTrack,
+  getNoteGradientColors,
+  NOTE_GRADIENT_PALETTES,
+  resolveTrackNoteGradient,
+  WATERFALL_NOTE_GRADIENT_STYLES,
+  type NoteGradientColors,
+  type NoteGradientConfig,
+  type WaterfallNoteGradientStyle,
+};
 
 export const SCHEMA_VERSION = 1;
 
@@ -73,7 +94,7 @@ export interface WaterfallVisualConfig {
   noteCornerRadiusPx: number;
   noteOpacity: number;
   noteStyle: WaterfallNoteStyle;
-  noteGradientEnabled: boolean;
+  noteGradient: NoteGradientConfig;
   emissiveIntensity: number;
   velocityResponsive: boolean;
   hitPulseIntensity: number;
@@ -235,7 +256,7 @@ export function createDefaultVisualPreset(): VisualPreset {
       noteCornerRadiusPx: 4,
       noteOpacity: 1,
       noteStyle: 'flat',
-      noteGradientEnabled: true,
+      noteGradient: { style: 'track', ...NOTE_GRADIENT_PALETTES.ocean },
       emissiveIntensity: 0.7,
       velocityResponsive: true,
       hitPulseIntensity: 1,

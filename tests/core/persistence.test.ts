@@ -14,13 +14,14 @@ import {
 
 describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
   it.each([
-    ['neon', 'floating'],
-    ['opal', 'filament'],
-  ] as const)('round-trips projects and presets with %s notes and a %s beam', (noteStyle, beamStyle) => {
+    ['neon', 'floating', 'sunset'],
+    ['opal', 'filament', 'custom'],
+  ] as const)('round-trips %s notes, a %s beam and a %s gradient', (noteStyle, beamStyle, style) => {
     const doc = createDefaultProjectDocument('Nocturne Op.9');
     doc.audio.audioOffsetMs = -42;
     doc.visual.bloom.intensity = 1.15;
     doc.visual.waterfall.noteStyle = noteStyle;
+    doc.visual.waterfall.noteGradient = { style, topColorHex: '#FA4488', bottomColorHex: '#1536ab' };
     Object.assign(doc.visual.waterfall.hitLine, {
       beamStyle,
       beamSpeed: 1.6,
@@ -53,6 +54,7 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     expect(restored.audio.audioOffsetMs).toBe(-42);
     expect(restored.visual.bloom.intensity).toBe(1.15);
     expect(restored.visual.waterfall.noteStyle).toBe(noteStyle);
+    expect(restored.visual.waterfall.noteGradient).toEqual(doc.visual.waterfall.noteGradient);
     expect(restored.visual.waterfall.hitLine).toEqual(doc.visual.waterfall.hitLine);
     expect(restored.visual.particles).toEqual(doc.visual.particles);
     expect(restored.visual.waterfall.keyboard.whiteKeyColorHex).toBe('#DCE6F8');
@@ -95,6 +97,90 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     expect(parseVisualPreset(JSON.stringify(visual)).waterfall).toMatchObject(expected);
     expect(parseProjectDocument(JSON.stringify({ schemaVersion: SCHEMA_VERSION, visual })).visual.waterfall)
       .toMatchObject(expected);
+  });
+
+  it.each([
+    [true, 'track'],
+    [false, 'solid'],
+    [undefined, 'track'],
+  ])('migrates legacy noteGradientEnabled=%s to %s in projects and presets', (noteGradientEnabled, style) => {
+    const visual = { schemaVersion: SCHEMA_VERSION, waterfall: { noteGradientEnabled } };
+    expect(parseVisualPreset(JSON.stringify(visual)).waterfall.noteGradient.style).toBe(style);
+    expect(parseProjectDocument(JSON.stringify({ schemaVersion: SCHEMA_VERSION, visual }))
+      .visual.waterfall.noteGradient.style).toBe(style);
+  });
+
+  it('prefers a saved gradient style to the legacy switch', () => {
+    const visual = {
+      schemaVersion: SCHEMA_VERSION, waterfall: { noteGradientEnabled: false, noteGradient: { style: 'aurora' } },
+    };
+    expect(parseVisualPreset(JSON.stringify(visual)).waterfall.noteGradient.style).toBe('aurora');
+  });
+
+  it.each([
+    ['style', 'rainbow'],
+    ['topColorHex', '#xyz123'],
+    ['bottomColorHex', '#01234567'],
+  ])('rejects an invalid note gradient %s', (key, value) => {
+    expect(() => parseVisualPreset(JSON.stringify({
+      schemaVersion: SCHEMA_VERSION, waterfall: { noteGradient: { [key]: value } },
+    }))).toThrow(`waterfall.noteGradient.${key}`);
+  });
+
+  it('round-trips independent per-track note gradients and rejects invalid track gradients', () => {
+    const doc = createDefaultProjectDocument('Duet');
+    doc.tracks = [
+      {
+        id: 'P1-S1',
+        name: 'Piano — Right Hand',
+        staff: 1,
+        visible: true,
+        muted: false,
+        colorHex: '#5BC0EB',
+        noteGradient: { style: 'sunset', topColorHex: '#FFD47A', bottomColorHex: '#E94F71' },
+      },
+      {
+        id: 'P1-S2',
+        name: 'Piano — Left Hand',
+        staff: 2,
+        visible: true,
+        muted: false,
+        colorHex: '#B57BFF',
+        noteGradient: { style: 'custom', topColorHex: '#E8B8FF', bottomColorHex: '#6329B5' },
+      },
+      {
+        id: 'P2-S1',
+        name: 'Cello',
+        staff: 1,
+        visible: true,
+        muted: false,
+        colorHex: '#50C878',
+      },
+    ];
+
+    const restored = parseProjectDocument(serializeProjectDocument(doc));
+    expect(restored.tracks[0]?.noteGradient).toEqual(doc.tracks[0]?.noteGradient);
+    expect(restored.tracks[1]?.noteGradient).toEqual(doc.tracks[1]?.noteGradient);
+    expect(restored.tracks[2]?.noteGradient).toBeUndefined();
+
+    expect(() =>
+      parseProjectDocument(
+        JSON.stringify({
+          schemaVersion: SCHEMA_VERSION,
+          tracks: [
+            {
+              id: 'P1-S1',
+              name: 'RH',
+              staff: 1,
+              visible: true,
+              muted: false,
+              colorHex: '#5BC0EB',
+              noteGradient: { style: 'invalid-style' },
+            },
+          ],
+        }),
+      ),
+    ).toThrow('project.tracks[0].noteGradient.style');
   });
 
   it.each(['braided', 'prismatic'])('opens a saved %s beam as a floating wave', (beamStyle) => {

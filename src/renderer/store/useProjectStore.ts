@@ -3,10 +3,12 @@ import type { ScoreAsset } from '@core/interfaces/scoreImporter';
 import type { ExportProgress, ExportResult } from '@core/interfaces/videoExporter';
 import { stripScoreExtension } from '@core/model/filename';
 import {
+  createCustomGradientFromTrack,
   createDefaultProjectDocument,
   createDefaultVisualPreset,
   type ProjectDocument,
   type VisualPreset,
+  type WaterfallNoteGradientStyle,
 } from '@core/model/project';
 import type { TimelineIR } from '@core/model/timeline';
 import { resolveCompositionTiming } from '@core/model/timing';
@@ -104,6 +106,8 @@ export interface ProjectStoreState {
   toggleTrackVisible: (trackId: string) => void;
   toggleTrackMuted: (trackId: string) => void;
   setTrackColor: (trackId: string, colorHex: string) => void;
+  setTrackNoteGradientStyle: (trackId: string, style: WaterfallNoteGradientStyle) => void;
+  setTrackNoteGradientColor: (trackId: string, edge: 'top' | 'bottom', colorHex: string) => void;
 
   setAspectRatioPreset: (aspect: '16:9' | '9:16', resTier?: '1080p' | '1440p' | '4K') => void;
   setFpsPreset: (fps: 30 | 60) => void;
@@ -206,6 +210,7 @@ function cloneVisualPresetForEdit(visual: VisualPreset): VisualPreset {
     },
     waterfall: {
       ...visual.waterfall,
+      noteGradient: { ...visual.waterfall.noteGradient },
       keyboard: { ...visual.waterfall.keyboard },
       hitLine: { ...visual.waterfall.hitLine },
     },
@@ -222,7 +227,10 @@ function cloneProjectForEdit(prev: ProjectDocument): ProjectDocument {
   // background.bytesBase64 string) by reference instead of deep-cloning them on every edit.
   return {
     ...prev,
-    tracks: prev.tracks.map((tr) => ({ ...tr })),
+    tracks: prev.tracks.map((tr) => ({
+      ...tr,
+      ...(tr.noteGradient ? { noteGradient: { ...tr.noteGradient } } : {}),
+    })),
     visual: cloneVisualPresetForEdit(prev.visual),
     audio: { ...prev.audio },
     export: { ...prev.export, fps: { ...prev.export.fps } },
@@ -839,6 +847,45 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
     get().updateProject((draft) => {
       const tr = draft.tracks.find((t) => t.id === trackId);
       if (tr) tr.colorHex = colorHex;
+    });
+  },
+
+  setTrackNoteGradientStyle: (trackId, style) => {
+    get().updateProject((draft) => {
+      const tr = draft.tracks.find((t) => t.id === trackId);
+      if (!tr) return;
+      if (style === 'custom') {
+        if (tr.noteGradient?.style === 'custom') return;
+        tr.noteGradient = createCustomGradientFromTrack(
+          tr.colorHex,
+          tr.noteGradient ?? draft.visual.waterfall.noteGradient,
+        );
+        return;
+      }
+      const existing = tr.noteGradient ?? draft.visual.waterfall.noteGradient;
+      tr.noteGradient = {
+        style,
+        topColorHex: existing.topColorHex,
+        bottomColorHex: existing.bottomColorHex,
+      };
+    });
+  },
+
+  setTrackNoteGradientColor: (trackId, edge, colorHex) => {
+    get().updateProject((draft) => {
+      const tr = draft.tracks.find((t) => t.id === trackId);
+      if (!tr) return;
+      if (!tr.noteGradient || tr.noteGradient.style !== 'custom') {
+        tr.noteGradient = createCustomGradientFromTrack(
+          tr.colorHex,
+          tr.noteGradient ?? draft.visual.waterfall.noteGradient,
+        );
+      }
+      if (edge === 'top') {
+        tr.noteGradient.topColorHex = colorHex;
+      } else {
+        tr.noteGradient.bottomColorHex = colorHex;
+      }
     });
   },
 

@@ -1,5 +1,6 @@
 import type { PerformanceTimeMicros } from '../time/clock';
 import type { Rational } from '../time/rational';
+import type { NoteGradientConfig } from './noteGradient';
 
 export interface ScoreTime {
   measureIndex: number;
@@ -59,6 +60,7 @@ export interface TrackInfo {
   visible: boolean;
   muted: boolean;
   colorHex: string;
+  noteGradient?: NoteGradientConfig;
 }
 
 export interface TimelineIR {

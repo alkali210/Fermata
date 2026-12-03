@@ -396,4 +396,38 @@ describe('Project store concurrency, playback request isolation & bitmap cache',
     expect(state.project.trim.startMicros).toBeLessThan(20_000_000);
     expect(state.currentMicros).toBeLessThan(20_000_000);
   });
+
+  it('supports independent per-track note gradients with track-seeded custom stops and clean undo', async () => {
+    const store = useProjectStore.getState();
+    await store.loadDemoScore();
+
+    const [rh, lh] = useProjectStore.getState().project.tracks;
+    expect(rh).toBeDefined();
+    expect(lh).toBeDefined();
+
+    // Setting Right Hand to Sunset leaves Left Hand inheriting the default gradient
+    useProjectStore.getState().setTrackNoteGradientStyle(rh!.id, 'sunset');
+    expect(useProjectStore.getState().project.tracks[0]?.noteGradient?.style).toBe('sunset');
+    expect(useProjectStore.getState().project.tracks[1]?.noteGradient).toBeUndefined();
+
+    // Switching Left Hand to Custom seeds from Left Hand's own track color without touching Right Hand
+    useProjectStore.getState().setTrackNoteGradientStyle(lh!.id, 'custom');
+    const lhGrad = useProjectStore.getState().project.tracks[1]?.noteGradient;
+    expect(lhGrad?.style).toBe('custom');
+    expect(lhGrad?.bottomColorHex).toBe(lh!.colorHex.toUpperCase());
+    expect(lhGrad?.topColorHex).not.toBe(lhGrad?.bottomColorHex);
+    expect(useProjectStore.getState().project.tracks[0]?.noteGradient?.style).toBe('sunset');
+
+    // Editing Left Hand custom color and undoing restores previous stop immutably
+    const seededTop = lhGrad!.topColorHex;
+    useProjectStore.getState().setTrackNoteGradientColor(lh!.id, 'top', '#FFAA00');
+    expect(useProjectStore.getState().project.tracks[1]?.noteGradient?.topColorHex).toBe('#FFAA00');
+    useProjectStore.getState().undo();
+    expect(useProjectStore.getState().project.tracks[1]?.noteGradient?.topColorHex).toBe(seededTop);
+
+    // Switching Right Hand to Track highlight updates only Right Hand
+    useProjectStore.getState().setTrackNoteGradientStyle(rh!.id, 'track');
+    expect(useProjectStore.getState().project.tracks[0]?.noteGradient?.style).toBe('track');
+    expect(useProjectStore.getState().project.tracks[1]?.noteGradient?.style).toBe('custom');
+  });
 });

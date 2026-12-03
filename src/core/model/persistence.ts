@@ -5,11 +5,13 @@ import {
   HIT_LINE_BEAM_STYLES,
   LIGHT_BAND_STYLES,
   SCHEMA_VERSION,
+  WATERFALL_NOTE_GRADIENT_STYLES,
   WATERFALL_NOTE_STYLES,
   type AudioConfig,
   type BackgroundConfig,
   type ExportConfig,
   type LayoutConfig,
+  type NoteGradientConfig,
   type ProjectDocument,
   type VisualPreset,
 } from './project';
@@ -52,6 +54,13 @@ function expectBoolean(val: unknown, path: string): boolean {
 function expectString(val: unknown, path: string): string {
   if (typeof val !== 'string') {
     throw new Error(`Invalid field "${path}": expected string`);
+  }
+  return val;
+}
+
+function expectRgbHex(val: unknown, path: string): string {
+  if (typeof val !== 'string' || val.length !== 7 || !/^#[0-9a-f]{6}$/i.test(val)) {
+    throw new Error(`Invalid field "${path}": expected a #RRGGBB color`);
   }
   return val;
 }
@@ -499,13 +508,15 @@ function validateVisualPresetObject(parsed: Record<string, unknown>, pathPrefix:
               (v, p) => v === 'capsule' ? 'flat' : expectChoice(v, p, WATERFALL_NOTE_STYLES),
               wp,
             ),
-            noteGradientEnabled: readOptionalField(
-              wObj,
-              'noteGradientEnabled',
-              d.waterfall.noteGradientEnabled,
-              expectBoolean,
-              wp,
-            ),
+            noteGradient: wObj['noteGradient'] === undefined
+              ? {
+                  ...d.waterfall.noteGradient,
+                  // Old projects used a switch for the track-colored highlight.
+                  style: readOptionalField(wObj, 'noteGradientEnabled', true, expectBoolean, wp)
+                    ? d.waterfall.noteGradient.style
+                    : 'solid',
+                }
+              : validateNoteGradient(wObj['noteGradient'], d.waterfall.noteGradient, `${wp}.noteGradient`),
             emissiveIntensity: readOptionalField(
               wObj,
               'emissiveIntensity',
@@ -661,13 +672,33 @@ function validateVisualPresetObject(parsed: Record<string, unknown>, pathPrefix:
   };
 }
 
+function validateNoteGradient(raw: unknown, fallback: NoteGradientConfig, path: string): NoteGradientConfig {
+  const gradient = assertObject(raw, path);
+  return {
+    style: readOptionalField(
+      gradient,
+      'style',
+      fallback.style,
+      (v, p) => expectChoice(v, p, WATERFALL_NOTE_GRADIENT_STYLES),
+      path,
+    ),
+    topColorHex: readOptionalField(gradient, 'topColorHex', fallback.topColorHex, expectRgbHex, path),
+    bottomColorHex: readOptionalField(gradient, 'bottomColorHex', fallback.bottomColorHex, expectRgbHex, path),
+  };
+}
+
 function validateTracks(raw: unknown, path: string): TrackInfo[] {
   if (!Array.isArray(raw)) {
     throw new Error(`Invalid field "${path}": expected array`);
   }
+  const fallbackGradient = createDefaultVisualPreset().waterfall.noteGradient;
   return raw.map((item, idx) => {
     const tObj = assertObject(item, `${path}[${idx}]`);
     const tp = `${path}[${idx}]`;
+    const noteGradient =
+      tObj['noteGradient'] === undefined
+        ? undefined
+        : validateNoteGradient(tObj['noteGradient'], fallbackGradient, `${tp}.noteGradient`);
     return {
       id: expectString(tObj['id'], `${tp}.id`),
       name: expectString(tObj['name'], `${tp}.name`),
@@ -675,6 +706,7 @@ function validateTracks(raw: unknown, path: string): TrackInfo[] {
       visible: expectBoolean(tObj['visible'], `${tp}.visible`),
       muted: expectBoolean(tObj['muted'], `${tp}.muted`),
       colorHex: expectString(tObj['colorHex'], `${tp}.colorHex`),
+      ...(noteGradient ? { noteGradient } : {}),
     };
   });
 }

@@ -11,7 +11,16 @@ import {
   Waves,
 } from 'lucide-react';
 import { buildDefaultExportFileName } from '@core/model/filename';
-import { CONTACT_STYLES, HIT_LINE_BEAM_STYLES, LIGHT_BAND_STYLES, WATERFALL_NOTE_STYLES } from '@core/model/project';
+import {
+  CONTACT_STYLES,
+  getNoteGradientColors,
+  HIT_LINE_BEAM_STYLES,
+  LIGHT_BAND_STYLES,
+  resolveTrackNoteGradient,
+  WATERFALL_NOTE_GRADIENT_STYLES,
+  WATERFALL_NOTE_STYLES,
+  type WaterfallNoteGradientStyle,
+} from '@core/model/project';
 import { resolveCompositionTiming } from '@core/model/timing';
 import { PARTICLE_STYLES } from '@core/model/visualState';
 import { probeExactExportConfig, type ExactExportProbeResult } from '@engines/export/codecProbe';
@@ -183,6 +192,39 @@ function ColorRow({
   );
 }
 
+const NOTE_GRADIENT_LABELS: Record<WaterfallNoteGradientStyle, string> = {
+  solid: 'Solid (track color)',
+  track: 'Track highlight',
+  sunset: 'Sunset',
+  aurora: 'Aurora',
+  ocean: 'Ocean',
+  orchid: 'Orchid',
+  custom: 'Custom gradient',
+};
+
+function TrackColorInput({
+  value,
+  title,
+  onChange,
+}: {
+  value: string;
+  title: string;
+  onChange: (hex: string) => void;
+}) {
+  const { begin, end } = useContinuousHistoryEdit();
+  return (
+    <input
+      type="color"
+      value={value}
+      onFocus={begin}
+      onBlur={end}
+      onChange={(e) => onChange(e.target.value)}
+      title={title}
+      className="h-5 w-6 cursor-pointer rounded border border-[#2B3346] bg-transparent p-0"
+    />
+  );
+}
+
 export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) {
   const project = useProjectStore((s) => s.project);
   const timeline = useProjectStore((s) => s.timeline);
@@ -201,6 +243,8 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
   const toggleTrackVisible = useProjectStore((s) => s.toggleTrackVisible);
   const toggleTrackMuted = useProjectStore((s) => s.toggleTrackMuted);
   const setTrackColor = useProjectStore((s) => s.setTrackColor);
+  const setTrackNoteGradientStyle = useProjectStore((s) => s.setTrackNoteGradientStyle);
+  const setTrackNoteGradientColor = useProjectStore((s) => s.setTrackNoteGradientColor);
   const setAspectRatioPreset = useProjectStore((s) => s.setAspectRatioPreset);
   const setFpsPreset = useProjectStore((s) => s.setFpsPreset);
   const loadSoundFontBytes = useProjectStore((s) => s.loadSoundFontBytes);
@@ -817,43 +861,97 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 <p className="text-xs text-[#737C90]">{t('Import a score to configure staves.')}</p>
               ) : (
                 <div className="space-y-2">
-                  {project.tracks.map((tr) => (
-                    <div
-                      key={tr.id}
-                      className="flex items-center justify-between rounded-md border border-[#202636] bg-[#161A25] px-2.5 py-1.5 text-xs"
-                    >
-                      <span className="truncate text-[#DCE2F0]">{formatTrackName(tr, timeline)}</span>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="color"
-                          value={tr.colorHex}
-                          onChange={(e) => setTrackColor(tr.id, e.target.value)}
-                          title={t('Track note color')}
-                          className="h-5 w-6 cursor-pointer rounded border border-[#2B3346] bg-transparent p-0"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => toggleTrackVisible(tr.id)}
-                          title={t('Toggle waterfall visibility (does not mute audio)')}
-                          className={`rounded p-1 transition ${
-                            tr.visible ? 'text-[#5BC0EB]' : 'text-[#596175]'
-                          }`}
-                        >
-                          {tr.visible ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => toggleTrackMuted(tr.id)}
-                          title={t('Mute audio track')}
-                          className={`rounded p-1 transition ${
-                            tr.muted ? 'text-rose-400' : 'text-[#9BA4B8]'
-                          }`}
-                        >
-                          {tr.muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
-                        </button>
+                  {project.tracks.map((tr) => {
+                    const effectiveGradient = resolveTrackNoteGradient(tr, v.waterfall.noteGradient);
+                    const trackGradientColors = getNoteGradientColors(effectiveGradient);
+                    const trackLabel = formatTrackName(tr, timeline);
+                    return (
+                      <div
+                        key={tr.id}
+                        className="space-y-2 rounded-md border border-[#202636] bg-[#161A25] px-2.5 py-2 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-[#DCE2F0]">{trackLabel}</span>
+                          <div className="flex items-center gap-1.5">
+                            <TrackColorInput
+                              value={tr.colorHex}
+                              onChange={(hex) => setTrackColor(tr.id, hex)}
+                              title={t('Track note color')}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => toggleTrackVisible(tr.id)}
+                              title={t('Toggle waterfall visibility (does not mute audio)')}
+                              className={`rounded p-1 transition ${
+                                tr.visible ? 'text-[#5BC0EB]' : 'text-[#596175]'
+                              }`}
+                            >
+                              {tr.visible ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => toggleTrackMuted(tr.id)}
+                              title={t('Mute audio track')}
+                              className={`rounded p-1 transition ${
+                                tr.muted ? 'text-rose-400' : 'text-[#9BA4B8]'
+                              }`}
+                            >
+                              {tr.muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                            </button>
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-[#959FB3]">{t('Gradient')}</span>
+                          <select
+                            aria-label={`${trackLabel} — ${t('Gradient')}`}
+                            value={effectiveGradient.style}
+                            onChange={(e) =>
+                              setTrackNoteGradientStyle(
+                                tr.id,
+                                WATERFALL_NOTE_GRADIENT_STYLES[e.currentTarget.selectedIndex]!,
+                              )
+                            }
+                            className="studio-select"
+                          >
+                            {WATERFALL_NOTE_GRADIENT_STYLES.map((option) => (
+                              <option key={option} value={option}>
+                                {t(NOTE_GRADIENT_LABELS[option])}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        {effectiveGradient.style === 'custom' && (
+                          <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px] text-[#959FB3]">
+                            <label className="flex items-center gap-1.5">
+                              <span>{t('Top')}</span>
+                              <TrackColorInput
+                                value={effectiveGradient.topColorHex}
+                                title={t('Gradient top color')}
+                                onChange={(hex) => setTrackNoteGradientColor(tr.id, 'top', hex)}
+                              />
+                            </label>
+                            <label className="flex items-center gap-1.5">
+                              <span>{t('Bottom')}</span>
+                              <TrackColorInput
+                                value={effectiveGradient.bottomColorHex}
+                                title={t('Gradient bottom color')}
+                                onChange={(hex) => setTrackNoteGradientColor(tr.id, 'bottom', hex)}
+                              />
+                            </label>
+                          </div>
+                        )}
+                        {trackGradientColors && (
+                          <div
+                            aria-hidden="true"
+                            className="h-2 rounded border border-[#2B3346]"
+                            style={{
+                              background: `linear-gradient(to right, ${trackGradientColors.topColorHex}, ${trackGradientColors.bottomColorHex})`,
+                            }}
+                          />
+                        )}
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </Section>
@@ -917,15 +1015,6 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 onChange={(val) =>
                   updateProject((d) => {
                     d.visual.waterfall.noteOpacity = val;
-                  })
-                }
-              />
-              <ToggleRow
-                label={t('Vertical gradient fill')}
-                checked={v.waterfall.noteGradientEnabled}
-                onChange={(val) =>
-                  updateProject((d) => {
-                    d.visual.waterfall.noteGradientEnabled = val;
                   })
                 }
               />
