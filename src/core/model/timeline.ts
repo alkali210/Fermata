@@ -2,7 +2,7 @@ import type { PerformanceTimeMicros } from '../time/clock';
 import type { Rational } from '../time/rational';
 import type { NoteGradientConfig } from './noteGradient';
 
-export const TRACK_PALETTE = ['#38bdf8', '#a855f7', '#34d399', '#fbbf24', '#f472b6', '#fb7185'] as const;
+export const TRACK_PALETTE = ['#9dcfee', '#c7b0e7', '#9ddac2', '#f2d39a', '#e8aeca', '#f0b29c'] as const;
 
 type ScoreVoice = number | string;
 

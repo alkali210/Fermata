@@ -43,23 +43,23 @@ fn beamMotion(x: f32) -> f32 {
 // Follow a slanted ray back to the rail, then locate the crest of the sampled
 // strike between bins. This keeps thin star points on sounding keys, rather
 // than imposing a repeating pattern of sparks across the keyboard.
-fn filamentRay(x: f32, rise: f32, span: f32) -> f32 {
+fn filamentRay(x: f32, rise: f32, span: f32) -> vec3f {
   let phase = uHit.motion.y;
   let lean = 0.08 + 0.22 * sin(x * 51.0 + phase);
   let root = x - lean * rise / span;
-  if (root < 0.0 || root > 1.0) { return 0.0; }
+  if (root < 0.0 || root > 1.0) { return vec3f(0.0); }
   let last = BEAM_SAMPLE_COUNT - 1u;
   let s = root * f32(last);
   let i = min(u32(s), last - 1u);
   let a = uHit.response[i].a;
   let b = uHit.response[i + 1u].a;
   let peak = max(a, b);
-  if (peak < 0.002) { return 0.0; }
+  if (peak < 0.002) { return vec3f(0.0); }
   let rightPeak = b > a;
   let index = select(i, i + 1u, rightPeak);
   let outerIndex = select(max(i, 1u) - 1u, min(i + 2u, last), rightPeak);
   let outer = uHit.response[outerIndex].a;
-  if (outer > peak) { return 0.0; }
+  if (outer > peak) { return vec3f(0.0); }
   let left = select(outer, a, rightPeak);
   let right = select(b, outer, rightPeak);
   let apex = f32(index) + 0.5 * (right - left) / max(2.0 * peak - left - right, 0.0001);
@@ -74,15 +74,18 @@ fn filamentRay(x: f32, rise: f32, span: f32) -> f32 {
   let travel = fract(phase / TAU + apex * 0.173);
   let fleckDistance = (rise - travel * reach) / (scale * 2.8 + uHit.motion.z * 0.13);
   let fleck = exp2(-fleckDistance * fleckDistance) * (4.0 * travel * (1.0 - travel));
-  return crossSection * gain * (4.8 * stem + 2.1 * fleck);
+  let tint = beamNoteTint(uHit.response[index]);
+  let flareTint = mix(tint, vec3f(max(tint.r, max(tint.g, tint.b))), 0.34);
+  return flareTint * (crossSection * gain * (4.8 * stem + 2.1 * fleck));
 }
 
 // Scattered light is composited after the keys, not multiplied by their opacity.
-fn keyboardWash(below: f32, activity: f32) -> f32 {
+fn keyboardWash(below: f32, activity: f32) -> vec2f {
   let depth = below / uHit.logicalScale;
   let reach = 15.0 + 17.0 * activity + 0.22 * uHit.motion.z / uHit.logicalScale;
-  return smoothstep(0.0, 3.0, depth) * (1.0 - smoothstep(64.0, 96.0, depth))
-    * exp(-depth / reach) * (0.36 + 1.65 * activity);
+  let falloff = smoothstep(0.0, 3.0, depth) * (1.0 - smoothstep(64.0, 96.0, depth))
+    * exp(-depth / reach);
+  return falloff * vec2f(0.36, 1.65 * activity); // carrier, note response
 }
 
 // Neighbouring segments share the same moving endpoint. Interpolate linearly in
@@ -119,14 +122,16 @@ fn filamentLight(pos: vec2f) -> vec3f {
   let response = beamResponseAt(x);
   let activity = beamActivity(response);
   let rim = uHit.color.rgb;
-  let hot = mix(rim, vec3f(max(rim.r, max(rim.g, rim.b))), 0.23 + activity * 0.66);
+  let hot = mix(rim, vec3f(max(rim.r, max(rim.g, rim.b))), 0.23);
+  let noteTint = beamNoteTint(response);
+  let strike = mix(noteTint, vec3f(max(noteTint.r, max(noteTint.g, noteTint.b))), 0.43);
   let rise = max(uHit.yPos - pos.y, 0.0);
   let outside = max(0.0, d - w);
   let sheath = exp2(-outside / (1.4 * scale));
   let pool = exp2(-outside / (scale * (4.2 + 10.0 * activity) + uHit.motion.z * 0.12));
   let below = max(0.0, pos.y - uHit.yPos);
   let topFade = 1.0 - smoothstep(0.85 * filamentReach(), filamentReach(), rise);
-  var ray = 0.0;
+  var ray = vec3f(0.0);
   if (below == 0.0) { ray = filamentRay(x, rise, span); }
   var fold = 0.0;
   if (d < w + 13.0 * scale + 2.0) {
@@ -143,9 +148,11 @@ fn filamentLight(pos: vec2f) -> vec3f {
     let ribbon = 1.0 - smoothstep(0.0, max(0.75, scale), spanDist);
     fold = 1.12 * ridge + 0.27 * ribbon;
   }
-  return hot * (core * (1.05 + 4.2 * activity) + fold)
-    + rim * (0.66 * sheath + (0.31 + 2.1 * activity) * pool * topFade + keyboardWash(below, activity))
-    + mix(rim, hot, 0.5) * ray * topFade;
+  let wash = keyboardWash(below, activity);
+  // Keep the continuous ribbon independent of the local light from sounding notes.
+  let carrier = hot * (core * 1.05 + fold) + rim * (0.66 * sheath + 0.31 * pool * topFade + wash.x);
+  return carrier + strike * (core * 4.2 * activity)
+    + noteTint * (2.1 * activity * pool * topFade + wash.y) + ray * topFade;
 }
 
 @fragment
@@ -169,7 +176,8 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
   let halo = exp(-distancePx / width)
     * (1.0 - smoothstep(45.0, 68.0, distancePx / scale))
     * smoothstep(0.0, 3.0 * scale, in.pos.y - uHit.motion.w);
+  let wash = keyboardWash(below, activity);
   let energy = hot * core * (0.64 + 0.14 * motion + 2.9 * activity)
-    + tint * (halo * (0.13 + 0.10 * motion + 1.0 * activity) + keyboardWash(below, activity));
+    + tint * (halo * (0.13 + 0.10 * motion + 1.0 * activity) + wash.x + wash.y);
   return vec4f(energy * uHit.intensity, 1.0);
 }

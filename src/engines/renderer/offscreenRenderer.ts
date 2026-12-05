@@ -34,7 +34,7 @@ const BLACK_KEY_SEMITONES = new Set([1, 3, 6, 8, 10]);
 const CONTACT_PULSE_MICROS = 280_000;
 const CONTACT_SHOCKWAVE_MICROS = 420_000;
 const NOTE_STYLE_KIND = {
-  flat: 0, glossy: 6, neon: 7, outline: 9, opal: 16,
+  flat: 0, glossy: 6, neon: 7, outline: 9, opal: 16, acrylic: 17, 'liquid-glass': 18,
 } satisfies Record<VisualPreset['waterfall']['noteStyle'], number>;
 const CONTACT_STYLE_KIND = {
   off: 0, soft: 4, pulse: 10, shockwave: 13, current: 14,
@@ -147,7 +147,12 @@ export class WebGpuOffscreenRenderer {
   private bgBlurView!: GPUTextureView;
   private hdrTexture!: GPUTexture;
   private hdrView!: GPUTextureView;
-  private mediaKeyboardLayer: { texture: GPUTexture; view: GPUTextureView; bindGroup: GPUBindGroup } | null = null;
+  private sceneScratchLayer: {
+    texture: GPUTexture;
+    view: GPUTextureView;
+    keyboardBindGroup: GPUBindGroup;
+    glassBindGroup: GPUBindGroup;
+  } | null = null;
   private bloomTextures: GPUTexture[] = [];
   private bloomViews: GPUTextureView[] = [];
 
@@ -169,6 +174,7 @@ export class WebGpuOffscreenRenderer {
   private readonly bgPipeline: GPURenderPipeline;
   private readonly bgBlurPipeline: GPURenderPipeline;
   private readonly rectPipeline: GPURenderPipeline;
+  private readonly glassNotePipeline: GPURenderPipeline;
   private readonly keyboardLayerPipeline: GPURenderPipeline;
   private readonly flarePipeline: GPURenderPipeline;
   private readonly hitLinePipeline: GPURenderPipeline;
@@ -214,6 +220,7 @@ export class WebGpuOffscreenRenderer {
   // Bind groups
   private readonly bloomBindGroupLayout: GPUBindGroupLayout;
   private readonly sceneBindGroup: GPUBindGroup;
+  private glassBackdropBindGroup!: GPUBindGroup;
   private keyboardLayerBindGroup!: GPUBindGroup;
   private readonly hitLineBindGroup: GPUBindGroup;
   private readonly particleBindGroup: GPUBindGroup;
@@ -380,6 +387,22 @@ export class WebGpuOffscreenRenderer {
       },
       primitive: { topology: 'triangle-list' },
     });
+    const glassBackdropLayout = this.device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      ],
+    });
+    this.glassNotePipeline = this.device.createRenderPipeline({
+      layout: this.device.createPipelineLayout({ bindGroupLayouts: [sceneBindGroupLayout, glassBackdropLayout] }),
+      vertex: { module: rectMod, entryPoint: 'vsMain' },
+      fragment: {
+        module: rectMod,
+        entryPoint: 'fsGlassNote',
+        targets: [{ format: this.hdrFormat, blend: alphaBlend }],
+      },
+      primitive: { topology: 'triangle-list' },
+    });
 
     const keyLayer = this.device.createShaderModule({ code: keyboardLayerWgsl });
     this.keyboardLayerPipeline = this.device.createRenderPipeline({
@@ -523,8 +546,8 @@ export class WebGpuOffscreenRenderer {
     this.bgHdrTexture?.destroy();
     this.bgBlurTexture?.destroy();
     this.hdrTexture?.destroy();
-    this.mediaKeyboardLayer?.texture.destroy();
-    this.mediaKeyboardLayer = null;
+    this.sceneScratchLayer?.texture.destroy();
+    this.sceneScratchLayer = null;
     for (const tex of this.bloomTextures) tex.destroy();
 
     this.bgHdrTexture = this.device.createTexture({
@@ -536,6 +559,7 @@ export class WebGpuOffscreenRenderer {
         GPUTextureUsage.COPY_SRC,
     });
     this.bgHdrView = this.bgHdrTexture.createView();
+    this.glassBackdropBindGroup = this.createGlassBackdropBindGroup(this.bgHdrView);
     this.keyboardLayerBindGroup = this.createKeyboardLayerBindGroup(this.bgHdrView);
 
     const blurW = Math.max(1, Math.floor(width / 2));
@@ -614,6 +638,22 @@ export class WebGpuOffscreenRenderer {
     ];
   }
 
+  private createGlassBackdropBindGroup(view: GPUTextureView): GPUBindGroup {
+    return this.device.createBindGroup({
+      layout: this.glassNotePipeline.getBindGroupLayout(1),
+      entries: [
+        { binding: 0, resource: this.linearSampler },
+        { binding: 1, resource: view },
+      ],
+    });
+  }
+
+  private drawScore(pass: GPURenderPassEncoder): void {
+    pass.setPipeline(this.scorePipeline);
+    pass.setBindGroup(0, this.scoreBindGroup);
+    pass.draw(6);
+  }
+
   private createKeyboardLayerBindGroup(view: GPUTextureView): GPUBindGroup {
     return this.device.createBindGroup({
       layout: this.keyboardLayerPipeline.getBindGroupLayout(0),
@@ -624,18 +664,23 @@ export class WebGpuOffscreenRenderer {
     });
   }
 
-  private getMediaKeyboardLayer() {
-    // Media remains live until final composition. Only translucency needs its own scratch layer.
-    if (!this.mediaKeyboardLayer) {
+  private getSceneScratchLayer() {
+    // The lens reads the score before the translucent keyboard reuses this target.
+    if (!this.sceneScratchLayer) {
       const texture = this.device.createTexture({
         size: { width: this.width, height: this.height },
         format: this.hdrFormat,
-        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING |
+          GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST,
       });
       const view = texture.createView();
-      this.mediaKeyboardLayer = { texture, view, bindGroup: this.createKeyboardLayerBindGroup(view) };
+      this.sceneScratchLayer = {
+        texture, view,
+        keyboardBindGroup: this.createKeyboardLayerBindGroup(view),
+        glassBindGroup: this.createGlassBackdropBindGroup(view),
+      };
     }
-    return this.mediaKeyboardLayer;
+    return this.sceneScratchLayer;
   }
 
   resize(width: number, height: number): void {
@@ -826,6 +871,7 @@ export class WebGpuOffscreenRenderer {
 
     // 1. Layout 3 zones — waterfall enters from top edge smoothly behind transparent score
     const scoreH = visual.layout.score.visible ? innerH * visual.layout.score.heightRatio : 0;
+    const showScore = visual.layout.score.visible && scoreH > 12 * uiScale;
     const kbdRight = kbdLeft + kbdW;
     const scoreTop = pad + visual.layout.score.offsetYRatio * innerH;
     const waterfallBottom = kbdTop;
@@ -1016,8 +1062,6 @@ export class WebGpuOffscreenRenderer {
     const keyboardVisible = visual.layout.keyboard.visible && kbdH > 2;
     const contactCenterY = Math.min(waterfallBottom, H - 0.5);
     const drawKeys = keyboardVisible && kbdOpacity > 0;
-    const filament = drawHitLine && hitLine.beamStyle === 'filament';
-    const lineTint = drawHitLine ? parseHexToLinearRgba(hitLine.colorHex) : null;
     const contactKind =
       waterfallVisible && hitLine.contactIntensity > 0
         ? CONTACT_STYLE_KIND[hitLine.contactStyle]
@@ -1079,7 +1123,14 @@ export class WebGpuOffscreenRenderer {
     const noteStyleKind = NOTE_STYLE_KIND[visual.waterfall.noteStyle];
     const noteGlowPx = (noteStyleKind === NOTE_STYLE_KIND.neon ? 12 : 4.2) * uiScale;
     const opal = noteStyleKind === NOTE_STYLE_KIND.opal;
+    const acrylic = noteStyleKind === NOTE_STYLE_KIND.acrylic;
+    const liquidGlass = noteStyleKind === NOTE_STYLE_KIND['liquid-glass'];
+    const samplesBackdrop = acrylic || liquidGlass;
     const pearlPhase = opal ? (compositionMicros % 6_000_000) * (2 * Math.PI / 6_000_000) : 0;
+    const canRefractScore = liquidGlass && showScore && (this.scoreView !== null || bpCol[3] > 0 || visual.score.cursorEnabled);
+    // Account for samples just outside the unwarped note silhouette.
+    const lensReach = 38 * uiScale;
+    let refractScore = false;
 
     for (const note of visibleNotes) {
       if (rectCount >= maxNoteInstances) break;
@@ -1099,6 +1150,11 @@ export class WebGpuOffscreenRenderer {
       const clampedBottom = Math.min(waterfallBottom, yBottom);
       const h = clampedBottom - clampedTop;
       if (h <= 0.5) continue;
+      if (canRefractScore && !refractScore &&
+          clampedTop < panelY + panelH + lensReach && clampedBottom > panelY - lensReach &&
+          x < panelX + panelW + lensReach && x + w > panelX - lensReach) {
+        refractScore = true;
+      }
       if (waterfallBottom - clampedBottom < 24 * uiScale) spillNoteCount = rectCount - noteStartIdx + 1;
 
       const isStruck = perfMicros >= note.startMicros && perfMicros < note.endMicros;
@@ -1135,7 +1191,7 @@ export class WebGpuOffscreenRenderer {
         cornerR,
         emissive,
         noteGlowPx,
-        opal ? (yBottom - clampedBottom) / uiScale : (isStruck ? 1.0 : 0.45),
+        opal || acrylic ? (yBottom - clampedBottom) / uiScale : (isStruck ? 1.0 : 0.45),
         noteStyleKind,
         velScale,
         hitPulse,
@@ -1183,7 +1239,7 @@ export class WebGpuOffscreenRenderer {
         let emissive = pedalVal * 0.04;
 
         if (litNote && (activeNote || glow > 0.02)) {
-          const hitCol = filament ? lineTint! : trackColorMap.get(litNote.trackId)!;
+          const hitCol = trackColorMap.get(litNote.trackId)!;
           topC = [
             topC[0] * (1 - press * 0.88) + hitCol[0] * press * 0.88,
             topC[1] * (1 - press * 0.88) + hitCol[1] * press * 0.88,
@@ -1234,7 +1290,7 @@ export class WebGpuOffscreenRenderer {
         let emissive = pedalVal * 0.04;
 
         if (litNote && (activeNote || glow > 0.02)) {
-          const hitCol = filament ? lineTint! : trackColorMap.get(litNote.trackId)!;
+          const hitCol = trackColorMap.get(litNote.trackId)!;
           topC = [
             topC[0] * (1 - press) + hitCol[0] * press,
             topC[1] * (1 - press) + hitCol[1] * press,
@@ -1467,11 +1523,12 @@ export class WebGpuOffscreenRenderer {
 
     // 7. One horizontal HDR light field feeds both the edge and the key surfaces.
     if (drawHitLine) {
+      const filament = hitLine.beamStyle === 'filament';
       this.hitUniformData[0] = W;
       this.hitUniformData[1] = H;
       this.hitUniformData[2] = contactCenterY;
       this.hitUniformData[3] = Math.max(0.45, hitLine.thicknessPx * uiScale * 0.5);
-      this.hitUniformData.set(lineTint!, 4);
+      this.hitUniformData.set(parseHexToLinearRgba(hitLine.colorHex), 4);
       this.hitUniformData[8] = hitLine.glowIntensity;
       this.hitUniformData[9] = uiScale;
       this.hitUniformData[10] = kbdLeft;
@@ -1610,9 +1667,22 @@ export class WebGpuOffscreenRenderer {
       blurVPass.end();
     }
 
+    // Liquid glass needs a read-only image of the score and stage together.
+    const opticalBackdrop = refractScore ? this.getSceneScratchLayer() : null;
+    if (opticalBackdrop) {
+      encoder.copyTextureToTexture(
+        { texture: this.bgHdrTexture }, { texture: opticalBackdrop.texture }, { width: W, height: H },
+      );
+      const pass = encoder.beginRenderPass({ colorAttachments: [{
+        view: opticalBackdrop.view, loadOp: 'load', storeOp: 'store',
+      }] });
+      this.drawScore(pass);
+      pass.end();
+    }
+
     if (!mediaBackground) {
       encoder.copyTextureToTexture(
-        { texture: this.bgHdrTexture },
+        { texture: opticalBackdrop?.texture ?? this.bgHdrTexture },
         { texture: this.hdrTexture },
         { width: W, height: H },
       );
@@ -1634,26 +1704,24 @@ export class WebGpuOffscreenRenderer {
         }] })
       : encoder.beginRenderPass(sceneDescriptor);
     const railRow = Math.max(0, Math.min(H, Math.ceil(waterfallBottom - 0.5)));
+    if (opticalBackdrop && mediaBackground) this.drawScore(scenePass);
 
     if (noteInstanceCount > 0) {
       scenePass.setScissorRect(0, 0, W, railRow);
-      scenePass.setPipeline(this.rectPipeline);
+      scenePass.setPipeline(samplesBackdrop ? this.glassNotePipeline : this.rectPipeline);
       scenePass.setBindGroup(0, this.sceneBindGroup);
+      if (samplesBackdrop) scenePass.setBindGroup(1, opticalBackdrop?.glassBindGroup ?? this.glassBackdropBindGroup);
       scenePass.draw(6, noteInstanceCount, 0, noteStartIdx);
       scenePass.setScissorRect(0, 0, W, H);
     }
 
-    if (visual.layout.score.visible && scoreH > 12 * uiScale) {
-      scenePass.setPipeline(this.scorePipeline);
-      scenePass.setBindGroup(0, this.scoreBindGroup);
-      scenePass.draw(6);
-    }
+    if (showScore && !opticalBackdrop) this.drawScore(scenePass);
 
     if (keyInstanceCount > 0) {
       const translucent = kbdOpacity < 1;
-      const mediaLayer = translucent && mediaBackground ? this.getMediaKeyboardLayer() : null;
+      const mediaLayer = translucent && mediaBackground ? this.getSceneScratchLayer() : null;
       if (translucent) {
-        // With procedural backgrounds, the score was the last reader of the background target.
+        // The notes and score are done sampling the background and scratch layer.
         scenePass.end();
         scenePass = encoder.beginRenderPass({ colorAttachments: [{
           view: mediaLayer?.view ?? this.bgHdrView, clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store',
@@ -1671,7 +1739,7 @@ export class WebGpuOffscreenRenderer {
         const to = Math.max(from, Math.min(H, Math.ceil(kbdTop + kbdH) + margin));
         scenePass.setScissorRect(0, from, W, to - from);
         scenePass.setPipeline(this.keyboardLayerPipeline);
-        scenePass.setBindGroup(0, mediaLayer?.bindGroup ?? this.keyboardLayerBindGroup);
+        scenePass.setBindGroup(0, mediaLayer?.keyboardBindGroup ?? this.keyboardLayerBindGroup);
         scenePass.draw(3);
         scenePass.setScissorRect(0, 0, W, H);
       }
@@ -1794,7 +1862,7 @@ export class WebGpuOffscreenRenderer {
     this.bgHdrTexture.destroy();
     this.bgBlurTexture.destroy();
     this.hdrTexture.destroy();
-    this.mediaKeyboardLayer?.texture.destroy();
+    this.sceneScratchLayer?.texture.destroy();
     for (const tex of this.bloomTextures) tex.destroy();
     this.dummyTex.destroy();
     this.dummyFloatTex.destroy();

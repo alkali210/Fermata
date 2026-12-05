@@ -69,6 +69,8 @@ export const inspectorMessages = {
   Neon: '霓虹',
   Outline: '描边',
   'Opal glass': '珠光琉璃',
+  Acrylic: '亚克力',
+  'Liquid glass': '液态玻璃',
   'Fall speed': '下落速度',
   'Note gap': '音符间距',
   'Corner radius': '圆角半径',

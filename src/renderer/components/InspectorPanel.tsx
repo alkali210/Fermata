@@ -1036,7 +1036,10 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 label={t('Note style')}
                 value={v.waterfall.noteStyle}
                 options={WATERFALL_NOTE_STYLES}
-                labels={{ flat: 'Flat', glossy: 'Glossy 3D', neon: 'Neon', outline: 'Outline', opal: 'Opal glass' }}
+                labels={{
+                  flat: 'Flat', glossy: 'Glossy 3D', neon: 'Neon', outline: 'Outline',
+                  opal: 'Opal glass', acrylic: 'Acrylic', 'liquid-glass': 'Liquid glass',
+                }}
                 onChange={(noteStyle) => updateProject((d) => { d.visual.waterfall.noteStyle = noteStyle; })}
               />
               <SliderRow

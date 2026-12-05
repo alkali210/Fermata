@@ -21,9 +21,12 @@ fn beamResponseAt(x: f32) -> vec4f {
   return mix(uHit.response[i], uHit.response[min(i + 1u, last)], fract(pos));
 }
 
+fn beamNoteTint(response: vec4f) -> vec3f {
+  return response.rgb / max(0.0001, response.a);
+}
+
 fn beamTint(response: vec4f) -> vec3f {
-  let noteTint = response.rgb / max(0.0001, response.a);
-  return mix(uHit.color.rgb, noteTint, 1.0 - exp(-response.a * 1.5));
+  return mix(uHit.color.rgb, beamNoteTint(response), 1.0 - exp(-response.a * 1.5));
 }
 
 fn beamActivity(response: vec4f) -> f32 {

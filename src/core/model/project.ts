@@ -88,7 +88,7 @@ export interface ScoreVisualConfig {
   };
 }
 
-export const WATERFALL_NOTE_STYLES = ['flat', 'glossy', 'neon', 'outline', 'opal'] as const;
+export const WATERFALL_NOTE_STYLES = ['flat', 'glossy', 'neon', 'outline', 'opal', 'acrylic', 'liquid-glass'] as const;
 export const HIT_LINE_BEAM_STYLES = ['steady', 'floating', 'filament'] as const;
 export const CONTACT_STYLES = ['soft', 'pulse', 'shockwave', 'current', 'off'] as const;
 export const LIGHT_BAND_STYLES = ['glow', 'aurora', 'laser', 'streamline', 'off'] as const;

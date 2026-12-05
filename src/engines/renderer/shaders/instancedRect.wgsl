@@ -9,15 +9,17 @@ struct RectInstance {
   rect: vec4f,         // x, y, width, height (pixels)
   colorTop: vec4f,     // linear RGBA
   colorBottom: vec4f,  // linear RGBA
-  params: vec4f,       // radius, emission, glow extent, border highlight (opal: clipped tip length in logical px)
+  params: vec4f,       // radius, emission, glow extent, border highlight (opal/acrylic: clipped tip in logical px)
   // Kind: flat=0, whiteKey=1, blackKey=2, softRect=3, softContact=4, glowBand=5,
   // glossy=6, neon=7, outline=9, pulseContact=10, auroraBand=11, laserBand=12.
-  // shockwave=13, currentContact=14, streamlineBand=15, opal=16.
+  // shockwave=13, currentContact=14, streamlineBand=15, opal=16, acrylic=17, liquid glass=18.
   styleInfo: vec4f,    // kind, press/radiance, strike/progress/phase, black-key flag or material phase
 };
 
 @group(0) @binding(0) var<uniform> uScene: SceneUniforms;
 @group(0) @binding(1) var<storage, read> instances: array<RectInstance>;
+@group(1) @binding(0) var backdropSampler: sampler;
+@group(1) @binding(1) var backdropTexture: texture_2d<f32>;
 
 struct VsOut {
   @builtin(position) pos: vec4f,
@@ -30,7 +32,7 @@ struct VsOut {
 };
 
 fn isWaterfallNote(kind: u32) -> bool {
-  return kind == 0u || kind == 6u || kind == 7u || kind == 9u || kind == 16u;
+  return kind == 0u || kind == 6u || kind == 7u || kind == 9u || (kind >= 16u && kind <= 18u);
 }
 
 fn isLightBand(kind: u32) -> bool {
@@ -87,6 +89,112 @@ fn vsMain(
 fn sdRoundedBox(p: vec2f, b: vec2f, r: f32) -> f32 {
   let q = abs(p) - b + vec2f(r);
   return min(max(q.x, q.y), 0.0) + length(max(q, vec2f(0.0))) - r;
+}
+
+fn sampleBackdrop(uv: vec2f) -> vec3f {
+  return textureSampleLevel(backdropTexture, backdropSampler, uv, 0.0).rgb;
+}
+
+fn frostBackdrop(uv: vec2f, stepUV: vec2f) -> vec3f {
+  // A local tent blur: only pixels covered by an acrylic note pay for the samples.
+  let x = vec2f(stepUV.x, 0.0);
+  let y = vec2f(0.0, stepUV.y);
+  let axes = sampleBackdrop(uv + x) + sampleBackdrop(uv - x)
+    + sampleBackdrop(uv + y) + sampleBackdrop(uv - y);
+  let corners = sampleBackdrop(uv + stepUV) + sampleBackdrop(uv - stepUV)
+    + sampleBackdrop(uv + x - y) + sampleBackdrop(uv - x + y);
+  return 0.25 * sampleBackdrop(uv) + 0.125 * axes + 0.0625 * corners;
+}
+
+fn acrylicGrain(p: vec2f) -> f32 {
+  let cell = vec2u(floor(p));
+  var bits = cell.x * 0x9e3779b9u + cell.y * 0x85ebca6bu;
+  bits = (bits ^ (bits >> 16u)) * 0x7feb352du;
+  return f32((bits ^ (bits >> 15u)) >> 8u) / 16777216.0 - 0.5;
+}
+
+fn lensBlurRow(uv: vec2f, near: f32, far: f32) -> vec3f {
+  let a = vec2f(near, 0.0);
+  let b = vec2f(far, 0.0);
+  return 0.38 * (sampleBackdrop(uv - a) + sampleBackdrop(uv + a))
+    + 0.12 * (sampleBackdrop(uv - b) + sampleBackdrop(uv + b));
+}
+
+fn diffuseLens(uv: vec2f, texel: vec2f) -> vec3f {
+  // Paired bilinear taps approximate a separable Gaussian without spaced-out copies of thin lines.
+  let near = 0.90 * texel;
+  let far = 2.70 * texel;
+  let a = vec2f(0.0, near.y);
+  let b = vec2f(0.0, far.y);
+  return 0.38 * (lensBlurRow(uv - a, near.x, far.x) + lensBlurRow(uv + a, near.x, far.x))
+    + 0.12 * (lensBlurRow(uv - b, near.x, far.x) + lensBlurRow(uv + b, near.x, far.x));
+}
+
+fn roundedBoxNormal(p: vec2f, halfSize: vec2f, radius: f32, join: f32) -> vec2f {
+  let q = abs(p) - halfSize + vec2f(radius);
+  // Blend neighbouring face normals where they meet to avoid a kink at the corners.
+  let weights = max(q + join - min(max(q.x, q.y), 0.0), vec2f(0.0));
+  return select(vec2f(-1.0), vec2f(1.0), p >= vec2f(0.0)) * normalize(weights);
+}
+
+@fragment
+fn fsGlassNote(in: VsOut) -> @location(0) vec4f {
+  let clip = uScene.waterfallClip;
+  if (any(in.pos.xy < clip.xy) || in.pos.x >= clip.z || in.pos.y >= clip.w) { discard; }
+
+  let halfShortSide = min(in.halfSize.x, in.halfSize.y);
+  let radius = min(in.params.x, halfShortSide);
+  let dist = sdRoundedBox(in.localPx, in.halfSize, radius);
+  if (dist >= 0.75) { discard; }
+  let coverage = 1.0 - smoothstep(-0.75, 0.75, dist);
+  let v = clamp(0.5 + in.localPx.y / max(1.0, 2.0 * in.halfSize.y), 0.0, 1.0);
+  let color = mix(in.colorTop, in.colorBottom, v);
+  let scale = uScene.logicalScale;
+  let pixelUV = 1.0 / uScene.viewportSize;
+  let uv = in.pos.xy * pixelUV;
+  let depth = max(0.0, -dist);
+  let rim = 1.0 - smoothstep(0.0, max(0.75, 1.25 * scale), depth);
+  let radiance = in.styleInfo.y;
+  let emission = in.params.y;
+
+  if (u32(in.styleInfo.x + 0.5) == 17u) {
+    let frost = frostBackdrop(uv, 4.0 * scale * pixelUV);
+    // Anchor the fine grain to the uncut note, not to the stage or the hit line.
+    let grainUV = (in.halfSize + vec2f(in.localPx.x, -in.localPx.y)) / scale + vec2f(1.0, 1.0 + in.params.w);
+    let grain = acrylicGrain(grainUV * 1.5);
+    let milk = mix(color.rgb * radiance, vec3f(0.78), 0.22);
+    let body = mix(frost * 0.86, milk, 0.53) + grain * 0.045;
+    let sheen = (0.012 + 0.044 * (1.0 - v) + 0.068 * rim) * (1.0 + 0.45 * emission);
+    return vec4f(max(vec3f(0.0), body + sheen), coverage * color.a);
+  }
+
+  let p = in.localPx / max(in.halfSize, vec2f(1.0));
+  let bevel = max(0.5, min(12.0 * scale, halfShortSide * 0.90));
+  let shoulder = 1.0 - smoothstep(0.0, bevel, depth);
+  let outward = roundedBoxNormal(in.localPx, in.halfSize, radius, max(0.5, 2.5 * scale));
+
+  // Like liquidGL and liquid-glass-react, zoom the face and displace the sampled backdrop at the lip.
+  // Keep the bevel visibly refractive on narrow piano lanes without stretching a whole sustained note.
+  let zoomPx = p * min(in.halfSize, vec2f(38.0, 60.0) * scale) * 0.32;
+  let bendPx = outward * (shoulder * (10.0 + 16.0 * shoulder * shoulder) * scale);
+  let refractedUV = uv + (bendPx - zoomPx) * pixelUV;
+  let blurTexel = max(0.7, scale) * pixelUV;
+  var backdrop = diffuseLens(refractedUV, blurTexel);
+  if (shoulder > 0.55) {
+    let spectrum = 0.07 * bendPx * pixelUV;
+    let dispersed = vec3f(sampleBackdrop(refractedUV + spectrum).r, backdrop.g, sampleBackdrop(refractedUV - spectrum).b);
+    backdrop = mix(backdrop, dispersed, 0.16 * smoothstep(0.55, 1.0, shoulder));
+  }
+
+  let facing = dot(outward, vec2f(-0.76, -0.65));
+  let light = max(0.0, facing);
+  let bounce = max(0.0, -facing);
+  let rimLight = rim * (0.038 + 0.40 * light * light + 0.085 * bounce * bounce);
+  let shoulderLight = shoulder * (1.0 - rim) * 0.036 * light;
+  let transmission = backdrop * (1.0 - 0.18 * bounce * shoulder);
+  let body = mix(transmission, color.rgb * radiance, 0.13);
+  let gleam = (rimLight + shoulderLight) * (1.0 + 0.48 * emission);
+  return vec4f(body + gleam, coverage * color.a);
 }
 
 // Four shared corner values per patch. Smoothly interpolating in two dimensions

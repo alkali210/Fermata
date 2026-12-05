@@ -16,6 +16,8 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
   it.each([
     ['neon', 'floating', 'sunset'],
     ['opal', 'filament', 'custom'],
+    ['acrylic', 'steady', 'ocean'],
+    ['liquid-glass', 'filament', 'aurora'],
   ] as const)('round-trips %s notes, a %s beam and a %s gradient', (noteStyle, beamStyle, style) => {
     const doc = createDefaultProjectDocument('Nocturne Op.9');
     doc.audio.audioOffsetMs = -42;
