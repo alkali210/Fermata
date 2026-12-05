@@ -201,7 +201,10 @@ function validateBackground(raw: unknown, path: string): BackgroundConfig {
       sourcePath: expectString(obj['sourcePath'], `${path}.sourcePath`),
       fit,
       colorHex: readOptionalField(obj, 'colorHex', DEFAULT_MEDIA_BACKGROUND_COLOR, expectRgbHex, path),
-      dimOpacity: expectNumber(obj['dimOpacity'] ?? 0.3, `${path}.dimOpacity`, { min: 0, max: 1 }),
+      // Older files stored how much black to mix in, rather than how much media to keep.
+      opacity: obj['opacity'] === undefined
+        ? 1 - expectNumber(obj['dimOpacity'] ?? 0.3, `${path}.dimOpacity`, { min: 0, max: 1 })
+        : expectNumber(obj['opacity'], `${path}.opacity`, { min: 0, max: 1 }),
       blurPx: expectNumber(obj['blurPx'] ?? 0, `${path}.blurPx`, { min: 0, max: 64 }),
     } satisfies BackgroundConfig;
     if (kind === 'video') return { ...background, kind };

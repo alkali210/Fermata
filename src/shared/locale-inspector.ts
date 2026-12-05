@@ -33,7 +33,7 @@ export const inspectorMessages = {
   'Media fit': '媒体适配方式',
   cover: '铺满',
   contain: '完整显示',
-  'Dim overlay': '压暗程度',
+  'Media opacity': '媒体不透明度',
   'Background blur': '背景模糊',
   'Transparent vector notation': '透明矢量乐谱',
   'Dark mode ink invert': '深色模式下反转谱面墨色',

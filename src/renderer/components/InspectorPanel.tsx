@@ -14,6 +14,7 @@ import { buildDefaultExportFileName } from '@core/model/filename';
 import {
   CONTACT_STYLES,
   DEFAULT_MEDIA_BACKGROUND_COLOR,
+  DEFAULT_MEDIA_BACKGROUND_OPACITY,
   getNoteGradientColors,
   getProjectTracks,
   HIT_LINE_BEAM_STYLES,
@@ -532,7 +533,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                             fit: 'cover',
                             colorHex: previous.kind === 'image' || previous.kind === 'video'
                               ? previous.colorHex : DEFAULT_MEDIA_BACKGROUND_COLOR,
-                            dimOpacity: 0.35,
+                            opacity: DEFAULT_MEDIA_BACKGROUND_OPACITY,
                             blurPx: 0,
                           };
                         }
@@ -692,15 +693,16 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                     }
                   />
                   <SliderRow
-                    label={t('Dim overlay')}
-                    value={v.background.dimOpacity}
+                    label={t('Media opacity')}
+                    value={Math.round(v.background.opacity * 100)}
                     min={0}
-                    max={1}
-                    step={0.01}
+                    max={100}
+                    step={1}
+                    suffix="%"
                     onChange={(val) =>
                       updateProject((d) => {
                         const bg = d.visual.background;
-                        if (bg.kind === 'image' || bg.kind === 'video') bg.dimOpacity = val;
+                        if (bg.kind === 'image' || bg.kind === 'video') bg.opacity = val / 100;
                       })
                     }
                   />

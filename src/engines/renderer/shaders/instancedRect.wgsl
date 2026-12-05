@@ -145,27 +145,35 @@ fn fsGlassNote(in: VsOut) -> @location(0) vec4f {
   let halfShortSide = min(in.halfSize.x, in.halfSize.y);
   let radius = min(in.params.x, halfShortSide);
   let dist = sdRoundedBox(in.localPx, in.halfSize, radius);
-  if (dist >= 0.75) { discard; }
+  let glowWidth = max(1.0, in.params.z);
+  let emission = in.params.y;
+  if (dist >= 0.75 && (emission <= 0.0 || dist >= glowWidth)) { discard; }
   let coverage = 1.0 - smoothstep(-0.75, 0.75, dist);
   let v = clamp(0.5 + in.localPx.y / max(1.0, 2.0 * in.halfSize.y), 0.0, 1.0);
   let color = mix(in.colorTop, in.colorBottom, v);
+  let tint = color.rgb * in.styleInfo.y;
+  let alpha = coverage * color.a;
+  let halo = 0.16 * (1.0 - smoothstep(0.0, glowWidth, dist)) * (1.0 - coverage);
+  let emitted = tint * (emission * color.a);
+  // Outside the glass, add colored light without obscuring or sampling the scene.
+  if (dist >= 0.75) { return vec4f(emitted * halo, 0.0); }
+
   let scale = uScene.logicalScale;
   let pixelUV = 1.0 / uScene.viewportSize;
   let uv = in.pos.xy * pixelUV;
   let depth = max(0.0, -dist);
   let rim = 1.0 - smoothstep(0.0, max(0.75, 1.25 * scale), depth);
-  let radiance = in.styleInfo.y;
-  let emission = in.params.y;
+  let selfLight = emitted * (halo + coverage * (0.36 + 0.55 * rim));
 
   if (u32(in.styleInfo.x + 0.5) == 17u) {
     let frost = frostBackdrop(uv, 4.0 * scale * pixelUV);
     // Anchor the fine grain to the uncut note, not to the stage or the hit line.
     let grainUV = (in.halfSize + vec2f(in.localPx.x, -in.localPx.y)) / scale + vec2f(1.0, 1.0 + in.params.w);
     let grain = acrylicGrain(grainUV * 1.5);
-    let milk = mix(color.rgb * radiance, vec3f(0.78), 0.22);
+    let milk = mix(tint, vec3f(0.78), 0.22);
     let body = mix(frost * 0.86, milk, 0.53) + grain * 0.045;
-    let sheen = (0.012 + 0.044 * (1.0 - v) + 0.068 * rim) * (1.0 + 0.45 * emission);
-    return vec4f(max(vec3f(0.0), body + sheen), coverage * color.a);
+    let sheen = 0.012 + 0.044 * (1.0 - v) + 0.068 * rim;
+    return vec4f(max(vec3f(0.0), body + sheen) * alpha + selfLight, alpha);
   }
 
   let p = in.localPx / max(in.halfSize, vec2f(1.0));
@@ -192,9 +200,8 @@ fn fsGlassNote(in: VsOut) -> @location(0) vec4f {
   let rimLight = rim * (0.038 + 0.40 * light * light + 0.085 * bounce * bounce);
   let shoulderLight = shoulder * (1.0 - rim) * 0.036 * light;
   let transmission = backdrop * (1.0 - 0.18 * bounce * shoulder);
-  let body = mix(transmission, color.rgb * radiance, 0.13);
-  let gleam = (rimLight + shoulderLight) * (1.0 + 0.48 * emission);
-  return vec4f(body + gleam, coverage * color.a);
+  let body = mix(transmission, tint, 0.13);
+  return vec4f((body + rimLight + shoulderLight) * alpha + selfLight, alpha);
 }
 
 // Four shared corner values per patch. Smoothly interpolating in two dimensions

@@ -209,7 +209,7 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
       background: { kind: 'image', fit: 'contain', sourcePath: 'cover.png' },
     }));
     expect(old.layout.keyboard).toMatchObject({ widthRatio: 1, offsetXPx: 0, offsetYRatio: -0.15 });
-    expect(old.background).toMatchObject({ colorHex: '#000000' });
+    expect(old.background).toMatchObject({ colorHex: '#000000', opacity: 0.7 });
   });
 
   it('round-trips video backgrounds as linked assets in projects and presets', () => {
@@ -219,12 +219,28 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
       sourcePath: '素材/背景.webm',
       fit: 'contain' as const,
       colorHex: '#324658',
-      dimOpacity: 0.22,
+      opacity: 0.22,
       blurPx: 4,
     };
     doc.visual.background = background;
     expect(parseProjectDocument(serializeProjectDocument(doc)).visual.background).toEqual(background);
     expect(parseVisualPreset(serializeVisualPreset(doc.visual)).background).toEqual(background);
+  });
+
+  it.each([
+    ['image', { dimOpacity: 0.35 }, 0.65],
+    ['video', { dimOpacity: 0 }, 1],
+    ['image', { dimOpacity: 1 }, 0],
+    ['video', { opacity: 0, dimOpacity: 0 }, 0],
+  ] as const)('loads %s background opacity from saved fields %j', (kind, fields, opacity) => {
+    const visual = {
+      schemaVersion: SCHEMA_VERSION,
+      background: { kind, sourcePath: 'background', fit: 'contain', colorHex: '#324658', ...fields },
+    };
+    const expected = { kind, sourcePath: 'background', fit: 'contain', colorHex: '#324658', opacity, blurPx: 0 };
+    expect(parseVisualPreset(JSON.stringify(visual)).background).toEqual(expected);
+    expect(parseProjectDocument(JSON.stringify({ schemaVersion: SCHEMA_VERSION, visual })).visual.background)
+      .toEqual(expected);
   });
 
   it('requires converted notation for MuseScore projects and retains their imported playback assets', () => {

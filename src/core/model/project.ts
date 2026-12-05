@@ -50,12 +50,13 @@ interface GradientStop {
 }
 
 export const DEFAULT_MEDIA_BACKGROUND_COLOR = '#000000';
+export const DEFAULT_MEDIA_BACKGROUND_OPACITY = 0.65;
 
 interface MediaBackground {
   sourcePath: string;
   fit: 'cover' | 'contain';
   colorHex: string;
-  dimOpacity: number;
+  opacity: number;
   blurPx: number;
 }
 

@@ -7,6 +7,7 @@ import {
   createDefaultProjectDocument,
   createDefaultVisualPreset,
   DEFAULT_MEDIA_BACKGROUND_COLOR,
+  DEFAULT_MEDIA_BACKGROUND_OPACITY,
   getProjectTracks,
   resolveProjectTimeline,
   type ProjectDocument,
@@ -1032,7 +1033,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
         ...(filePath ? {} : { bytesBase64: encodeBytesToBase64(bytes) }),
         fit: previous.kind === 'image' ? previous.fit : 'cover',
         colorHex: previous.kind === 'image' ? previous.colorHex : DEFAULT_MEDIA_BACKGROUND_COLOR,
-        dimOpacity: previous.kind === 'image' ? previous.dimOpacity : 0.35,
+        opacity: previous.kind === 'image' ? previous.opacity : DEFAULT_MEDIA_BACKGROUND_OPACITY,
         blurPx: previous.kind === 'image' ? previous.blurPx : 0,
       };
       return {

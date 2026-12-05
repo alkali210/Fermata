@@ -4,7 +4,7 @@ struct BackgroundUniforms {
   bgType: u32,       // 0 = solid, 1 = linear gradient, 2 = radial gradient, 3 = image
   fitMode: u32,      // 0 = cover, 1 = contain
   angleRad: f32,
-  dimAmount: f32,
+  mediaOpacity: f32,
   colorA: vec4f,
   colorB: vec4f,
   blurRadius: f32,
@@ -72,8 +72,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     if (all(imgUv >= vec2f(0.0)) && all(imgUv <= vec2f(1.0))) {
       // The media texture's sRGB view decodes to linear light when sampled.
       let media = textureSampleLevel(bgTexture, bgSampler, imgUv, 0.0);
-      let dimmed = media.rgb * (1.0 - clamp(uBg.dimAmount, 0.0, 1.0));
-      color = vec4f(mix(color.rgb, dimmed, media.a), 1.0);
+      color = vec4f(mix(color.rgb, media.rgb, media.a * uBg.mediaOpacity), 1.0);
     }
   }
 

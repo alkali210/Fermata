@@ -96,7 +96,7 @@ describe('Project store concurrency, playback request isolation & bitmap cache',
       bytesBase64: btoa(String.fromCharCode(...bgB)),
       fit: 'cover',
       colorHex: '#000000',
-      dimOpacity: 0.25,
+      opacity: 0.25,
       blurPx: 0,
     };
 
@@ -287,7 +287,7 @@ describe('Project store concurrency, playback request isolation & bitmap cache',
       if (draft.visual.background.kind === 'image') {
         draft.visual.background.fit = 'contain';
         draft.visual.background.colorHex = '#14385A';
-        draft.visual.background.dimOpacity = 0;
+        draft.visual.background.opacity = 0;
         draft.visual.background.blurPx = 3;
       }
     });
@@ -299,7 +299,7 @@ describe('Project store concurrency, playback request isolation & bitmap cache',
     if (bgWithPath.kind === 'image') {
       expect(bgWithPath.sourcePath).toBe('D:/proj/picked.png');
       expect(bgWithPath.bytesBase64).toBeUndefined();
-      expect(bgWithPath).toMatchObject({ fit: 'contain', colorHex: '#14385A', dimOpacity: 0, blurPx: 3 });
+      expect(bgWithPath).toMatchObject({ fit: 'contain', colorHex: '#14385A', opacity: 0, blurPx: 3 });
     }
   });
 

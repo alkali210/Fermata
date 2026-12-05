@@ -343,6 +343,10 @@ export class WebGpuOffscreenRenderer {
       color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
       alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
     };
+    const premultipliedBlend: GPUBlendState = {
+      color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+      alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+    };
 
     const additiveBlend: GPUBlendState = {
       color: { srcFactor: 'src-alpha', dstFactor: 'one', operation: 'add' },
@@ -399,7 +403,7 @@ export class WebGpuOffscreenRenderer {
       fragment: {
         module: rectMod,
         entryPoint: 'fsGlassNote',
-        targets: [{ format: this.hdrFormat, blend: alphaBlend }],
+        targets: [{ format: this.hdrFormat, blend: premultipliedBlend }],
       },
       primitive: { topology: 'triangle-list' },
     });
@@ -410,10 +414,7 @@ export class WebGpuOffscreenRenderer {
       vertex: { module: keyLayer, entryPoint: 'vsMain' },
       fragment: {
         module: keyLayer, entryPoint: 'fsMain',
-        targets: [{ format: this.hdrFormat, blend: {
-          color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
-          alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
-        } }],
+        targets: [{ format: this.hdrFormat, blend: premultipliedBlend }],
       },
     });
 
@@ -887,6 +888,7 @@ export class WebGpuOffscreenRenderer {
     this.bgUniformF32[3] = this.bgImageSize[1];
     const bg = visual.background;
     const mediaBackground = bg.kind === 'image' || bg.kind === 'video';
+    const mediaVisible = mediaBackground && this.bgView !== null && bg.opacity > 0;
     if (bg.kind === 'solid') {
       this.bgUniformU32[4] = 0;
       this.bgUniformU32[5] = 0;
@@ -907,10 +909,10 @@ export class WebGpuOffscreenRenderer {
       this.bgUniformF32.set(cB, 12);
       this.bgUniformF32[16] = 0;
     } else {
-      this.bgUniformU32[4] = this.bgView ? 3 : 0;
+      this.bgUniformU32[4] = mediaVisible ? 3 : 0;
       this.bgUniformU32[5] = bg.fit === 'cover' ? 0 : 1;
       this.bgUniformF32[6] = 0;
-      this.bgUniformF32[7] = bg.dimOpacity;
+      this.bgUniformF32[7] = bg.opacity;
       this.bgUniformF32.set(parseHexToLinearRgba(bg.colorHex), 8);
       this.bgUniformF32[16] = bg.blurPx * uiScale;
     }
@@ -1591,8 +1593,7 @@ export class WebGpuOffscreenRenderer {
     writeBloomBuf(6, this.bloomTextures[1]!.width, this.bloomTextures[1]!.height);
     writeBloomBuf(7, W, H);
 
-    const shouldGaussianBlurBg =
-      mediaBackground && this.bgView !== null && bg.blurPx > 0.25;
+    const shouldGaussianBlurBg = mediaVisible && bg.blurPx > 0.25;
     if (shouldGaussianBlurBg) {
       const blurH = this.bgBlurTexture.height;
       const sigmaFull = bg.blurPx * uiScale * 0.55;
