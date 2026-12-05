@@ -95,7 +95,9 @@ export interface ScoreVisualConfig {
 export const SCORE_BACKPLATE_STYLES = ['frosted', 'liquid-glass'] as const;
 export const SCORE_LAYER_POSITIONS = ['above-notes', 'below-notes'] as const;
 
-export const WATERFALL_NOTE_STYLES = ['flat', 'glossy', 'neon', 'outline', 'opal', 'acrylic', 'liquid-glass'] as const;
+export const WATERFALL_NOTE_STYLES = [
+  'flat', 'glossy', 'neon', 'outline', 'opal', 'acrylic', 'liquid-glass', 'glass-capsule', 'crystal',
+] as const;
 export const HIT_LINE_BEAM_STYLES = ['steady', 'floating', 'filament'] as const;
 export const CONTACT_STYLES = ['soft', 'pulse', 'shockwave', 'current', 'off'] as const;
 export const LIGHT_BAND_STYLES = ['glow', 'aurora', 'laser', 'streamline', 'off'] as const;
@@ -332,6 +334,8 @@ export function createDefaultVisualPreset(): VisualPreset {
       speed: [75, 280],
       gravity: -95,
       damping: 1.45,
+      turbulence: 1,
+      swirlScale: 1,
     },
     bloom: { enabled: true, threshold: 0.95, intensity: 0.36, radiusPx: 7 },
   };

@@ -55,6 +55,10 @@ export async function initializeWebGpuContext(): Promise<WebGpuDeviceContext> {
     },
   });
 
+  device.addEventListener('uncapturederror', (event) => {
+    console.error('[Fermata WebGPU] Uncaptured error:', event.error.message);
+  });
+
   device.lost.then((lostInfo) => {
     if (lostInfo.reason !== 'destroyed') {
       console.error('[Fermata WebGPU] Device lost:', lostInfo.reason, lostInfo.message);

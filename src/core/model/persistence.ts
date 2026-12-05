@@ -656,6 +656,20 @@ function validateVisualPresetObject(parsed: Record<string, unknown>, pathPrefix:
               (v, p) => expectNumber(v, p, { min: 0 }),
               pp,
             ),
+            turbulence: readOptionalField(
+              pObj,
+              'turbulence',
+              d.particles.turbulence ?? 1,
+              (v, p) => expectNumber(v, p, { min: 0, max: 3 }),
+              pp,
+            ),
+            swirlScale: readOptionalField(
+              pObj,
+              'swirlScale',
+              d.particles.swirlScale ?? 1,
+              (v, p) => expectNumber(v, p, { min: 0.2, max: 4 }),
+              pp,
+            ),
           };
         })();
 

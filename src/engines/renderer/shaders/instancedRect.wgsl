@@ -12,7 +12,8 @@ struct RectInstance {
   params: vec4f,       // radius, emission, glow extent, border highlight (opal/acrylic: clipped tip in logical px)
   // Kind: flat=0, whiteKey=1, blackKey=2, softRect=3, softContact=4, glowBand=5,
   // glossy=6, neon=7, outline=9, pulseContact=10, auroraBand=11, laserBand=12.
-  // shockwave=13, currentContact=14, streamlineBand=15, opal=16, acrylic=17, liquid glass=18.
+  // shockwave=13, currentContact=14, streamlineBand=15, opal=16, acrylic=17, liquid glass=18,
+  // glass capsule=19, faceted crystal=20.
   styleInfo: vec4f,    // kind, press/radiance, strike/progress/phase, black-key flag or material phase
 };
 
@@ -32,7 +33,7 @@ struct VsOut {
 };
 
 fn isWaterfallNote(kind: u32) -> bool {
-  return kind == 0u || kind == 6u || kind == 7u || kind == 9u || (kind >= 16u && kind <= 18u);
+  return kind == 0u || kind == 6u || kind == 7u || kind == 9u || (kind >= 16u && kind <= 20u);
 }
 
 fn isLightBand(kind: u32) -> bool {
@@ -356,6 +357,232 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     // should remain equally visible through neighbouring regions of the note.
     let alpha = baseCol.a * mix(haloAlpha, 0.44, fillAlpha);
     return vec4f(mix(tint, face, fillAlpha) * noteRadiance, alpha);
+  }
+
+  // Style 19: Hollow 3D blown-glass bubble / capsule with curved dome reflections & internal caustics
+  if (styleKind == 19u) {
+    let scale = uScene.logicalScale;
+    let tint = baseCol.rgb;
+    let capsuleR = select(r, max(r, min(maxRadius * 0.88, max(7.0 * scale, maxRadius * 0.72))), in.params.x > 0.5);
+    let capDist = sdRoundedBox(in.localPx, in.halfSize, capsuleR);
+    let capFill = 1.0 - smoothstep(-0.75, 0.75, capDist);
+    let strike = clamp(in.styleInfo.z, 0.0, 2.0) * exp(-(1.0 - vT) * 6.5);
+    let halo = exp(-max(0.0, capDist) / (glowWidth * 0.44))
+      * (1.0 - smoothstep(glowWidth * 0.65, glowWidth, capDist));
+    let haloRgb = tint * (0.85 + emissive * 0.78 + strike * 0.6);
+    let haloAlpha = halo * min(0.60, 0.22 + emissive * 0.26 + strike * 0.24);
+    if (capFill <= 0.002) {
+      if (haloAlpha * baseCol.a < 0.002) { discard; }
+      return vec4f(haloRgb * noteRadiance, haloAlpha * baseCol.a);
+    }
+
+    let depth = max(0.0, -capDist);
+    let bevel = max(2.2 * scale, min(9.0 * scale, maxRadius * 0.86));
+    let wallT = clamp(depth / bevel, 0.0, 1.0);
+    let rimCurve = (1.0 - wallT) * (1.0 - wallT * 0.35);
+    let outward = roundedBoxNormal(in.localPx, in.halfSize, capsuleR, max(0.5, 2.4 * scale));
+
+    // Continuous 3D pillow-dome normal so reflections glide smoothly across the entire bubble belly.
+    let normPos = in.localPx / max(in.halfSize, vec2f(1.0));
+    let aspectY = min(1.0, in.halfSize.x / max(1.0, in.halfSize.y));
+    let domeXY = normPos * vec2f(0.46, 0.46 * aspectY);
+    let nXY = outward * (rimCurve * 0.92) + domeXY * (1.0 - rimCurve * 0.42);
+    let nLen2 = min(0.992, dot(nXY, nXY));
+    let normal3 = normalize(vec3f(nXY, sqrt(1.0 - nLen2)));
+
+    // Perspective view direction shifts gently with stage position so bubbles shimmer as they fall.
+    let stageCenter = uScene.viewportSize * 0.5;
+    let viewDir = normalize(vec3f((stageCenter - in.pos.xy) / max(1.0, uScene.viewportSize.y * 1.15), 1.0));
+    let refl = reflect(-viewDir, normal3);
+    let ndotv = clamp(dot(normal3, viewDir), 0.0, 1.0);
+    let fresnel = pow(1.0 - ndotv, 2.25);
+
+    // Virtual studio environment: curved overhead softbox + pinpoint wet-glass glint + opposing bounce + horizon sheen.
+    let softDirA = normalize(vec3f(-0.36, -0.66, 0.66));
+    let softDotA = max(dot(refl, softDirA), 0.0);
+    let softPatchA = smoothstep(0.76, 0.93, softDotA) * 0.70 + pow(softDotA, 52.0) * 1.75 + pow(softDotA, 160.0) * 1.35;
+
+    let softDirB = normalize(vec3f(0.54, 0.62, 0.57));
+    let softDotB = max(dot(refl, softDirB), 0.0);
+    let softPatchB = smoothstep(0.74, 0.92, softDotB) * 0.45 + pow(softDotB, 28.0) * 0.95;
+
+    let horizonBand = exp(-pow((refl.y - 0.12) * 4.8, 2.0)) * (0.20 + 0.45 * fresnel);
+
+    // Focused internal caustic lens pocket near the bottom-right curve (classic glass bubble glow).
+    let causticDist = length((normPos - vec2f(0.24, 0.42)) * vec2f(1.4, max(1.0, 1.0 / max(0.25, aspectY)) * 0.9));
+    let causticGlow = exp(-causticDist * causticDist * 4.2) * (0.28 + 0.42 * (1.0 - wallT));
+
+    // Delicate thin-film soap-bubble iridescence along grazing glass walls.
+    let iridPhase = (1.0 - ndotv) * 4.8 + (in.pos.y / max(1.0, uScene.viewportSize.y)) * 2.6 + normPos.x * 0.9;
+    let iridShift = 0.5 + 0.5 * cos(iridPhase + vec3f(0.0, 2.094, 4.188));
+    let wallTint = mix(tint, mix(tint, iridShift, 0.24), fresnel * 0.65);
+
+    let outerLip = 1.0 - smoothstep(0.0, max(0.95, 1.45 * scale), depth);
+    let wallRgb = wallTint * (0.95 + 0.85 * emissive) * (0.08 + 1.55 * fresnel + 0.65 * outerLip + causticGlow);
+    let specRgb = mix(tint, vec3f(1.0), 0.86) * (softPatchA + softPatchB)
+      + mix(tint, vec3f(1.0), 0.52) * horizonBand;
+    let bodyRgb = wallRgb + specRgb + mix(tint, vec3f(1.0), 0.65) * strike * 1.35;
+    let bodyAlpha = clamp(
+      0.08 + 0.86 * fresnel + 0.48 * outerLip + causticGlow * 0.35 + softPatchA * 0.45 + softPatchB * 0.28 + strike * 0.48,
+      0.0,
+      1.0,
+    );
+
+    let outAlpha = mix(haloAlpha, bodyAlpha, capFill) * baseCol.a;
+    if (outAlpha < 0.002) { discard; }
+    let outRgb = mix(haloRgb, bodyRgb, capFill);
+    return vec4f(outRgb * noteRadiance, outAlpha);
+  }
+
+  // Style 20: Sparkling 3D faceted crystal / cut gemstone with pavilion refraction & selective glints
+  if (styleKind == 20u) {
+    let scale = uScene.logicalScale;
+    let tint = baseCol.rgb;
+    let deepTint = pow(max(tint, vec3f(0.001)), vec3f(1.52));
+    let strike = clamp(in.styleInfo.z, 0.0, 2.0) * exp(-(1.0 - vT) * 6.5);
+
+    // Pointed hexagonal quartz prism for elongated notes; octagonal brilliant gem for short notes.
+    let aspect = in.halfSize.y / max(1.0, in.halfSize.x);
+    let isElongated = aspect > 1.28;
+    let chamferX = select(
+      clamp(max(in.params.x * 1.2, maxRadius * 0.42), 3.0 * scale, maxRadius * 0.62),
+      clamp(max(in.params.x * 1.25, in.halfSize.x * 0.62), 3.5 * scale, in.halfSize.x * 0.78),
+      isElongated,
+    );
+    let chamferY = select(
+      chamferX * 0.96,
+      min(in.halfSize.y * 0.44, chamferX * 1.45),
+      isElongated,
+    );
+    let qBox = abs(in.localPx) - in.halfSize;
+    let boxDist = length(max(qBox, vec2f(0.0))) + min(max(qBox.x, qBox.y), 0.0);
+    let cutN = normalize(vec2f(chamferY, chamferX));
+    let cornerCut = dot(abs(in.localPx) - vec2f(in.halfSize.x - chamferX, in.halfSize.y), cutN);
+    let gemDist = max(boxDist, cornerCut);
+    let gemFill = 1.0 - smoothstep(-0.75, 0.75, gemDist);
+
+    let halo = exp(-max(0.0, gemDist) / (glowWidth * 0.42))
+      * (1.0 - smoothstep(glowWidth * 0.68, glowWidth, gemDist));
+    let haloRgb = mix(deepTint, tint, 0.65) * (0.48 + emissive * 0.58 + strike * 0.55);
+    let haloAlpha = halo * min(0.58, 0.18 + emissive * 0.24 + strike * 0.24);
+    if (gemFill <= 0.002) {
+      if (haloAlpha * baseCol.a < 0.002) { discard; }
+      return vec4f(haloRgb * noteRadiance, haloAlpha * baseCol.a);
+    }
+
+    let bevelW = max(2.8 * scale, min(7.6 * scale, maxRadius * 0.56));
+    let dLeft = in.halfSize.x + in.localPx.x;
+    let dRight = in.halfSize.x - in.localPx.x;
+    let dTop = in.halfSize.y + in.localPx.y;
+    let dBottom = in.halfSize.y - in.localPx.y;
+    let dHoriz = min(dLeft, dRight);
+    let dVert = min(dTop, dBottom);
+    let minEdge = min(dHoriz, dVert);
+    let dCorner = -cornerCut;
+    let dMin = min(minEdge, dCorner);
+
+    let rightSide = in.localPx.x >= 0.0;
+    let bottomSide = in.localPx.y >= 0.0;
+
+    // Distinct outer crown facet normal + internal back-pavilion normal seen through the gem.
+    var normal3: vec3f;
+    var pavilionN: vec3f;
+    var facetShade = 0.42;
+    var isTable = false;
+    if (dMin >= bevelW) {
+      isTable = true;
+      let innerX = in.localPx.x / max(1.0, in.halfSize.x - bevelW);
+      let innerY = in.localPx.y / max(1.0, in.halfSize.y - bevelW);
+      if (isElongated) {
+        let tipZone = max(0.0, abs(in.localPx.y) - (in.halfSize.y - chamferY * 1.15));
+        let tipCut = abs(innerX) * 0.85 < (tipZone / max(1.0, chamferY * 1.15));
+        if (tipCut) {
+          normal3 = normalize(vec3f(select(-0.14, 0.14, rightSide), select(-0.48, 0.48, bottomSide), 0.86));
+          pavilionN = normalize(vec3f(select(0.28, -0.28, rightSide), select(0.62, -0.62, bottomSide), 0.73));
+          facetShade = select(0.72, 0.24, bottomSide);
+        } else {
+          // Anchor crystal chevrons to the uncut note body so facets do not slide at the key rail.
+          let noteY = (in.halfSize.y - in.localPx.y) / max(1.0, scale) + in.params.w;
+          let chevron = sin((noteY / max(14.0, (in.halfSize.x / max(1.0, scale)) * 2.4)) * 2.1 + select(-0.7, 0.7, rightSide));
+          let tilt = select(-0.42, 0.42, rightSide);
+          normal3 = normalize(vec3f(tilt * 0.55, chevron * 0.14, 0.94));
+          pavilionN = normalize(vec3f(-tilt * 1.15, -0.26 + chevron * 0.35, 0.78));
+          facetShade = select(0.64, 0.22, rightSide) + chevron * 0.10;
+        }
+      } else {
+        // Brilliant/emerald cut short gem: 4 crisp triangular pavilion facets meeting at the culet.
+        if (abs(innerX) > abs(innerY)) {
+          normal3 = normalize(vec3f(select(-0.28, 0.28, rightSide), select(-0.10, 0.10, bottomSide), 0.95));
+          pavilionN = normalize(vec3f(select(0.68, -0.68, rightSide), select(0.18, -0.18, bottomSide), 0.71));
+          facetShade = select(0.66, 0.20, rightSide);
+        } else {
+          normal3 = normalize(vec3f(select(-0.10, 0.10, rightSide), select(-0.30, 0.30, bottomSide), 0.95));
+          pavilionN = normalize(vec3f(select(0.18, -0.18, rightSide), select(0.70, -0.70, bottomSide), 0.69));
+          facetShade = select(0.74, 0.26, bottomSide);
+        }
+      }
+    } else if (dCorner <= minEdge) {
+      let sx = select(-cutN.x, cutN.x, rightSide);
+      let sy = select(-cutN.y, cutN.y, bottomSide);
+      normal3 = normalize(vec3f(sx * 0.84, sy * 0.84, 0.54));
+      pavilionN = normalize(vec3f(-sx * 0.72, -sy * 0.72, 0.69));
+      facetShade = select(select(0.86, 0.44, rightSide), select(0.38, 0.15, rightSide), bottomSide);
+    } else if (dHoriz < dVert) {
+      normal3 = normalize(vec3f(select(-0.88, 0.88, rightSide), select(-0.10, 0.10, bottomSide), 0.46));
+      pavilionN = normalize(vec3f(select(0.76, -0.76, rightSide), 0.12, 0.64));
+      facetShade = select(0.76, 0.16, rightSide);
+    } else {
+      normal3 = normalize(vec3f(select(-0.12, 0.12, rightSide), select(-0.88, 0.88, bottomSide), 0.46));
+      pavilionN = normalize(vec3f(0.12, select(0.76, -0.76, bottomSide), 0.64));
+      facetShade = select(0.90, 0.20, bottomSide);
+    }
+
+    // Off-axis stage spotlights vary smoothly with each gem's center so falling notes twinkle cleanly.
+    let stagePos = in.pos.xy / max(vec2f(1.0), uScene.viewportSize);
+    let centerPos = (in.pos.xy - in.localPx) / max(vec2f(1.0), uScene.viewportSize);
+    let viewDir = normalize(vec3f((vec2f(0.5) - stagePos) * vec2f(0.95, 0.75), 1.0));
+    let sway = sin(centerPos.y * 14.0 + centerPos.x * 11.0);
+    let sway2 = cos(centerPos.y * 9.5 - centerPos.x * 13.0);
+    let light1 = normalize(vec3f(-0.76 + sway * 0.26, -0.68 + sway2 * 0.22, 0.42));
+    let light2 = normalize(vec3f(0.82 - sway * 0.28, -0.22 + sway2 * 0.26, 0.44));
+    let light3 = normalize(vec3f(0.34 + sway2 * 0.30, 0.84 - sway * 0.22, 0.40));
+
+    // Tight high-exponent specular so individual facets flash crisp white without blowing out the gem.
+    let spec1 = pow(max(dot(normal3, normalize(light1 + viewDir)), 0.0), 72.0);
+    let spec2 = pow(max(dot(normal3, normalize(light2 + viewDir)), 0.0), 64.0);
+    let spec3 = pow(max(dot(normal3, normalize(light3 + viewDir)), 0.0), 56.0);
+
+    // Internal back-pavilion total-internal-reflection bounce ("gem fire") with subtle chromatic dispersion.
+    let pavBounce1 = pow(max(dot(pavilionN, normalize(light1 + viewDir)), 0.0), 24.0);
+    let pavBounce2 = pow(max(dot(pavilionN, normalize(light2 + viewDir)), 0.0), 20.0);
+    let pavBounce3 = pow(max(dot(pavilionN, normalize(light3 + viewDir)), 0.0), 26.0);
+    let fireEnergy = pavBounce1 * 1.15 + pavBounce2 * 0.90 + pavBounce3 * 0.75;
+
+    let firePhase = dot(pavilionN, vec3f(2.4, -3.1, 1.8)) + stagePos.y * 9.0 + stagePos.x * 5.0;
+    let fireSpectrum = mix(tint, vec3f(0.65, 0.90, 1.0) * 0.5 + 0.5 * cos(firePhase + vec3f(0.0, 2.09, 4.18)), 0.36);
+
+    let tableAtten = select(1.0, 0.78, isTable);
+    let flash = (spec1 * 2.25 + spec2 * 1.65 + spec3 * 1.15) * tableAtten;
+
+    // Subtle light catch along cut edges, strongest where a spotlight hits the facet.
+    let edgeCatch = (1.0 - smoothstep(0.0, max(0.85, 1.15 * scale), max(0.0, -gemDist)))
+      * (0.14 + 0.34 * max(0.0, dot(normal3, light1)));
+    let ridgeCatch = exp(-pow((dMin - bevelW) / max(0.40, 0.68 * scale), 2.0))
+      * (0.08 + 0.38 * clamp(flash + fireEnergy * 0.45, 0.0, 1.4));
+
+    // Deep jewel-tone body so shadow facets stay richly saturated instead of washing out.
+    let jewelColor = mix(deepTint, tint, clamp(facetShade * 1.15, 0.0, 1.0));
+    let glowGain = 0.56 + 0.36 * emissive;
+    let bodyRgb = jewelColor * (facetShade * glowGain)
+      + mix(tint, fireSpectrum, 0.55) * (fireEnergy * (0.42 + 0.32 * emissive))
+      + mix(tint, vec3f(1.0), 0.84) * (flash + edgeCatch + ridgeCatch)
+      + mix(tint, vec3f(1.0), 0.55) * strike * 1.15;
+
+    let bodyAlpha = clamp(0.82 + facetShade * 0.16 + flash * 0.25 + strike * 0.25, 0.0, 1.0);
+    let outAlpha = mix(haloAlpha, bodyAlpha, gemFill) * baseCol.a;
+    if (outAlpha < 0.002) { discard; }
+    let outRgb = mix(haloRgb, bodyRgb, gemFill);
+    return vec4f(outRgb * noteRadiance, outAlpha);
   }
 
   // Style 3: soft shadow / felt rail / pedal bar

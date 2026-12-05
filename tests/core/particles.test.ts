@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { createDefaultVisualPreset } from '../../src/core/model/project';
 import {
+  MAX_STARDUST_EMITTERS,
+  packStardustEmitters,
+  STARDUST_EMITTER_FLOATS,
+  type StardustNoteSource,
+} from '../../src/core/model/stardust';
+import {
   createParticleSystemState,
   createSeededRng,
   evaluateDeterministicParticlesAt,
@@ -79,7 +85,7 @@ describe('seeded particles', () => {
 
   it.each([
     ['spark', 0], ['bokeh', 1], ['glint', 2], ['mist', 3], ['comet', 4], ['ribbon', 5],
-    ['cinder', 6], ['firefly', 7],
+    ['cinder', 6], ['firefly', 7], ['stardust', 8],
   ] as const)('emits only the selected %s shape even with simultaneous strikes', (style, shaderId) => {
     const config = { ...createDefaultVisualPreset().particles, style };
     const timed = triggers.map((trigger, triggerSeed) => ({ ...trigger, triggerSeed, timeSec: 1 }));
@@ -171,5 +177,49 @@ describe('seeded particles', () => {
     expect(stageParticleRibbon(limited, 1, 3, ribbon!, color)).toBe(3);
     expect(limited.subarray(stride, stride * 3)).toEqual(staging.subarray(0, stride * 2));
     expect(limited[3 * stride]).toBe(0);
+  });
+
+  it('packs deterministic fluid stardust emitters with invariant hold indices and bounded budgets', () => {
+    const note: StardustNoteSource = {
+      keyCenterX: 640,
+      spawnY: 918,
+      keyWidth: 24,
+      startSec: 1.0,
+      endSec: 5.0,
+      velocity: 100,
+      seed: 123456,
+      color: [0.3, 0.7, 1.0],
+    };
+    const cfg = { particlesPerTrigger: 20, velocityResponsive: true, streamStrength: 1.0 };
+    const bufA = new ArrayBuffer(MAX_STARDUST_EMITTERS * STARDUST_EMITTER_FLOATS * 4);
+    const f32A = new Float32Array(bufA);
+    const u32A = new Uint32Array(bufA);
+
+    const early = packStardustEmitters([note], 2.0, 2.0, cfg, f32A, u32A);
+    expect(early.emitterCount).toBe(1);
+    expect(early.particleCount).toBeGreaterThan(250);
+    const holdSpacing = f32A[4]!;
+    const earlyOnset = u32A[14]!;
+    expect(holdSpacing).toBeGreaterThan(0);
+    expect(earlyOnset).toBeGreaterThan(100);
+    expect(f32A[7]).toBe(0); // hold window starts at k=0 while startSec is within maxLifeSec
+
+    // After onset expires at t=4.2s (maxLifeSec=2.0s), hold indices advance cleanly without shifting spacing
+    const later = packStardustEmitters([note], 4.2, 2.0, cfg, f32A, u32A);
+    expect(later.emitterCount).toBe(1);
+    expect(u32A[14]).toBe(0); // onset burst expired
+    expect(f32A[4]).toBeCloseTo(holdSpacing, 7);
+    expect(f32A[7]).toBeGreaterThan(0); // kStart > 0
+
+    // Respects maxParticles budget across dense chords
+    const chord = Array.from({ length: 20 }, (_, i) => ({
+      ...note,
+      keyCenterX: 300 + i * 20,
+      startSec: 1.0 + i * 0.02,
+      seed: 1000 + i,
+    }));
+    const capped = packStardustEmitters(chord, 1.8, 2.0, cfg, f32A, u32A, 64, 500);
+    expect(capped.particleCount).toBe(500);
+    expect(capped.emitterCount).toBeGreaterThan(0);
   });
 });

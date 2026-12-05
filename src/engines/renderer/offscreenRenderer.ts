@@ -3,6 +3,13 @@ import { getNotesInWindow, getPedalStateAt } from '@core/model/timeline';
 import { getNoteGradientColors, resolveTrackNoteGradient, type VisualPreset } from '@core/model/project';
 import { resolveStageLayout } from '@core/model/stageLayout';
 import {
+  MAX_STARDUST_EMITTERS,
+  MAX_STARDUST_PARTICLES,
+  packStardustEmitters,
+  STARDUST_EMITTER_FLOATS,
+  type StardustNoteSource,
+} from '@core/model/stardust';
+import {
   evaluateDeterministicParticlesAt,
   PARTICLE_FLOATS_PER_INSTANCE,
   stageParticleRibbon,
@@ -21,6 +28,7 @@ import instancedRectWgsl from './shaders/instancedRect.wgsl?raw';
 import keyboardLayerWgsl from './shaders/keyboardLayer.wgsl?raw';
 import hitLineWgsl from './shaders/hitLine.wgsl?raw';
 import particleWgsl from './shaders/particle.wgsl?raw';
+import stardustWgsl from './shaders/stardust.wgsl?raw';
 import scoreOverlayWgsl from './shaders/scoreOverlay.wgsl?raw';
 import bloomWgsl from './shaders/bloom.wgsl?raw';
 
@@ -36,6 +44,7 @@ const CONTACT_PULSE_MICROS = 280_000;
 const CONTACT_SHOCKWAVE_MICROS = 420_000;
 const NOTE_STYLE_KIND = {
   flat: 0, glossy: 6, neon: 7, outline: 9, opal: 16, acrylic: 17, 'liquid-glass': 18,
+  'glass-capsule': 19, crystal: 20,
 } satisfies Record<VisualPreset['waterfall']['noteStyle'], number>;
 const CONTACT_STYLE_KIND = {
   off: 0, soft: 4, pulse: 10, shockwave: 13, current: 14,
@@ -190,6 +199,7 @@ export class WebGpuOffscreenRenderer {
   private readonly flarePipeline: GPURenderPipeline;
   private readonly hitLinePipeline: GPURenderPipeline;
   private readonly particlePipeline: GPURenderPipeline;
+  private readonly stardustPipeline: GPURenderPipeline;
   private readonly scorePipeline: GPURenderPipeline;
   private readonly brightPassPipeline: GPURenderPipeline;
   private readonly downsamplePipeline: GPURenderPipeline;
@@ -206,6 +216,8 @@ export class WebGpuOffscreenRenderer {
   private readonly rectStorageBuf: GPUBuffer;
   private readonly hitLineUniformBuf: GPUBuffer;
   private readonly particleStorageBuf: GPUBuffer;
+  private readonly stardustUniformBuf: GPUBuffer;
+  private readonly stardustStorageBuf: GPUBuffer;
   private readonly scoreUniformBuf: GPUBuffer;
   private readonly bloomUniformBufs: GPUBuffer[];
 
@@ -222,6 +234,12 @@ export class WebGpuOffscreenRenderer {
   private readonly clippedGradientTop: LinearRgba = [0, 0, 0, 0];
   private readonly clippedGradientBottom: LinearRgba = [0, 0, 0, 0];
   private readonly particleStaging = new Float32Array(MAX_PARTICLE_INSTANCES * PARTICLE_FLOATS_PER_INSTANCE);
+  private readonly stardustUniformData = new ArrayBuffer(96);
+  private readonly stardustUniformF32 = new Float32Array(this.stardustUniformData);
+  private readonly stardustUniformU32 = new Uint32Array(this.stardustUniformData);
+  private readonly stardustEmitterData = new ArrayBuffer(MAX_STARDUST_EMITTERS * STARDUST_EMITTER_FLOATS * 4);
+  private readonly stardustEmitterF32 = new Float32Array(this.stardustEmitterData);
+  private readonly stardustEmitterU32 = new Uint32Array(this.stardustEmitterData);
 
   private readonly hitUniformData = new Float32Array(BEAM_HEADER_FLOATS + BEAM_SAMPLE_COUNT * 4);
   private readonly scoreUniformData = new ArrayBuffer(400);
@@ -238,6 +256,7 @@ export class WebGpuOffscreenRenderer {
   private hdrCopyBindGroup!: GPUBindGroup;
   private readonly hitLineBindGroup: GPUBindGroup;
   private readonly particleBindGroup: GPUBindGroup;
+  private readonly stardustBindGroup: GPUBindGroup;
   private bgBindGroup: GPUBindGroup;
   private bgBlurBindGroupH!: GPUBindGroup;
   private bgBlurBindGroupV!: GPUBindGroup;
@@ -335,6 +354,14 @@ export class WebGpuOffscreenRenderer {
     });
     this.particleStorageBuf = this.device.createBuffer({
       size: MAX_PARTICLE_INSTANCES * PARTICLE_FLOATS_PER_INSTANCE * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this.stardustUniformBuf = this.device.createBuffer({
+      size: this.stardustUniformData.byteLength,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.stardustStorageBuf = this.device.createBuffer({
+      size: this.stardustEmitterData.byteLength,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
     this.scoreUniformBuf = this.device.createBuffer({
@@ -471,6 +498,18 @@ export class WebGpuOffscreenRenderer {
       primitive: { topology: 'triangle-list' },
     });
 
+    const stardustMod = this.device.createShaderModule({ code: stardustWgsl });
+    this.stardustPipeline = this.device.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module: stardustMod, entryPoint: 'vsMain' },
+      fragment: {
+        module: stardustMod,
+        entryPoint: 'fsMain',
+        targets: [{ format: this.hdrFormat, blend: additiveBlend }],
+      },
+      primitive: { topology: 'triangle-list' },
+    });
+
     const scoreMod = this.device.createShaderModule({ code: `${glassOpticsWgsl}\n${scoreOverlayWgsl}` });
     this.scorePipeline = this.device.createRenderPipeline({
       layout: 'auto',
@@ -554,6 +593,13 @@ export class WebGpuOffscreenRenderer {
       entries: [
         { binding: 0, resource: { buffer: this.sceneUniformBuf } },
         { binding: 1, resource: { buffer: this.particleStorageBuf } },
+      ],
+    });
+    this.stardustBindGroup = this.device.createBindGroup({
+      layout: this.stardustPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: this.stardustUniformBuf } },
+        { binding: 1, resource: { buffer: this.stardustStorageBuf } },
       ],
     });
 
@@ -1233,7 +1279,12 @@ export class WebGpuOffscreenRenderer {
     const noteGap = visual.waterfall.noteGapPx * uiScale;
     const cornerR = visual.waterfall.noteCornerRadiusPx * uiScale;
     const noteStyleKind = NOTE_STYLE_KIND[visual.waterfall.noteStyle];
-    const noteGlowPx = (noteStyleKind === NOTE_STYLE_KIND.neon ? 12 : 4.2) * uiScale;
+    const noteGlowPx = (
+      noteStyleKind === NOTE_STYLE_KIND.neon ? 12
+        : noteStyleKind === NOTE_STYLE_KIND['glass-capsule'] ? 7.5
+          : noteStyleKind === NOTE_STYLE_KIND.crystal ? 8.5
+            : 4.2
+    ) * uiScale;
     const opal = noteStyleKind === NOTE_STYLE_KIND.opal;
     const acrylic = noteStyleKind === NOTE_STYLE_KIND.acrylic;
     const liquidGlass = noteStyleKind === NOTE_STYLE_KIND['liquid-glass'];
@@ -1519,126 +1570,210 @@ export class WebGpuOffscreenRenderer {
 
     // 6. History-independent deterministic SeeMusic-inspired particles (onset burst + held sustain shimmer)
     let particleCount = 0;
+    let stardustCount = 0;
     if (visual.particles.enabled && visual.layout.waterfall.visible) {
       const maxLifeSec = getParticleMaxLifeSeconds(visual.particles);
       const lookbackStart = perfMicros - Math.ceil(maxLifeSec * 1_000_000);
       const triggerNotes = getNotesInWindow(timeline, lookbackStart, perfMicros);
-      const triggers: TimedParticleTrigger[] = [];
 
       const paletteLinear = (
         visual.particles.palette.length > 0 ? visual.particles.palette : ['#7ADAF5', '#B9A5FF']
       ).map((hex) => parseHexToLinearRgba(hex, 1));
 
-      const sustainStepUs = 65_000;
-      const streamDensity = 0.32 * visual.particles.streamStrength;
-      for (let i = 0; i < triggerNotes.length; i++) {
-        const note = triggerNotes[i]!;
-        if (note.endMicros < lookbackStart || note.startMicros > perfMicros) continue;
-        if (!visibleTracks.has(note.trackId)) continue;
-        const key = this.cachedKeyByPitch.get(note.midiPitch);
-        if (!key) continue;
+      if (visual.particles.style === 'stardust') {
+        const sources: StardustNoteSource[] = [];
+        for (let i = 0; i < triggerNotes.length; i++) {
+          const note = triggerNotes[i]!;
+          if (note.endMicros < lookbackStart || note.startMicros > perfMicros) continue;
+          if (!visibleTracks.has(note.trackId)) continue;
+          const key = this.cachedKeyByPitch.get(note.midiPitch);
+          if (!key) continue;
 
-        let seedMix = note.midiPitch * 73856093;
-        for (let c = 0; c < note.id.length; c++) {
-          seedMix = (Math.imul(seedMix ^ note.id.charCodeAt(c), 16777619) >>> 0);
-        }
+          let seedMix = note.midiPitch * 73856093;
+          for (let c = 0; c < note.id.length; c++) {
+            seedMix = (Math.imul(seedMix ^ note.id.charCodeAt(c), 16777619) >>> 0);
+          }
 
-        const trackCol = trackColorMap.get(note.trackId);
-        const palCol = paletteLinear[(trackIndexMap.get(note.trackId) ?? 0) % paletteLinear.length]!;
-        const blendColor: [number, number, number] = trackCol
-          ? [
-              trackCol[0] * 0.72 + palCol[0] * 0.28,
-              trackCol[1] * 0.72 + palCol[1] * 0.28,
-              trackCol[2] * 0.72 + palCol[2] * 0.28,
-            ]
-          : [palCol[0], palCol[1], palCol[2]];
+          const trackCol = trackColorMap.get(note.trackId);
+          const palCol = paletteLinear[(trackIndexMap.get(note.trackId) ?? 0) % paletteLinear.length]!;
+          const blendColor: [number, number, number] = trackCol
+            ? [
+                trackCol[0] * 0.78 + palCol[0] * 0.22,
+                trackCol[1] * 0.78 + palCol[1] * 0.22,
+                trackCol[2] * 0.78 + palCol[2] * 0.22,
+              ]
+            : [palCol[0], palCol[1], palCol[2]];
 
-        const keyCenterX = kbdLeft + (key.xNorm + key.wNorm * 0.5) * kbdW;
-
-        // Primary onset burst
-        if (note.startMicros >= lookbackStart && note.startMicros <= perfMicros) {
-          triggers.push({
-            x: keyCenterX,
-            y: waterfallBottom,
+          sources.push({
+            keyCenterX: kbdLeft + (key.xNorm + key.wNorm * 0.5) * kbdW,
+            spawnY: waterfallBottom,
+            keyWidth: Math.max(4 * uiScale, key.wNorm * kbdW),
+            startSec: note.startMicros / 1_000_000,
+            endSec: note.endMicros / 1_000_000,
             velocity: note.velocity,
-            colorIndex: trackIndexMap.get(note.trackId) ?? 0,
-            timeSec: note.startMicros / 1_000_000,
-            triggerSeed: seedMix,
-            customColor: blendColor,
+            seed: seedMix,
+            color: blendColor,
           });
         }
 
-        // Anchor the stream to the onset, so scrubbing the lookback window never shifts existing particles.
-        if (streamDensity <= 0) continue;
-        const firstHoldStep = Math.max(1, Math.ceil((lookbackStart - note.startMicros) / sustainStepUs));
-        for (
-          let stepUs = note.startMicros + firstHoldStep * sustainStepUs;
-          stepUs <= perfMicros && stepUs < note.endMicros;
-          stepUs += sustainStepUs
-        ) {
-          const jitterX = ((((seedMix ^ stepUs) & 0xff) / 255) - 0.5) * key.wNorm * kbdW * 0.7;
-          triggers.push({
-            x: keyCenterX + jitterX,
-            y: waterfallBottom,
-            velocity: Math.round(note.velocity * 0.8),
-            colorIndex: trackIndexMap.get(note.trackId) ?? 0,
-            timeSec: stepUs / 1_000_000,
-            triggerSeed: (seedMix ^ stepUs) >>> 0,
-            densityScale: streamDensity,
-            customColor: blendColor,
-          });
-        }
-      }
-
-      const scaledParticleConfig: ParticleSimConfig = {
-        ...visual.particles,
-        maxParticles: Math.min(MAX_PARTICLE_INSTANCES, visual.particles.maxParticles),
-        size: [visual.particles.size[0] * uiScale, visual.particles.size[1] * uiScale],
-        speed: [visual.particles.speed[0] * uiScale, visual.particles.speed[1] * uiScale],
-        gravity: visual.particles.gravity * uiScale,
-      };
-
-      const evaluatedParticles = evaluateDeterministicParticlesAt(
-        triggers,
-        perfMicros / 1_000_000,
-        visual.particles.seed,
-        scaledParticleConfig,
-      );
-
-      const ribbonClip = visual.particles.style === 'ribbon'
-        ? { left: kbdLeft, top: waterfallTop, right: kbdRight, bottom: H }
-        : undefined;
-      for (const p of evaluatedParticles) {
-        if (particleCount === MAX_PARTICLE_INSTANCES) break;
-        const col = p.customColor ?? paletteLinear[p.colorIndex % paletteLinear.length]!;
-        if (p.ribbon) {
-          particleCount = stageParticleRibbon(
-            this.particleStaging, particleCount, MAX_PARTICLE_INSTANCES, p, col, ribbonClip,
-          );
-          continue;
-        }
-        const o = particleCount++ * PARTICLE_FLOATS_PER_INSTANCE;
-        this.particleStaging[o] = p.x;
-        this.particleStaging[o + 1] = p.y;
-        this.particleStaging[o + 2] = p.size;
-        this.particleStaging[o + 3] = p.alpha;
-        this.particleStaging[o + 4] = col[0];
-        this.particleStaging[o + 5] = col[1];
-        this.particleStaging[o + 6] = col[2];
-        this.particleStaging[o + 7] = p.emissive ?? 1.35;
-        this.particleStaging[o + 8] = p.vx;
-        this.particleStaging[o + 9] = p.vy;
-        this.particleStaging[o + 10] = p.style ?? 0;
-        this.particleStaging[o + 11] = p.twinkle ?? 1;
-      }
-      if (particleCount > 0) {
-        this.device.queue.writeBuffer(
-          this.particleStorageBuf,
-          0,
-          this.particleStaging.buffer,
-          0,
-          particleCount * PARTICLE_FLOATS_PER_INSTANCE * 4,
+        const packed = packStardustEmitters(
+          sources,
+          perfMicros / 1_000_000,
+          maxLifeSec,
+          visual.particles,
+          this.stardustEmitterF32,
+          this.stardustEmitterU32,
+          MAX_STARDUST_EMITTERS,
+          MAX_STARDUST_PARTICLES,
         );
+        stardustCount = packed.particleCount;
+        if (packed.emitterCount > 0 && stardustCount > 0) {
+          this.stardustUniformF32[0] = W;
+          this.stardustUniformF32[1] = H;
+          this.stardustUniformF32[2] = uiScale;
+          this.stardustUniformF32[3] = perfMicros / 1_000_000;
+          this.stardustUniformF32[4] = kbdLeft;
+          this.stardustUniformF32[5] = waterfallTop;
+          this.stardustUniformF32[6] = kbdRight;
+          this.stardustUniformF32[7] = waterfallBottom;
+          this.stardustUniformF32[8] = visual.particles.lifeSeconds[0];
+          this.stardustUniformF32[9] = visual.particles.lifeSeconds[1];
+          this.stardustUniformF32[10] = visual.particles.size[0];
+          this.stardustUniformF32[11] = visual.particles.size[1];
+          this.stardustUniformF32[12] = visual.particles.speed[0];
+          this.stardustUniformF32[13] = visual.particles.speed[1];
+          this.stardustUniformF32[14] = visual.particles.gravity;
+          this.stardustUniformF32[15] = visual.particles.damping;
+          this.stardustUniformF32[16] = visual.particles.turbulence ?? 1;
+          this.stardustUniformF32[17] = visual.particles.swirlScale ?? 1;
+          this.stardustUniformF32[18] = 1;
+          this.stardustUniformF32[19] = 0;
+          this.stardustUniformU32[20] = packed.emitterCount;
+          this.stardustUniformU32[21] = visual.particles.seed >>> 0;
+          this.stardustUniformU32[22] = 0;
+          this.stardustUniformU32[23] = 0;
+          this.device.queue.writeBuffer(this.stardustUniformBuf, 0, this.stardustUniformData);
+          this.device.queue.writeBuffer(
+            this.stardustStorageBuf,
+            0,
+            this.stardustEmitterData,
+            0,
+            packed.emitterCount * STARDUST_EMITTER_FLOATS * 4,
+          );
+        }
+      } else {
+        const triggers: TimedParticleTrigger[] = [];
+        const sustainStepUs = 65_000;
+        const streamDensity = 0.32 * visual.particles.streamStrength;
+        for (let i = 0; i < triggerNotes.length; i++) {
+          const note = triggerNotes[i]!;
+          if (note.endMicros < lookbackStart || note.startMicros > perfMicros) continue;
+          if (!visibleTracks.has(note.trackId)) continue;
+          const key = this.cachedKeyByPitch.get(note.midiPitch);
+          if (!key) continue;
+
+          let seedMix = note.midiPitch * 73856093;
+          for (let c = 0; c < note.id.length; c++) {
+            seedMix = (Math.imul(seedMix ^ note.id.charCodeAt(c), 16777619) >>> 0);
+          }
+
+          const trackCol = trackColorMap.get(note.trackId);
+          const palCol = paletteLinear[(trackIndexMap.get(note.trackId) ?? 0) % paletteLinear.length]!;
+          const blendColor: [number, number, number] = trackCol
+            ? [
+                trackCol[0] * 0.72 + palCol[0] * 0.28,
+                trackCol[1] * 0.72 + palCol[1] * 0.28,
+                trackCol[2] * 0.72 + palCol[2] * 0.28,
+              ]
+            : [palCol[0], palCol[1], palCol[2]];
+
+          const keyCenterX = kbdLeft + (key.xNorm + key.wNorm * 0.5) * kbdW;
+
+          // Primary onset burst
+          if (note.startMicros >= lookbackStart && note.startMicros <= perfMicros) {
+            triggers.push({
+              x: keyCenterX,
+              y: waterfallBottom,
+              velocity: note.velocity,
+              colorIndex: trackIndexMap.get(note.trackId) ?? 0,
+              timeSec: note.startMicros / 1_000_000,
+              triggerSeed: seedMix,
+              customColor: blendColor,
+            });
+          }
+
+          // Anchor the stream to the onset, so scrubbing the lookback window never shifts existing particles.
+          if (streamDensity <= 0) continue;
+          const firstHoldStep = Math.max(1, Math.ceil((lookbackStart - note.startMicros) / sustainStepUs));
+          for (
+            let stepUs = note.startMicros + firstHoldStep * sustainStepUs;
+            stepUs <= perfMicros && stepUs < note.endMicros;
+            stepUs += sustainStepUs
+          ) {
+            const jitterX = ((((seedMix ^ stepUs) & 0xff) / 255) - 0.5) * key.wNorm * kbdW * 0.7;
+            triggers.push({
+              x: keyCenterX + jitterX,
+              y: waterfallBottom,
+              velocity: Math.round(note.velocity * 0.8),
+              colorIndex: trackIndexMap.get(note.trackId) ?? 0,
+              timeSec: stepUs / 1_000_000,
+              triggerSeed: (seedMix ^ stepUs) >>> 0,
+              densityScale: streamDensity,
+              customColor: blendColor,
+            });
+          }
+        }
+
+        const scaledParticleConfig: ParticleSimConfig = {
+          ...visual.particles,
+          maxParticles: Math.min(MAX_PARTICLE_INSTANCES, visual.particles.maxParticles),
+          size: [visual.particles.size[0] * uiScale, visual.particles.size[1] * uiScale],
+          speed: [visual.particles.speed[0] * uiScale, visual.particles.speed[1] * uiScale],
+          gravity: visual.particles.gravity * uiScale,
+        };
+
+        const evaluatedParticles = evaluateDeterministicParticlesAt(
+          triggers,
+          perfMicros / 1_000_000,
+          visual.particles.seed,
+          scaledParticleConfig,
+        );
+
+        const ribbonClip = visual.particles.style === 'ribbon'
+          ? { left: kbdLeft, top: waterfallTop, right: kbdRight, bottom: H }
+          : undefined;
+        for (const p of evaluatedParticles) {
+          if (particleCount === MAX_PARTICLE_INSTANCES) break;
+          const col = p.customColor ?? paletteLinear[p.colorIndex % paletteLinear.length]!;
+          if (p.ribbon) {
+            particleCount = stageParticleRibbon(
+              this.particleStaging, particleCount, MAX_PARTICLE_INSTANCES, p, col, ribbonClip,
+            );
+            continue;
+          }
+          const o = particleCount++ * PARTICLE_FLOATS_PER_INSTANCE;
+          this.particleStaging[o] = p.x;
+          this.particleStaging[o + 1] = p.y;
+          this.particleStaging[o + 2] = p.size;
+          this.particleStaging[o + 3] = p.alpha;
+          this.particleStaging[o + 4] = col[0];
+          this.particleStaging[o + 5] = col[1];
+          this.particleStaging[o + 6] = col[2];
+          this.particleStaging[o + 7] = p.emissive ?? 1.35;
+          this.particleStaging[o + 8] = p.vx;
+          this.particleStaging[o + 9] = p.vy;
+          this.particleStaging[o + 10] = p.style ?? 0;
+          this.particleStaging[o + 11] = p.twinkle ?? 1;
+        }
+        if (particleCount > 0) {
+          this.device.queue.writeBuffer(
+            this.particleStorageBuf,
+            0,
+            this.particleStaging.buffer,
+            0,
+            particleCount * PARTICLE_FLOATS_PER_INSTANCE * 4,
+          );
+        }
       }
     }
 
@@ -1882,10 +2017,16 @@ export class WebGpuOffscreenRenderer {
       scenePass.draw(6, flareInstanceCount, 0, flareStartIdx);
     }
 
-    if (visual.particles.enabled && visual.layout.waterfall.visible && particleCount > 0) {
-      scenePass.setPipeline(this.particlePipeline);
-      scenePass.setBindGroup(0, this.particleBindGroup);
-      scenePass.draw(6, particleCount, 0, 0);
+    if (visual.particles.enabled && visual.layout.waterfall.visible) {
+      if (stardustCount > 0) {
+        scenePass.setPipeline(this.stardustPipeline);
+        scenePass.setBindGroup(0, this.stardustBindGroup);
+        scenePass.draw(6, stardustCount, 0, 0);
+      } else if (particleCount > 0) {
+        scenePass.setPipeline(this.particlePipeline);
+        scenePass.setBindGroup(0, this.particleBindGroup);
+        scenePass.draw(6, particleCount, 0, 0);
+      }
     }
     scenePass.end();
 
@@ -1995,6 +2136,8 @@ export class WebGpuOffscreenRenderer {
     this.rectStorageBuf.destroy();
     this.hitLineUniformBuf.destroy();
     this.particleStorageBuf.destroy();
+    this.stardustUniformBuf.destroy();
+    this.stardustStorageBuf.destroy();
     this.scoreUniformBuf.destroy();
     for (const buf of this.bloomUniformBufs) buf.destroy();
   }

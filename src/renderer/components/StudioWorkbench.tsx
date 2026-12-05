@@ -48,6 +48,7 @@ export function StudioWorkbench({
 }) {
   const [activeTab, setActiveTab] = useState<InspectorTabId>('waterfall');
   const smokeStartedRef = useRef(false);
+  const gpuUncapturedErrorsRef = useRef<string[]>([]);
 
   const togglePlay = useProjectStore((s) => s.togglePlay);
   const undo = useProjectStore((s) => s.undo);
@@ -164,9 +165,23 @@ export function StudioWorkbench({
           };
         }, false);
 
-        // Seek into active note range so StageCanvas draws an active frame
+        // Seek into active note range so StageCanvas draws active frames across new GPU styles
+        store.updateProject((d) => {
+          d.visual.particles.style = 'stardust';
+          d.visual.waterfall.noteStyle = 'glass-capsule';
+        }, false);
+        store.seekToMicros(3_500_000);
+        await new Promise((r) => setTimeout(r, 150));
+        store.updateProject((d) => {
+          d.visual.waterfall.noteStyle = 'crystal';
+        }, false);
+        await new Promise((r) => setTimeout(r, 150));
+        store.updateProject((d) => {
+          d.visual.particles.style = 'mixed';
+          d.visual.waterfall.noteStyle = 'flat';
+        }, false);
         store.seekToMicros(500_000);
-        await new Promise((r) => setTimeout(r, 250));
+        await new Promise((r) => setTimeout(r, 150));
 
         // 16:9 export smoke (trimmed 1.000s = 60 frames)
         store.setAspectRatioPreset('16:9', '1080p');
@@ -193,7 +208,8 @@ export function StudioWorkbench({
             res16x9.bytesWritten > 1024 &&
             res9x16 &&
             res9x16.totalFrames === 60 &&
-            res9x16.bytesWritten > 1024,
+            res9x16.bytesWritten > 1024 &&
+            gpuUncapturedErrorsRef.current.length === 0,
         );
 
         await window.fermata.writeJsonFile(cfg.uiSmokeReportPath, {
@@ -203,6 +219,7 @@ export function StudioWorkbench({
           systems: useProjectStore.getState().scoreLayoutIndex?.systems.length ?? 0,
           mxlReopenVerified,
           undoRedoVerified: undoneIntensity === initialIntensity && redoneIntensity === 1.25,
+          gpuErrors: gpuUncapturedErrorsRef.current,
           export16x9: res16x9,
           export9x16: res9x16,
         });
@@ -225,7 +242,13 @@ export function StudioWorkbench({
         onLocalePreferenceChange={onLocalePreferenceChange}
       />
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <StageCanvas />
+        <StageCanvas
+          onGpuReady={(ctx) => {
+            ctx.device.addEventListener('uncapturederror', (event) => {
+              gpuUncapturedErrorsRef.current.push(event.error.message);
+            });
+          }}
+        />
         <InspectorPanel activeTab={activeTab} onChangeTab={setActiveTab} />
       </div>
       <TransportBar />

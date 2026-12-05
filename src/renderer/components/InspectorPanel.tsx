@@ -1158,6 +1158,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 labels={{
                   flat: 'Flat', glossy: 'Glossy 3D', neon: 'Neon', outline: 'Outline',
                   opal: 'Opal glass', acrylic: 'Acrylic', 'liquid-glass': 'Liquid glass',
+                  'glass-capsule': 'Glass capsule', crystal: 'Faceted crystal',
                 }}
                 onChange={(noteStyle) => updateProject((d) => { d.visual.waterfall.noteStyle = noteStyle; })}
               />
@@ -1539,9 +1540,38 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 labels={{
                   mixed: 'Mixed', spark: 'Sparks', bokeh: 'Bokeh', glint: 'Glints',
                   mist: 'Mist', comet: 'Comets', ribbon: 'Ribbons', cinder: 'Cinders', firefly: 'Fireflies',
+                  stardust: 'Fluid stardust',
                 }}
                 onChange={(style) => updateProject((d) => { d.visual.particles.style = style; })}
               />
+              {v.particles.style === 'stardust' && (
+                <>
+                  <SliderRow
+                    label={t('Turbulence')}
+                    value={v.particles.turbulence ?? 1}
+                    min={0}
+                    max={2.5}
+                    step={0.05}
+                    onChange={(val) =>
+                      updateProject((d) => {
+                        d.visual.particles.turbulence = val;
+                      })
+                    }
+                  />
+                  <SliderRow
+                    label={t('Swirl scale')}
+                    value={v.particles.swirlScale ?? 1}
+                    min={0.4}
+                    max={2.5}
+                    step={0.05}
+                    onChange={(val) =>
+                      updateProject((d) => {
+                        d.visual.particles.swirlScale = val;
+                      })
+                    }
+                  />
+                </>
+              )}
               <SliderRow
                 label={t('Held-note stream')}
                 value={v.particles.streamStrength}

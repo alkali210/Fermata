@@ -315,7 +315,21 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
 
     const belowPreset = createDefaultVisualPreset();
     belowPreset.score.layer = 'below-notes';
-    expect(parseVisualPreset(serializeVisualPreset(belowPreset)).score.layer).toBe('below-notes');
+    belowPreset.waterfall.noteStyle = 'glass-capsule';
+    belowPreset.particles.style = 'stardust';
+    belowPreset.particles.turbulence = 1.65;
+    belowPreset.particles.swirlScale = 0.85;
+    const restoredBelow = parseVisualPreset(serializeVisualPreset(belowPreset));
+    expect(restoredBelow.score.layer).toBe('below-notes');
+    expect(restoredBelow.waterfall.noteStyle).toBe('glass-capsule');
+    expect(restoredBelow.particles).toMatchObject({
+      style: 'stardust',
+      turbulence: 1.65,
+      swirlScale: 0.85,
+    });
+    const crystalPreset = createDefaultVisualPreset();
+    crystalPreset.waterfall.noteStyle = 'crystal';
+    expect(parseVisualPreset(serializeVisualPreset(crystalPreset)).waterfall.noteStyle).toBe('crystal');
     expect(() =>
       parseVisualPreset(JSON.stringify({ schemaVersion: 1, score: { layer: 'behind' } })),
     ).toThrow(/score\.layer/i);
@@ -419,6 +433,8 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     [{ waterfall: { hitLine: { bandHeightPx: 361 } } }, 'bandHeightPx'],
     [{ particles: { style: 'invalid' } }, 'particles.style'],
     [{ particles: { streamStrength: 2.1 } }, 'streamStrength'],
+    [{ particles: { turbulence: 3.5 } }, 'turbulence'],
+    [{ particles: { swirlScale: 0.1 } }, 'swirlScale'],
   ])('rejects invalid effects settings (%j)', (visual, field) => {
     expect(() => parseVisualPreset(JSON.stringify({ schemaVersion: 1, ...visual }))).toThrow(field);
   });

@@ -63,7 +63,7 @@ export interface TimedParticleTrigger extends ParticleTrigger {
 
 // The non-mixed entries are ordered to match the particle shader's style IDs.
 export const PARTICLE_STYLES = [
-  'mixed', 'spark', 'bokeh', 'glint', 'mist', 'comet', 'ribbon', 'cinder', 'firefly',
+  'mixed', 'spark', 'bokeh', 'glint', 'mist', 'comet', 'ribbon', 'cinder', 'firefly', 'stardust',
 ] as const;
 type ParticleStyle = (typeof PARTICLE_STYLES)[number];
 interface ParticleProfile {
@@ -87,6 +87,7 @@ const PROFILES: readonly ParticleProfile[] = [
   { spread: 0.14, speed: [0.78, 1.18], life: 1.35, size: 0.82, sway: [0.13, 0.25], frequency: [3.6, 5.4], gravity: 1, attack: 0.09, emissive: 2.5 }, // Ribbon
   { spread: 0.39, speed: [0.8, 1.72], life: 0.9, size: 0.72, sway: [0.04, 0.15], frequency: [4.4, 7.5], gravity: 0.44, attack: 0.018, emissive: 2.35 }, // Cinder
   { spread: 0.26, speed: [0.24, 0.65], life: 1.42, size: 1.05, sway: [0.17, 0.40], frequency: [2.9, 5.4], gravity: 0.13, attack: 0.16, emissive: 2.1 }, // Firefly
+  { spread: 0.14, speed: [0.45, 1.15], life: 1.65, size: 0.42, sway: [0.15, 0.32], frequency: [2.4, 4.2], gravity: 0.65, attack: 0.045, emissive: 1.9 }, // Stardust
 ];
 export const PARTICLE_FLOATS_PER_INSTANCE = 12;
 const RIBBON_STRIKE_CAP = 28;
@@ -129,6 +130,10 @@ export interface ParticleSimConfig {
   gravity: number;
   /** Exponential drag coefficient per second. */
   damping: number;
+  /** Curl-noise turbulence strength for fluid stardust (0 = calm rise, 1 = silky folds). */
+  turbulence?: number;
+  /** Spatial scale multiplier for curl-noise vortices in fluid stardust. */
+  swirlScale?: number;
 }
 
 export interface ParticleSystemState {
