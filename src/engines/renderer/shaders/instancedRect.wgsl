@@ -86,15 +86,6 @@ fn vsMain(
   return out;
 }
 
-fn sdRoundedBox(p: vec2f, b: vec2f, r: f32) -> f32 {
-  let q = abs(p) - b + vec2f(r);
-  return min(max(q.x, q.y), 0.0) + length(max(q, vec2f(0.0))) - r;
-}
-
-fn sampleBackdrop(uv: vec2f) -> vec3f {
-  return textureSampleLevel(backdropTexture, backdropSampler, uv, 0.0).rgb;
-}
-
 fn frostBackdrop(uv: vec2f, stepUV: vec2f) -> vec3f {
   // A local tent blur: only pixels covered by an acrylic note pay for the samples.
   let x = vec2f(stepUV.x, 0.0);
@@ -111,30 +102,6 @@ fn acrylicGrain(p: vec2f) -> f32 {
   var bits = cell.x * 0x9e3779b9u + cell.y * 0x85ebca6bu;
   bits = (bits ^ (bits >> 16u)) * 0x7feb352du;
   return f32((bits ^ (bits >> 15u)) >> 8u) / 16777216.0 - 0.5;
-}
-
-fn lensBlurRow(uv: vec2f, near: f32, far: f32) -> vec3f {
-  let a = vec2f(near, 0.0);
-  let b = vec2f(far, 0.0);
-  return 0.38 * (sampleBackdrop(uv - a) + sampleBackdrop(uv + a))
-    + 0.12 * (sampleBackdrop(uv - b) + sampleBackdrop(uv + b));
-}
-
-fn diffuseLens(uv: vec2f, texel: vec2f) -> vec3f {
-  // Paired bilinear taps approximate a separable Gaussian without spaced-out copies of thin lines.
-  let near = 0.90 * texel;
-  let far = 2.70 * texel;
-  let a = vec2f(0.0, near.y);
-  let b = vec2f(0.0, far.y);
-  return 0.38 * (lensBlurRow(uv - a, near.x, far.x) + lensBlurRow(uv + a, near.x, far.x))
-    + 0.12 * (lensBlurRow(uv - b, near.x, far.x) + lensBlurRow(uv + b, near.x, far.x));
-}
-
-fn roundedBoxNormal(p: vec2f, halfSize: vec2f, radius: f32, join: f32) -> vec2f {
-  let q = abs(p) - halfSize + vec2f(radius);
-  // Blend neighbouring face normals where they meet to avoid a kink at the corners.
-  let weights = max(q + join - min(max(q.x, q.y), 0.0), vec2f(0.0));
-  return select(vec2f(-1.0), vec2f(1.0), p >= vec2f(0.0)) * normalize(weights);
 }
 
 @fragment
@@ -176,32 +143,19 @@ fn fsGlassNote(in: VsOut) -> @location(0) vec4f {
     return vec4f(max(vec3f(0.0), body + sheen) * alpha + selfLight, alpha);
   }
 
-  let p = in.localPx / max(in.halfSize, vec2f(1.0));
-  let bevel = max(0.5, min(12.0 * scale, halfShortSide * 0.90));
-  let shoulder = 1.0 - smoothstep(0.0, bevel, depth);
-  let outward = roundedBoxNormal(in.localPx, in.halfSize, radius, max(0.5, 2.5 * scale));
-
-  // Like liquidGL and liquid-glass-react, zoom the face and displace the sampled backdrop at the lip.
-  // Keep the bevel visibly refractive on narrow piano lanes without stretching a whole sustained note.
-  let zoomPx = p * min(in.halfSize, vec2f(38.0, 60.0) * scale) * 0.32;
-  let bendPx = outward * (shoulder * (10.0 + 16.0 * shoulder * shoulder) * scale);
-  let refractedUV = uv + (bendPx - zoomPx) * pixelUV;
+  let lens = liquidLens(in.localPx, in.halfSize, radius, depth, scale, uv, pixelUV, 1.0, 1.0);
   let blurTexel = max(0.7, scale) * pixelUV;
-  var backdrop = diffuseLens(refractedUV, blurTexel);
-  if (shoulder > 0.55) {
-    let spectrum = 0.07 * bendPx * pixelUV;
-    let dispersed = vec3f(sampleBackdrop(refractedUV + spectrum).r, backdrop.g, sampleBackdrop(refractedUV - spectrum).b);
-    backdrop = mix(backdrop, dispersed, 0.16 * smoothstep(0.55, 1.0, shoulder));
+  var backdrop = diffuseLens(lens.uv, blurTexel);
+  if (lens.shoulder > 0.55) {
+    let spectrum = 0.07 * lens.bendUV;
+    let dispersed = vec3f(sampleBackdrop(lens.uv + spectrum).r, backdrop.g, sampleBackdrop(lens.uv - spectrum).b);
+    backdrop = mix(backdrop, dispersed, 0.16 * smoothstep(0.55, 1.0, lens.shoulder));
   }
 
-  let facing = dot(outward, vec2f(-0.76, -0.65));
-  let light = max(0.0, facing);
-  let bounce = max(0.0, -facing);
-  let rimLight = rim * (0.038 + 0.40 * light * light + 0.085 * bounce * bounce);
-  let shoulderLight = shoulder * (1.0 - rim) * 0.036 * light;
-  let transmission = backdrop * (1.0 - 0.18 * bounce * shoulder);
+  let bounce = max(0.0, -lens.facing);
+  let transmission = backdrop * (1.0 - 0.18 * bounce * lens.shoulder);
   let body = mix(transmission, tint, 0.13);
-  return vec4f((body + rimLight + shoulderLight) * alpha + selfLight, alpha);
+  return vec4f((body + liquidRimLight(rim, lens)) * alpha + selfLight, alpha);
 }
 
 // Four shared corner values per patch. Smoothly interpolating in two dimensions

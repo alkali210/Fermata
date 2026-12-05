@@ -6,6 +6,7 @@ import {
   HIT_LINE_BEAM_STYLES,
   LIGHT_BAND_STYLES,
   SCHEMA_VERSION,
+  SCORE_BACKPLATE_STYLES,
   WATERFALL_NOTE_GRADIENT_STYLES,
   WATERFALL_NOTE_STYLES,
   type AudioConfig,
@@ -278,6 +279,13 @@ function validateVisualPresetObject(parsed: Record<string, unknown>, pathPrefix:
                   const bp = `${sp}.backplate`;
                   return {
                     enabled: readOptionalField(bObj, 'enabled', d.score.backplate.enabled, expectBoolean, bp),
+                    style: readOptionalField(
+                      bObj, 'style', d.score.backplate.style,
+                      (v, p) => expectChoice(v, p, SCORE_BACKPLATE_STYLES), bp,
+                    ),
+                    borderEnabled: readOptionalField(
+                      bObj, 'borderEnabled', d.score.backplate.borderEnabled, expectBoolean, bp,
+                    ),
                     colorHex: readOptionalField(bObj, 'colorHex', d.score.backplate.colorHex, expectString, bp),
                     opacity: readOptionalField(
                       bObj,

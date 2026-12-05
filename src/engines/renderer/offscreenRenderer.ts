@@ -16,6 +16,7 @@ import type { WebGpuDeviceContext } from './webgpuContext';
 import backgroundWgsl from './shaders/background.wgsl?raw';
 import bgBlurWgsl from './shaders/bgBlur.wgsl?raw';
 import beamLightWgsl from './shaders/beamLight.wgsl?raw';
+import glassOpticsWgsl from './shaders/glassOptics.wgsl?raw';
 import instancedRectWgsl from './shaders/instancedRect.wgsl?raw';
 import keyboardLayerWgsl from './shaders/keyboardLayer.wgsl?raw';
 import hitLineWgsl from './shaders/hitLine.wgsl?raw';
@@ -145,6 +146,13 @@ export class WebGpuOffscreenRenderer {
   private bgHdrView!: GPUTextureView;
   private bgBlurTexture!: GPUTexture;
   private bgBlurView!: GPUTextureView;
+  private scoreBlurLayer: {
+    texture: GPUTexture;
+    view: GPUTextureView;
+    blurBindGroupH: GPUBindGroup;
+    blurBindGroupV: GPUBindGroup;
+    scoreBindGroup: GPUBindGroup;
+  } | null = null;
   private hdrTexture!: GPUTexture;
   private hdrView!: GPUTextureView;
   private sceneScratchLayer: {
@@ -189,6 +197,8 @@ export class WebGpuOffscreenRenderer {
   private readonly bgUniformBuf: GPUBuffer;
   private readonly bgBlurUniformBufH: GPUBuffer;
   private readonly bgBlurUniformBufV: GPUBuffer;
+  private readonly scoreBlurUniformBufH: GPUBuffer;
+  private readonly scoreBlurUniformBufV: GPUBuffer;
   private readonly sceneUniformBuf: GPUBuffer;
   private readonly rectStorageBuf: GPUBuffer;
   private readonly hitLineUniformBuf: GPUBuffer;
@@ -211,7 +221,7 @@ export class WebGpuOffscreenRenderer {
   private readonly particleStaging = new Float32Array(MAX_PARTICLE_INSTANCES * PARTICLE_FLOATS_PER_INSTANCE);
 
   private readonly hitUniformData = new Float32Array(BEAM_HEADER_FLOATS + BEAM_SAMPLE_COUNT * 4);
-  private readonly scoreUniformData = new ArrayBuffer(384);
+  private readonly scoreUniformData = new ArrayBuffer(400);
   private readonly scoreUniformF32 = new Float32Array(this.scoreUniformData);
   private readonly scoreUniformU32 = new Uint32Array(this.scoreUniformData);
 
@@ -303,14 +313,10 @@ export class WebGpuOffscreenRenderer {
       size: 80,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
-    this.bgBlurUniformBufH = this.device.createBuffer({
-      size: 32,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    this.bgBlurUniformBufV = this.device.createBuffer({
-      size: 32,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
+    this.bgBlurUniformBufH = this.createBlurUniformBuffer();
+    this.bgBlurUniformBufV = this.createBlurUniformBuffer();
+    this.scoreBlurUniformBufH = this.createBlurUniformBuffer();
+    this.scoreBlurUniformBufV = this.createBlurUniformBuffer();
     this.sceneUniformBuf = this.device.createBuffer({
       size: this.sceneUniformData.byteLength,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -328,7 +334,7 @@ export class WebGpuOffscreenRenderer {
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
     this.scoreUniformBuf = this.device.createBuffer({
-      size: 384,
+      size: this.scoreUniformData.byteLength,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
@@ -380,7 +386,7 @@ export class WebGpuOffscreenRenderer {
       bindGroupLayouts: [sceneBindGroupLayout],
     });
 
-    const rectMod = this.device.createShaderModule({ code: instancedRectWgsl });
+    const rectMod = this.device.createShaderModule({ code: `${glassOpticsWgsl}\n${instancedRectWgsl}` });
     this.rectPipeline = this.device.createRenderPipeline({
       layout: scenePipelineLayout,
       vertex: { module: rectMod, entryPoint: 'vsMain' },
@@ -453,7 +459,7 @@ export class WebGpuOffscreenRenderer {
       primitive: { topology: 'triangle-list' },
     });
 
-    const scoreMod = this.device.createShaderModule({ code: scoreOverlayWgsl });
+    const scoreMod = this.device.createShaderModule({ code: `${glassOpticsWgsl}\n${scoreOverlayWgsl}` });
     this.scorePipeline = this.device.createRenderPipeline({
       layout: 'auto',
       vertex: { module: scoreMod, entryPoint: 'vsMain' },
@@ -546,6 +552,8 @@ export class WebGpuOffscreenRenderer {
   private allocateRenderTargets(width: number, height: number): void {
     this.bgHdrTexture?.destroy();
     this.bgBlurTexture?.destroy();
+    this.scoreBlurLayer?.texture.destroy();
+    this.scoreBlurLayer = null;
     this.hdrTexture?.destroy();
     this.sceneScratchLayer?.texture.destroy();
     this.sceneScratchLayer = null;
@@ -572,22 +580,8 @@ export class WebGpuOffscreenRenderer {
     });
     this.bgBlurView = this.bgBlurTexture.createView();
 
-    this.bgBlurBindGroupH = this.device.createBindGroup({
-      layout: this.bgBlurPipeline.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: { buffer: this.bgBlurUniformBufH } },
-        { binding: 1, resource: this.linearSampler },
-        { binding: 2, resource: this.bgHdrView },
-      ],
-    });
-    this.bgBlurBindGroupV = this.device.createBindGroup({
-      layout: this.bgBlurPipeline.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: { buffer: this.bgBlurUniformBufV } },
-        { binding: 1, resource: this.linearSampler },
-        { binding: 2, resource: this.bgBlurView },
-      ],
-    });
+    this.bgBlurBindGroupH = this.createBlurBindGroup(this.bgHdrView, this.bgBlurUniformBufH);
+    this.bgBlurBindGroupV = this.createBlurBindGroup(this.bgBlurView, this.bgBlurUniformBufV);
 
     this.hdrTexture = this.device.createTexture({
       size: { width, height },
@@ -599,7 +593,7 @@ export class WebGpuOffscreenRenderer {
     });
     this.hdrView = this.hdrTexture.createView();
 
-    this.scoreBindGroup = this.createScoreBindGroup(this.scoreView ?? this.dummyView, this.bgHdrView);
+    this.updateScoreBindGroups();
 
     this.bloomTextures = [];
     this.bloomViews = [];
@@ -649,9 +643,9 @@ export class WebGpuOffscreenRenderer {
     });
   }
 
-  private drawScore(pass: GPURenderPassEncoder): void {
+  private drawScore(pass: GPURenderPassEncoder, bindGroup: GPUBindGroup): void {
     pass.setPipeline(this.scorePipeline);
-    pass.setBindGroup(0, this.scoreBindGroup);
+    pass.setBindGroup(0, bindGroup);
     pass.draw(6);
   }
 
@@ -716,19 +710,104 @@ export class WebGpuOffscreenRenderer {
     });
   }
 
-  private createScoreBindGroup(
-    texView: GPUTextureView,
-    bgHdrView: GPUTextureView,
-  ): GPUBindGroup {
+  private createScoreBindGroup(backdropView: GPUTextureView): GPUBindGroup {
     return this.device.createBindGroup({
       layout: this.scorePipeline.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: { buffer: this.scoreUniformBuf } },
         { binding: 1, resource: this.linearSampler },
-        { binding: 2, resource: texView },
-        { binding: 3, resource: bgHdrView },
+        { binding: 2, resource: this.scoreView ?? this.dummyView },
+        { binding: 3, resource: backdropView },
       ],
     });
+  }
+
+  private updateScoreBindGroups(): void {
+    this.scoreBindGroup = this.createScoreBindGroup(this.bgHdrView);
+    if (this.scoreBlurLayer) {
+      this.scoreBlurLayer.scoreBindGroup = this.createScoreBindGroup(this.scoreBlurLayer.view);
+    }
+  }
+
+  private createBlurUniformBuffer(): GPUBuffer {
+    return this.device.createBuffer({
+      size: this.bgBlurUniformData.byteLength,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+  }
+
+  private createBlurBindGroup(source: GPUTextureView, uniform: GPUBuffer): GPUBindGroup {
+    return this.device.createBindGroup({
+      layout: this.bgBlurPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: uniform } },
+        { binding: 1, resource: this.linearSampler },
+        { binding: 2, resource: source },
+      ],
+    });
+  }
+
+  private writeBlurKernel(buffer: GPUBuffer, dx: number, dy: number, sigma: number, step: number, taps: number): void {
+    this.bgBlurUniformF32[0] = dx;
+    this.bgBlurUniformF32[1] = dy;
+    this.bgBlurUniformF32[2] = sigma;
+    this.bgBlurUniformF32[3] = step;
+    this.bgBlurUniformI32[4] = taps;
+    this.device.queue.writeBuffer(buffer, 0, this.bgBlurUniformData);
+  }
+
+  private encodeBlurPass(
+    encoder: GPUCommandEncoder, target: GPUTextureView, bindGroup: GPUBindGroup,
+    scissor?: [x: number, y: number, width: number, height: number],
+  ): void {
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [{ view: target, clearValue: [0, 0, 0, 1], loadOp: 'clear', storeOp: 'store' }],
+    });
+    if (scissor) pass.setScissorRect(...scissor);
+    pass.setPipeline(this.bgBlurPipeline);
+    pass.setBindGroup(0, bindGroup);
+    pass.draw(3);
+    pass.end();
+  }
+
+  private blurScoreBackdrop(
+    encoder: GPUCommandEncoder, sigmaPx: number, left: number, top: number, right: number, bottom: number,
+  ): GPUBindGroup {
+    const { width, height } = this.bgBlurTexture;
+    if (!this.scoreBlurLayer) {
+      const texture = this.device.createTexture({
+        size: { width, height },
+        format: this.hdrFormat,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      const view = texture.createView();
+      this.scoreBlurLayer = {
+        texture, view,
+        blurBindGroupH: this.createBlurBindGroup(this.bgHdrView, this.scoreBlurUniformBufH),
+        blurBindGroupV: this.createBlurBindGroup(this.bgBlurView, this.scoreBlurUniformBufV),
+        scoreBindGroup: this.createScoreBindGroup(view),
+      };
+    }
+    const layer = this.scoreBlurLayer;
+    const sx = width / this.width;
+    const sy = height / this.height;
+    const sigmaX = sigmaPx * sx;
+    const sigmaY = sigmaPx * sy;
+    const taps = Math.min(96, Math.max(1, Math.ceil(3 * Math.max(sigmaX, sigmaY))));
+    this.writeBlurKernel(this.scoreBlurUniformBufH, 1 / width, 0, sigmaX, 1, taps);
+    this.writeBlurKernel(this.scoreBlurUniformBufV, 0, 1 / height, sigmaY, 1, taps);
+
+    // Filter consecutive texels in the half-resolution grid, including the region
+    // the lens can sample. The horizontal pass also supplies the vertical kernel's rows.
+    const x0 = Math.max(0, Math.floor(left * sx) - 1);
+    const x1 = Math.min(width, Math.ceil(right * sx) + 1);
+    const y0 = Math.max(0, Math.floor(top * sy) - 1);
+    const y1 = Math.min(height, Math.ceil(bottom * sy) + 1);
+    const h0 = Math.max(0, y0 - taps);
+    const h1 = Math.min(height, y1 + taps);
+    this.encodeBlurPass(encoder, this.bgBlurView, layer.blurBindGroupH, [x0, h0, x1 - x0, h1 - h0]);
+    this.encodeBlurPass(encoder, layer.view, layer.blurBindGroupV, [x0, y0, x1 - x0, y1 - y0]);
+    return layer.scoreBindGroup;
   }
 
   setScoreImageBitmap(bitmap: ImageBitmap | null): void {
@@ -737,7 +816,7 @@ export class WebGpuOffscreenRenderer {
       this.scoreTexture = null;
       this.scoreView = null;
       this.scoreImageSize = [1, 1];
-      this.scoreBindGroup = this.createScoreBindGroup(this.dummyView, this.bgHdrView);
+      this.updateScoreBindGroups();
       return;
     }
 
@@ -757,7 +836,7 @@ export class WebGpuOffscreenRenderer {
           GPUTextureUsage.RENDER_ATTACHMENT,
       });
       this.scoreView = this.scoreTexture.createView();
-      this.scoreBindGroup = this.createScoreBindGroup(this.scoreView, this.bgHdrView);
+      this.updateScoreBindGroups();
     }
 
     this.device.queue.copyExternalImageToTexture(
@@ -948,7 +1027,8 @@ export class WebGpuOffscreenRenderer {
     const drawX = scoreRectX + (scoreRectW - drawW) * 0.5;
     const drawY = scoreRectY + (scoreRectH - drawH) * 0.5;
 
-    const useTightCard = visual.score.backplate.enabled;
+    const backplate = visual.score.backplate;
+    const useTightCard = backplate.enabled;
     const cardPad = 12 * uiScale;
     const panelX = useTightCard
       ? Math.max(0, drawX - cardPad)
@@ -980,8 +1060,8 @@ export class WebGpuOffscreenRenderer {
     this.scoreUniformF32[5] = panelY;
     this.scoreUniformF32[6] = panelW;
     this.scoreUniformF32[7] = panelH;
-    const bpCol = visual.score.backplate.enabled
-      ? parseHexToLinearRgba(visual.score.backplate.colorHex, visual.score.backplate.opacity)
+    const bpCol = backplate.enabled
+      ? parseHexToLinearRgba(backplate.colorHex, backplate.opacity)
       : ([0, 0, 0, 0] as [number, number, number, number]);
     this.scoreUniformF32.set(bpCol, 8);
     const curCol = parseHexToLinearRgba(visual.score.cursorColorHex, 0.9 * fadeAlpha);
@@ -990,14 +1070,15 @@ export class WebGpuOffscreenRenderer {
     this.scoreUniformF32[17] = (panelY - drawY) / drawH; // vOffset
     this.scoreUniformF32[18] = panelW / drawW; // uScale
     this.scoreUniformF32[19] = panelH / drawH; // vScale
-    this.scoreUniformF32[20] = visual.score.backplate.cornerRadiusPx * uiScale;
+    this.scoreUniformF32[20] = backplate.cornerRadiusPx * uiScale;
     this.scoreUniformF32[21] = cursorWorldX;
     this.scoreUniformU32[22] = visual.score.cursorEnabled ? 1 : 0;
     this.scoreUniformU32[23] = this.scoreView ? 1 : 0;
     this.scoreUniformF32[24] = visual.score.opacity * fadeAlpha;
-    this.scoreUniformF32[25] = visual.score.backplate.enabled
-      ? visual.score.backplate.blurPx * uiScale
-      : 0;
+    const liquidBackplate = backplate.style === 'liquid-glass';
+    const scoreBlurSigma = (backplate.blurPx * 0.55 + (liquidBackplate ? 2.5 : 0)) * uiScale;
+    const scoreUsesBlur = bpCol[3] > 0.005 && (liquidBackplate || scoreBlurSigma > 0.275);
+    this.scoreUniformU32[25] = Number(scoreUsesBlur);
 
     // Upload vector-only notehead highlight regions (max 16) in scoreTexture UV space
     const activeBoxes =
@@ -1017,6 +1098,9 @@ export class WebGpuOffscreenRenderer {
       this.scoreUniformF32[base + 2] = Math.max(0.004, box.width * 0.58);
       this.scoreUniformF32[base + 3] = Math.max(0.012, box.height * 0.58);
     }
+    this.scoreUniformF32[96] = uiScale;
+    this.scoreUniformU32[97] = Number(liquidBackplate);
+    this.scoreUniformU32[98] = Number(backplate.borderEnabled);
 
     this.device.queue.writeBuffer(this.scoreUniformBuf, 0, this.scoreUniformData);
 
@@ -1593,31 +1677,6 @@ export class WebGpuOffscreenRenderer {
     writeBloomBuf(6, this.bloomTextures[1]!.width, this.bloomTextures[1]!.height);
     writeBloomBuf(7, W, H);
 
-    const shouldGaussianBlurBg = mediaVisible && bg.blurPx > 0.25;
-    if (shouldGaussianBlurBg) {
-      const blurH = this.bgBlurTexture.height;
-      const sigmaFull = bg.blurPx * uiScale * 0.55;
-      const sigmaHalf = Math.max(0.5, sigmaFull * 0.5);
-      const halfTaps = Math.min(32, Math.max(2, Math.ceil(sigmaHalf * 2.5)));
-      const stepPx = Math.max(1.0, (sigmaHalf * 2.5) / halfTaps);
-
-      // Horizontal separable Gaussian pass (bgHdrTexture -> bgBlurTexture)
-      this.bgBlurUniformF32[0] = 1 / Math.max(1, W);
-      this.bgBlurUniformF32[1] = 0;
-      this.bgBlurUniformF32[2] = sigmaFull;
-      this.bgBlurUniformF32[3] = stepPx * 2.0;
-      this.bgBlurUniformI32[4] = halfTaps;
-      this.device.queue.writeBuffer(this.bgBlurUniformBufH, 0, this.bgBlurUniformData);
-
-      // Vertical separable Gaussian pass (bgBlurTexture -> bgHdrTexture)
-      this.bgBlurUniformF32[0] = 0;
-      this.bgBlurUniformF32[1] = 1 / Math.max(1, blurH);
-      this.bgBlurUniformF32[2] = sigmaHalf;
-      this.bgBlurUniformF32[3] = stepPx;
-      this.bgBlurUniformI32[4] = halfTaps;
-      this.device.queue.writeBuffer(this.bgBlurUniformBufV, 0, this.bgBlurUniformData);
-    }
-
     // 9. Encode GPU command buffer
     const encoder = this.device.createCommandEncoder();
 
@@ -1636,36 +1695,25 @@ export class WebGpuOffscreenRenderer {
     bgPass.draw(3);
     bgPass.end();
 
-    if (shouldGaussianBlurBg) {
-      const blurHPass = encoder.beginRenderPass({
-        colorAttachments: [
-          {
-            view: this.bgBlurView,
-            clearValue: { r: 0, g: 0, b: 0, a: 1 },
-            loadOp: 'clear',
-            storeOp: 'store',
-          },
-        ],
-      });
-      blurHPass.setPipeline(this.bgBlurPipeline);
-      blurHPass.setBindGroup(0, this.bgBlurBindGroupH);
-      blurHPass.draw(3);
-      blurHPass.end();
+    if (mediaVisible && bg.blurPx > 0.25) {
+      const sigmaFull = bg.blurPx * uiScale * 0.55;
+      const sigmaHalf = Math.max(0.5, sigmaFull * 0.5);
+      const taps = Math.min(32, Math.max(2, Math.ceil(sigmaHalf * 2.5)));
+      const step = Math.max(1, (sigmaHalf * 2.5) / taps);
+      this.writeBlurKernel(this.bgBlurUniformBufH, 1 / W, 0, sigmaFull, 2 * step, taps);
+      this.writeBlurKernel(this.bgBlurUniformBufV, 0, 1 / this.bgBlurTexture.height, sigmaHalf, step, taps);
+      this.encodeBlurPass(encoder, this.bgBlurView, this.bgBlurBindGroupH);
+      this.encodeBlurPass(encoder, this.bgHdrView, this.bgBlurBindGroupV);
+    }
 
-      const blurVPass = encoder.beginRenderPass({
-        colorAttachments: [
-          {
-            view: this.bgHdrView,
-            clearValue: { r: 0, g: 0, b: 0, a: 1 },
-            loadOp: 'clear',
-            storeOp: 'store',
-          },
-        ],
-      });
-      blurVPass.setPipeline(this.bgBlurPipeline);
-      blurVPass.setBindGroup(0, this.bgBlurBindGroupV);
-      blurVPass.draw(3);
-      blurVPass.end();
+    let scoreBindGroup = this.scoreBindGroup;
+    const hasBackdropDetail = mediaBackground ? mediaVisible : bg.kind !== 'solid';
+    if (showScore && scoreUsesBlur && hasBackdropDetail && panelX < W && panelY < H) {
+      // Allow for both the bend and magnification, including just outside the panel.
+      const reach = liquidBackplate ? 64 * uiScale : 0;
+      scoreBindGroup = this.blurScoreBackdrop(
+        encoder, scoreBlurSigma, panelX - reach, panelY - reach, panelX + panelW + reach, panelY + panelH + reach,
+      );
     }
 
     // Liquid glass needs a read-only image of the score and stage together.
@@ -1677,7 +1725,7 @@ export class WebGpuOffscreenRenderer {
       const pass = encoder.beginRenderPass({ colorAttachments: [{
         view: opticalBackdrop.view, loadOp: 'load', storeOp: 'store',
       }] });
-      this.drawScore(pass);
+      this.drawScore(pass, scoreBindGroup);
       pass.end();
     }
 
@@ -1705,7 +1753,7 @@ export class WebGpuOffscreenRenderer {
         }] })
       : encoder.beginRenderPass(sceneDescriptor);
     const railRow = Math.max(0, Math.min(H, Math.ceil(waterfallBottom - 0.5)));
-    if (opticalBackdrop && mediaBackground) this.drawScore(scenePass);
+    if (opticalBackdrop && mediaBackground) this.drawScore(scenePass, scoreBindGroup);
 
     if (noteInstanceCount > 0) {
       scenePass.setScissorRect(0, 0, W, railRow);
@@ -1716,7 +1764,7 @@ export class WebGpuOffscreenRenderer {
       scenePass.setScissorRect(0, 0, W, H);
     }
 
-    if (showScore && !opticalBackdrop) this.drawScore(scenePass);
+    if (showScore && !opticalBackdrop) this.drawScore(scenePass, scoreBindGroup);
 
     if (keyInstanceCount > 0) {
       const translucent = kbdOpacity < 1;
@@ -1862,6 +1910,7 @@ export class WebGpuOffscreenRenderer {
   destroy(): void {
     this.bgHdrTexture.destroy();
     this.bgBlurTexture.destroy();
+    this.scoreBlurLayer?.texture.destroy();
     this.hdrTexture.destroy();
     this.sceneScratchLayer?.texture.destroy();
     for (const tex of this.bloomTextures) tex.destroy();
@@ -1872,6 +1921,8 @@ export class WebGpuOffscreenRenderer {
     this.bgUniformBuf.destroy();
     this.bgBlurUniformBufH.destroy();
     this.bgBlurUniformBufV.destroy();
+    this.scoreBlurUniformBufH.destroy();
+    this.scoreBlurUniformBufV.destroy();
     this.sceneUniformBuf.destroy();
     this.rectStorageBuf.destroy();
     this.hitLineUniformBuf.destroy();

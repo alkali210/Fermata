@@ -20,6 +20,7 @@ import {
   HIT_LINE_BEAM_STYLES,
   LIGHT_BAND_STYLES,
   resolveTrackNoteGradient,
+  SCORE_BACKPLATE_STYLES,
   WATERFALL_NOTE_GRADIENT_STYLES,
   WATERFALL_NOTE_STYLES,
   type WaterfallNoteGradientStyle,
@@ -871,6 +872,18 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               />
               {v.score.backplate.enabled && (
                 <>
+                  <ChoiceRow
+                    label={t('Backplate material')}
+                    value={v.score.backplate.style}
+                    options={SCORE_BACKPLATE_STYLES}
+                    labels={{ frosted: 'Frosted glass', 'liquid-glass': 'Liquid glass' }}
+                    onChange={(style) => updateProject((d) => { d.visual.score.backplate.style = style; })}
+                  />
+                  <ToggleRow
+                    label={t('Show backplate border')}
+                    checked={v.score.backplate.borderEnabled}
+                    onChange={(enabled) => updateProject((d) => { d.visual.score.backplate.borderEnabled = enabled; })}
+                  />
                   <ColorRow
                     label={t('Backplate tint')}
                     value={v.score.backplate.colorHex}
@@ -906,7 +919,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                     }
                   />
                   <SliderRow
-                    label={t('Backplate blur')}
+                    label={t(v.score.backplate.style === 'liquid-glass' ? 'Additional backplate blur' : 'Backplate blur')}
                     value={v.score.backplate.blurPx}
                     min={0}
                     max={24}

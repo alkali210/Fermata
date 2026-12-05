@@ -82,12 +82,16 @@ export interface ScoreVisualConfig {
   smoothScroll: boolean;
   backplate: {
     enabled: boolean;
+    style: (typeof SCORE_BACKPLATE_STYLES)[number];
+    borderEnabled: boolean;
     colorHex: string;
     opacity: number;
     cornerRadiusPx: number;
     blurPx: number;
   };
 }
+
+export const SCORE_BACKPLATE_STYLES = ['frosted', 'liquid-glass'] as const;
 
 export const WATERFALL_NOTE_STYLES = ['flat', 'glossy', 'neon', 'outline', 'opal', 'acrylic', 'liquid-glass'] as const;
 export const HIT_LINE_BEAM_STYLES = ['steady', 'floating', 'filament'] as const;
@@ -271,7 +275,10 @@ export function createDefaultVisualPreset(): VisualPreset {
       cursorColorHex: '#7ADAF5',
       followPlayback: true,
       smoothScroll: true,
-      backplate: { enabled: false, colorHex: '#141A29', opacity: 0.6, cornerRadiusPx: 12, blurPx: 8 },
+      backplate: {
+        enabled: false, style: 'frosted', borderEnabled: true,
+        colorHex: '#141A29', opacity: 0.6, cornerRadiusPx: 12, blurPx: 8,
+      },
     },
     waterfall: {
       speedPxPerSecond: 320,

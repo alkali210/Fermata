@@ -35,23 +35,18 @@ fn vsMain(@builtin(vertex_index) vid: u32) -> VsOut {
 fn fsGaussianBlur(in: VsOut) -> @location(0) vec4f {
   let sigma = max(0.35, uBlur.sigma);
   let invTwoSigma2 = -0.5 / (sigma * sigma);
-  let taps = clamp(uBlur.halfTaps, 1, 32);
+  let taps = clamp(uBlur.halfTaps, 1, 96);
 
   var acc = textureSampleLevel(srcTex, linearSampler, in.uv, 0.0).rgb;
   var weightSum = 1.0;
 
-  for (var i = 1; i <= 32; i = i + 1) {
-    if (i > taps) {
-      break;
-    }
+  for (var i = 1; i <= taps; i = i + 1) {
     let dist = f32(i) * uBlur.stepPx;
     let w = exp(dist * dist * invTwoSigma2);
     let offset = uBlur.texelDir * dist;
-    let uvPlus = clamp(in.uv + offset, vec2f(0.0), vec2f(1.0));
-    let uvMinus = clamp(in.uv - offset, vec2f(0.0), vec2f(1.0));
     acc += (
-      textureSampleLevel(srcTex, linearSampler, uvPlus, 0.0).rgb +
-      textureSampleLevel(srcTex, linearSampler, uvMinus, 0.0).rgb
+      textureSampleLevel(srcTex, linearSampler, in.uv + offset, 0.0).rgb +
+      textureSampleLevel(srcTex, linearSampler, in.uv - offset, 0.0).rgb
     ) * w;
     weightSum += 2.0 * w;
   }

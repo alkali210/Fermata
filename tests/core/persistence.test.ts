@@ -77,6 +77,22 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     expect(restoredPreset.particles).toEqual(preset.particles);
   });
 
+  it('round-trips a borderless liquid glass backplate with no additional blur', () => {
+    const doc = createDefaultProjectDocument();
+    const backplate = doc.visual.score.backplate;
+    Object.assign(backplate, { enabled: true, style: 'liquid-glass', borderEnabled: false, blurPx: 0 });
+    expect(parseProjectDocument(serializeProjectDocument(doc)).visual.score.backplate).toEqual(backplate);
+    expect(parseVisualPreset(serializeVisualPreset(doc.visual)).score.backplate).toEqual(backplate);
+  });
+
+  it('keeps the frosted border and blur of older score backplates', () => {
+    const legacy = { enabled: true, colorHex: '#3d4456', opacity: 0.42, cornerRadiusPx: 6, blurPx: 12 };
+    const visual = { schemaVersion: 1, score: { backplate: legacy } };
+    const expected = { ...legacy, style: 'frosted', borderEnabled: true };
+    expect(parseVisualPreset(JSON.stringify(visual)).score.backplate).toEqual(expected);
+    expect(parseProjectDocument(JSON.stringify({ schemaVersion: 1, visual })).visual.score.backplate).toEqual(expected);
+  });
+
   it('reopens a standalone preset for quiet performances with a contact current and fireflies', () => {
     const preset = createDefaultVisualPreset();
     preset.waterfall.hitLine.contactStyle = 'current';
