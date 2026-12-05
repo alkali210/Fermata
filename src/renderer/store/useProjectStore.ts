@@ -15,6 +15,7 @@ import {
   type WaterfallNoteGradientStyle,
 } from '@core/model/project';
 import { getVoiceTrackLayout, type TimelineIR, type TrackInfo } from '@core/model/timeline';
+import { clampKeyboardOffsets } from '@core/model/stageLayout';
 import { resolveCompositionTiming } from '@core/model/timing';
 import { asCompositionMicros } from '@core/time/clock';
 import { FPS_30, FPS_60 } from '@core/time/rational';
@@ -930,6 +931,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
       draft.export.width = dims.w;
       draft.export.height = dims.h;
       draft.export.videoBitrate = dims.br;
+      clampKeyboardOffsets(draft.visual.layout, dims.w, dims.h);
     });
     const isNowPortrait = dims.h > dims.w;
     if (isNowPortrait !== wasPortrait) {

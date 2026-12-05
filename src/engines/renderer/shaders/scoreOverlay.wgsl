@@ -18,6 +18,7 @@ struct ScoreOverlayUniforms {
   logicalScale: f32,
   backplateLiquid: u32,
   backplateBorder: u32,
+  backplateEnabled: u32,
 };
 
 @group(0) @binding(0) var<uniform> uScore: ScoreOverlayUniforms;
@@ -68,7 +69,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
   let tint = uScore.backdropColor;
   var accumRgb = tint.rgb * tint.a;
   var accumAlpha = tint.a;
-  if (tint.a > 0.005) {
+  if (uScore.backplateEnabled != 0u) {
     let pixelUV = 1.0 / uScore.viewportSize;
     let screenUv = in.pos.xy * pixelUV;
     let border = uScore.backplateBorder != 0u;
@@ -88,9 +89,10 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
         accumRgb = mix(sampleBackdrop(screenUv), tint.rgb, tint.a);
         accumAlpha = 1.0;
       }
-      if (border && (blurred || tint.a >= 0.01)) {
+      if (border) {
         let edge = (1.0 - smoothstep(-1.5, 0.5, dist)) * smoothstep(-2.5, -0.5, dist);
         accumRgb += vec3f(0.18, 0.22, 0.30) * edge;
+        accumAlpha = max(accumAlpha, edge * 0.5);
       }
     }
   }

@@ -36,12 +36,12 @@ interface PreviewBackgroundVideo {
   requestedMicros: number;
 }
 
-function DismissPreviewButton({ onDismiss, describedBy, className = '' }: {
+function DismissPreviewButton({ onDismiss, describedBy, label = t('Dismiss preview message'), className = '' }: {
   onDismiss: () => void;
   describedBy: string;
+  label?: string;
   className?: string;
 }) {
-  const label = t('Dismiss preview message');
   return (
     <button
       type="button"
@@ -110,6 +110,7 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
   const backgroundVideoRef = useRef<PreviewBackgroundVideo | null>(null);
 
   const [gpuError, setGpuError] = useState<string | null>(null);
+  const [gpuErrorDismissed, setGpuErrorDismissed] = useState(false);
   const [backgroundError, setBackgroundError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [showWelcome, setShowWelcome] = useState(true);
@@ -144,6 +145,8 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
 
   const backgroundKind = project.visual.background.kind;
   const backgroundVideoPath = backgroundKind === 'video' ? project.visual.background.sourcePath : '';
+  const hasBackgroundMedia = Boolean(backgroundVideoPath) || (backgroundKind === 'image' && Boolean(backgroundImageBytes));
+  const showGpuErrorNotice = Boolean(gpuError && !gpuErrorDismissed);
   const isPortrait = project.export.height > project.export.width;
   const previewW = isPortrait ? 1080 : 1920;
   const previewH = isPortrait ? 1920 : 1080;
@@ -171,6 +174,7 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
       })
       .catch((err) => {
         if (!disposed) {
+          setGpuErrorDismissed(false);
           setGpuError(localizeDiagnostic((err as Error).message));
         }
       });
@@ -494,11 +498,12 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
       >
         <canvas ref={canvasRef} className="h-full w-full block" />
 
-        {!timeline && showWelcome && (
-          <div className={`absolute inset-0 flex flex-col items-center justify-center px-6 text-center ${backgroundVideoPath ? 'bg-[#0B0D12]/30' : 'bg-[#0B0D12]/90'}`}>
+        {!timeline && showWelcome && !showGpuErrorNotice && (
+          <div className={`absolute inset-0 flex flex-col items-center justify-center px-6 text-center ${hasBackgroundMedia ? 'bg-[#0B0D12]/30' : 'bg-[#0B0D12]/90'}`}>
             <DismissPreviewButton
               onDismiss={() => setShowWelcome(false)}
               describedBy={welcomeHeadingId}
+              label={t('Hide welcome overlay')}
               className="absolute right-3 top-3 text-[#ECEFF7]"
             />
             <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-[#252D40] bg-[#141824] text-[#5BC0EB]">
@@ -547,14 +552,14 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
 
         {isLoadingScore && <ImportingNotice />}
 
-        {(gpuError || scoreError || audioError || backgroundError || assetWarnings.length > 0) && (
+        {(showGpuErrorNotice || scoreError || audioError || backgroundError || assetWarnings.length > 0) && (
           <div
             role="region"
             aria-label={t('Preview messages')}
             className="absolute inset-x-3 bottom-3 max-h-[65%] space-y-1.5 overflow-y-auto p-0.5"
           >
-            {gpuError && (
-              <PreviewNotice onDismiss={() => setGpuError(null)}>
+            {showGpuErrorNotice && (
+              <PreviewNotice onDismiss={() => setGpuErrorDismissed(true)}>
                 <h2 className="flex items-center gap-2 font-semibold">
                   <AlertTriangle aria-hidden="true" className="size-4 shrink-0" />
                   {t('WebGPU hardware context unavailable')}
@@ -592,6 +597,18 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
               </PreviewNotice>
             ))}
           </div>
+        )}
+
+        {gpuError && gpuErrorDismissed && (
+          <button
+            type="button"
+            title={t('Show WebGPU error')}
+            onClick={() => setGpuErrorDismissed(false)}
+            className="absolute bottom-3 right-3 flex items-center gap-1.5 rounded-md border border-rose-500/40 bg-rose-950/90 px-2.5 py-1 text-xs text-rose-200 transition hover:bg-rose-900/90 focus-visible:outline-2 focus-visible:outline-current"
+          >
+            <AlertTriangle aria-hidden="true" className="size-3.5 shrink-0" />
+            {t('WebGPU unavailable')}
+          </button>
         )}
       </section>
     </div>

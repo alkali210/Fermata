@@ -73,6 +73,7 @@ export interface ScoreVisualConfig {
   opacity: number;
   scale: number;
   marginPx: number;
+  layer: (typeof SCORE_LAYER_POSITIONS)[number];
   preferEncodedSystemBreaks: boolean;
   highlightEnabled: boolean;
   highlightColorHex: string;
@@ -92,6 +93,7 @@ export interface ScoreVisualConfig {
 }
 
 export const SCORE_BACKPLATE_STYLES = ['frosted', 'liquid-glass'] as const;
+export const SCORE_LAYER_POSITIONS = ['above-notes', 'below-notes'] as const;
 
 export const WATERFALL_NOTE_STYLES = ['flat', 'glossy', 'neon', 'outline', 'opal', 'acrylic', 'liquid-glass'] as const;
 export const HIT_LINE_BEAM_STYLES = ['steady', 'floating', 'filament'] as const;
@@ -268,6 +270,7 @@ export function createDefaultVisualPreset(): VisualPreset {
       opacity: 1,
       scale: 1,
       marginPx: 8,
+      layer: 'above-notes',
       preferEncodedSystemBreaks: true,
       highlightEnabled: true,
       highlightColorHex: '#7ADAF5',

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import {
   Eye,
   EyeOff,
@@ -21,11 +21,12 @@ import {
   LIGHT_BAND_STYLES,
   resolveTrackNoteGradient,
   SCORE_BACKPLATE_STYLES,
+  SCORE_LAYER_POSITIONS,
   WATERFALL_NOTE_GRADIENT_STYLES,
   WATERFALL_NOTE_STYLES,
   type WaterfallNoteGradientStyle,
 } from '@core/model/project';
-import { resolveStageLayout } from '@core/model/stageLayout';
+import { clampKeyboardOffsets, resolveStageLayout } from '@core/model/stageLayout';
 import { resolveCompositionTiming } from '@core/model/timing';
 import { getVoiceTrackLayout } from '@core/model/timeline';
 import { PARTICLE_STYLES } from '@core/model/visualState';
@@ -109,7 +110,10 @@ function SliderRow({
   max,
   step,
   suffix = '',
+  hint,
+  action,
   onChange,
+  onCommit,
 }: {
   label: string;
   value: number;
@@ -117,34 +121,67 @@ function SliderRow({
   max: number;
   step: number;
   suffix?: string;
+  hint?: string;
+  action?: ReactNode;
   onChange: (next: number) => void;
+  onCommit?: () => void;
 }) {
+  const inputId = useId();
+  const hintId = useId();
   const { begin, end } = useContinuousHistoryEdit();
+  const draggingRef = useRef(false);
+  const dirtyRef = useRef(false);
+  const onCommitRef = useRef(onCommit);
+  onCommitRef.current = onCommit;
+  const finishDrag = () => {
+    const shouldCommit = draggingRef.current && dirtyRef.current;
+    draggingRef.current = false;
+    dirtyRef.current = false;
+    end();
+    if (shouldCommit) onCommitRef.current?.();
+  };
   const formattedValue = `${Number.isInteger(step) ? value : value.toFixed(2)}${suffix}`;
   return (
-    <label className="block space-y-1">
-      <div className="flex items-center justify-between text-xs">
-        <span className="text-[#959FB3]">{label}</span>
-        <span aria-hidden="true" className="font-mono tabular-nums text-[#E2E7F2]">{formattedValue}</span>
+    <div className="space-y-1">
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <label htmlFor={inputId} className="text-[#959FB3]">{label}</label>
+        <div className="flex items-center gap-2">
+          {action}
+          <span aria-hidden="true" className="font-mono tabular-nums text-[#E2E7F2]">{formattedValue}</span>
+        </div>
       </div>
       <input
+        id={inputId}
         type="range"
         min={min}
         max={max}
         step={step}
         disabled={min === max}
         aria-valuetext={formattedValue}
+        aria-describedby={hint ? hintId : undefined}
         value={value}
         onPointerDown={() => {
+          draggingRef.current = true;
+          dirtyRef.current = false;
           begin();
-          window.addEventListener('pointerup', end, { once: true });
-          window.addEventListener('pointercancel', end, { once: true });
+          window.addEventListener('pointerup', finishDrag, { once: true });
+          window.addEventListener('pointercancel', finishDrag, { once: true });
         }}
-        onBlur={end}
-        onChange={(e) => onChange(Number(e.target.value))}
+        onBlur={finishDrag}
+        onChange={(e) => {
+          onChange(Number(e.target.value));
+          if (draggingRef.current) {
+            dirtyRef.current = true;
+          } else {
+            onCommit?.();
+          }
+        }}
         className="h-1 w-full cursor-pointer accent-[#5BC0EB] disabled:cursor-default disabled:opacity-50"
       />
-    </label>
+      {hint && (
+        <p id={hintId} className="text-[11px] text-[#737C90]">{hint}</p>
+      )}
+    </div>
   );
 }
 
@@ -283,6 +320,8 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
   const minKeyboardOffset = Math.ceil(stage?.minOffsetPx ?? 0);
   const maxKeyboardOffsetX = Math.floor(stage?.maxOffsetXPx ?? 0);
   const maxKeyboardOffsetY = Math.floor(stage?.maxOffsetYPx ?? 0);
+  const currentKeyboardOffsetX = Math.min(maxKeyboardOffsetX, Math.max(minKeyboardOffset, Math.round(stage?.offsetXPx ?? 0)));
+  const centerKeyboardOffsetX = Math.round((minKeyboardOffset + maxKeyboardOffsetX) / 2);
 
   useEffect(() => {
     let cancelled = false;
@@ -402,27 +441,33 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 onChange={(val) => {
                   updateProject((d) => {
                     d.visual.layout.keyboard.visible = val;
+                    clampKeyboardOffsets(d.visual.layout, d.export.width, d.export.height);
                   });
                   if (project.timing.autoLeadIn) {
                     void resyncLiveAudio();
                   }
                 }}
               />
-              <SliderRow
-                label={t('Keyboard height')}
-                value={v.layout.keyboard.heightRatio}
-                min={0.08}
-                max={0.28}
-                step={0.01}
-                onChange={(val) => {
-                  updateProject((d) => {
-                    d.visual.layout.keyboard.heightRatio = val;
-                  });
-                  if (project.timing.autoLeadIn) {
-                    void resyncLiveAudio();
+              {v.layout.keyboard.visible && (
+                <SliderRow
+                  label={t('Keyboard height')}
+                  value={v.layout.keyboard.heightRatio}
+                  min={0.08}
+                  max={0.28}
+                  step={0.01}
+                  onChange={(val) =>
+                    updateProject((d) => {
+                      d.visual.layout.keyboard.heightRatio = val;
+                      clampKeyboardOffsets(d.visual.layout, d.export.width, d.export.height);
+                    })
                   }
-                }}
-              />
+                  onCommit={() => {
+                    if (project.timing.autoLeadIn) {
+                      void resyncLiveAudio();
+                    }
+                  }}
+                />
+              )}
               <SliderRow
                 label={t('Keyboard width')}
                 value={Math.round(v.layout.keyboard.widthRatio * 100)}
@@ -433,16 +478,35 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 onChange={(val) =>
                   updateProject((d) => {
                     d.visual.layout.keyboard.widthRatio = val / 100;
+                    clampKeyboardOffsets(d.visual.layout, d.export.width, d.export.height);
                   })
                 }
               />
               <SliderRow
                 label={t('Keyboard horizontal offset')}
-                value={Math.min(maxKeyboardOffsetX, Math.max(minKeyboardOffset, Math.round(stage.offsetXPx)))}
+                value={currentKeyboardOffsetX}
                 min={minKeyboardOffset}
                 max={maxKeyboardOffsetX}
                 step={1}
                 suffix=" px"
+                hint={minKeyboardOffset === maxKeyboardOffsetX
+                  ? t('Reduce keyboard width or add stage padding to shift horizontally.')
+                  : undefined}
+                action={maxKeyboardOffsetX > minKeyboardOffset ? (
+                  <button
+                    type="button"
+                    disabled={currentKeyboardOffsetX === centerKeyboardOffsetX}
+                    title={t('Center keyboard horizontally')}
+                    onClick={() =>
+                      updateProject((d) => {
+                        d.visual.layout.keyboard.offsetXPx = centerKeyboardOffsetX;
+                      })
+                    }
+                    className="rounded border border-[#2B3346] bg-[#181C27] px-1.5 py-0.5 text-[10px] text-[#C8D0E0] transition hover:bg-[#222838] disabled:cursor-default disabled:opacity-40"
+                  >
+                    {t('Center')}
+                  </button>
+                ) : undefined}
                 onChange={(val) =>
                   updateProject((d) => {
                     d.visual.layout.keyboard.offsetXPx = val;
@@ -456,10 +520,12 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 max={maxKeyboardOffsetY}
                 step={1}
                 suffix=" px"
-                onChange={(val) => {
+                onChange={(val) =>
                   updateProject((d) => {
                     d.visual.layout.keyboard.offsetYPx = val;
-                  });
+                  })
+                }
+                onCommit={() => {
                   if (project.timing.autoLeadIn) {
                     void resyncLiveAudio();
                   }
@@ -485,10 +551,13 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 max={48}
                 step={1}
                 suffix=" px"
-                onChange={(val) => {
+                onChange={(val) =>
                   updateProject((d) => {
                     d.visual.layout.paddingPx = val;
-                  });
+                    clampKeyboardOffsets(d.visual.layout, d.export.width, d.export.height);
+                  })
+                }
+                onCommit={() => {
                   if (project.timing.autoLeadIn) {
                     void resyncLiveAudio();
                   }
@@ -774,6 +843,17 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   })
                 }
               />
+              <ChoiceRow
+                label={t('Score layer')}
+                value={v.score.layer}
+                options={SCORE_LAYER_POSITIONS}
+                labels={{ 'above-notes': 'Above notes', 'below-notes': 'Below notes' }}
+                onChange={(layer) =>
+                  updateProject((d) => {
+                    d.visual.score.layer = layer;
+                  })
+                }
+              />
               <SliderRow
                 label={t('Vertical position')}
                 value={v.layout.score.offsetYRatio}
@@ -877,7 +957,20 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                     value={v.score.backplate.style}
                     options={SCORE_BACKPLATE_STYLES}
                     labels={{ frosted: 'Frosted glass', 'liquid-glass': 'Liquid glass' }}
-                    onChange={(style) => updateProject((d) => { d.visual.score.backplate.style = style; })}
+                    onChange={(style) =>
+                      updateProject((d) => {
+                        const bp = d.visual.score.backplate;
+                        const prevStyle = bp.style;
+                        bp.style = style;
+                        if (prevStyle === 'frosted' && style === 'liquid-glass' && bp.opacity === 0.6 && bp.blurPx === 8) {
+                          bp.opacity = 0.14;
+                          bp.blurPx = 0;
+                        } else if (prevStyle === 'liquid-glass' && style === 'frosted' && bp.opacity === 0.14 && bp.blurPx === 0) {
+                          bp.opacity = 0.6;
+                          bp.blurPx = 8;
+                        }
+                      })
+                    }
                   />
                   <ToggleRow
                     label={t('Show backplate border')}
@@ -896,9 +989,9 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   <SliderRow
                     label={t('Backplate opacity')}
                     value={v.score.backplate.opacity}
-                    min={0.05}
+                    min={0}
                     max={0.95}
-                    step={0.02}
+                    step={0.01}
                     onChange={(val) =>
                       updateProject((d) => {
                         d.visual.score.backplate.opacity = val;
@@ -955,13 +1048,24 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                     const effectiveGradient = resolveTrackNoteGradient(tr, v.waterfall.noteGradient);
                     const trackGradientColors = getNoteGradientColors(effectiveGradient);
                     const trackLabel = formatTrackName(tr, sourceTracks);
+                    const voiceLabel = tr.voice === undefined ? null : t('Voice {voice}', { voice: tr.voice });
+                    const voiceSuffix = voiceLabel ? ` — ${voiceLabel}` : '';
+                    const hasVoiceBadge = Boolean(voiceLabel && trackLabel.endsWith(voiceSuffix));
+                    const trackPrefix = hasVoiceBadge ? trackLabel.slice(0, -voiceSuffix.length) : trackLabel;
                     return (
                       <div
                         key={tr.id}
                         className="space-y-2 rounded-md border border-[#202636] bg-[#161A25] px-2.5 py-2 text-xs"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="truncate text-[#DCE2F0]">{trackLabel}</span>
+                          <div title={trackLabel} className="flex min-w-0 items-center gap-1.5">
+                            <span className="truncate text-[#DCE2F0]">{trackPrefix}</span>
+                            {hasVoiceBadge && (
+                              <span className="shrink-0 rounded bg-[#22293B] px-1.5 py-0.5 text-[10px] font-medium text-[#9ECDF2]">
+                                {voiceLabel}
+                              </span>
+                            )}
+                          </div>
                           <div className="flex items-center gap-1.5">
                             <TrackColorInput
                               value={tr.colorHex}
@@ -1064,10 +1168,12 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 max={720}
                 step={10}
                 suffix=" px/s"
-                onChange={(val) => {
+                onChange={(val) =>
                   updateProject((d) => {
                     d.visual.waterfall.speedPxPerSecond = val;
-                  });
+                  })
+                }
+                onCommit={() => {
                   if (project.timing.autoLeadIn) {
                     void resyncLiveAudio();
                   }

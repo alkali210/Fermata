@@ -493,4 +493,17 @@ describe('Project store concurrency, playback request isolation & bitmap cache',
     expect(useProjectStore.getState().project.tracks[0]?.noteGradient?.style).toBe('track');
     expect(useProjectStore.getState().project.tracks[1]?.noteGradient?.style).toBe('custom');
   });
+
+  it('clamps keyboard offsets when switching aspect ratio presets', async () => {
+    const store = useProjectStore.getState();
+    await store.setProjectDocument(createDefaultProjectDocument('Aspect Clamp'));
+    store.setAspectRatioPreset('16:9', '1080p');
+    store.updateProject((d) => {
+      d.visual.layout.keyboard.widthRatio = 0.7;
+      d.visual.layout.keyboard.offsetXPx = 576;
+    });
+    store.setAspectRatioPreset('9:16', '1080p');
+    // 1080 * (1 - 0.7) = 324 px max horizontal offset in 9:16
+    expect(useProjectStore.getState().project.visual.layout.keyboard.offsetXPx).toBe(324);
+  });
 });

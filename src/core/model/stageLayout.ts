@@ -11,11 +11,10 @@ export function resolveStageLayout(layout: LayoutConfig, width: number, height: 
   const innerH = h - pad * 2;
   const { keyboard } = layout;
   const keyboardWidth = innerW * keyboard.widthRatio;
-  const configuredHeight = innerH * keyboard.heightRatio;
-  const keyboardHeight = keyboard.visible ? configuredHeight : 0;
-  const minOffsetPx = -paddingPx;
+  const keyboardHeight = keyboard.visible ? innerH * keyboard.heightRatio : 0;
+  const minOffsetPx = paddingPx === 0 ? 0 : -paddingPx;
   const maxOffsetXPx = paddingPx + (innerW - keyboardWidth) / uiScale;
-  const maxOffsetYPx = paddingPx + (innerH - configuredHeight) / uiScale;
+  const maxOffsetYPx = paddingPx + (innerH - keyboardHeight) / uiScale;
   const offsetXPx = Math.max(minOffsetPx, Math.min(maxOffsetXPx, keyboard.offsetXPx));
   // Older files express downwards movement as a ratio of the padded height.
   const offsetYPx = Math.max(minOffsetPx, Math.min(maxOffsetYPx,
@@ -30,4 +29,12 @@ export function resolveStageLayout(layout: LayoutConfig, width: number, height: 
     minOffsetPx, maxOffsetXPx, maxOffsetYPx, offsetXPx, offsetYPx,
     waterfallTop,
   };
+}
+
+export function clampKeyboardOffsets(layout: LayoutConfig, width: number, height: number): void {
+  const stage = resolveStageLayout(layout, width, height);
+  layout.keyboard.offsetXPx = Math.round(stage.offsetXPx) || 0;
+  if (layout.keyboard.offsetYPx !== undefined) {
+    layout.keyboard.offsetYPx = Math.round(stage.offsetYPx) || 0;
+  }
 }

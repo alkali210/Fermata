@@ -35,7 +35,12 @@ fn vsMain(@builtin(vertex_index) vid: u32) -> VsOut {
 
 @fragment
 fn fsBrightPass(in: VsOut) -> @location(0) vec4f {
-  let c = textureSample(texMain, linearSampler, in.uv).rgb;
+  var c = textureSample(texMain, linearSampler, in.uv).rgb;
+  if (uBloom.mediaBackground != 0.0) {
+    // Exclude transmitted SDR media inside glass backplates and glass notes from triggering bloom.
+    let bg = textureSample(texBackground, linearSampler, in.uv).rgb;
+    c = max(c - bg, vec3f(0.0));
+  }
   let lum = max(c.r, max(c.g, c.b));
   let knee = uBloom.threshold * 0.5 + 0.0001;
   let soft = clamp(lum - uBloom.threshold + knee, 0.0, 2.0 * knee);
@@ -87,6 +92,27 @@ fn linearToSrgb(c: vec3f) -> vec3f {
   return select(hi, lo, c <= vec3f(0.0031308));
 }
 
+fn compositeOverSdr(hdr: vec3f, bg: vec3f, bgWeight: f32) -> vec3f {
+  let base = bg * bgWeight;
+  let combined = max(hdr + base, vec3f(0.0));
+  let peak = max(combined.r, max(combined.g, combined.b));
+  if (peak <= 0.88) {
+    return combined;
+  }
+  let hdrPeak = max(hdr.r, max(hdr.g, hdr.b));
+  if (peak <= 1.0 && hdrPeak <= 0.88) {
+    return combined;
+  }
+  let basePeak = max(base.r, max(base.g, base.b));
+  let start = clamp(max(0.88, basePeak), 0.88, 0.98);
+  let headroom = max(0.02, 1.0 - start);
+  let excess = max(0.0, peak - start);
+  let compressed = start + headroom * (excess / (excess + headroom));
+  let scaled = combined * (compressed / max(peak, 0.0001));
+  let desat = (1.0 - exp(-excess * 0.6)) * 0.72;
+  return clamp(mix(scaled, vec3f(compressed), desat), vec3f(0.0), vec3f(1.0));
+}
+
 @fragment
 fn fsComposite(in: VsOut) -> @location(0) vec4f {
   let scene = textureSample(texMain, linearSampler, in.uv);
@@ -95,7 +121,7 @@ fn fsComposite(in: VsOut) -> @location(0) vec4f {
   var display: vec3f;
   if (uBloom.mediaBackground != 0.0) {
     let background = textureLoad(texBackground, vec2i(in.pos.xy), 0).rgb;
-    display = clamp(hdr + background * (1.0 - scene.a), vec3f(0.0), vec3f(1.0));
+    display = compositeOverSdr(hdr, background, 1.0 - scene.a);
   } else {
     display = acesFilmic(hdr);
   }

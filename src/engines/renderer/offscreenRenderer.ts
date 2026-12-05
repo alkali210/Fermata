@@ -150,6 +150,7 @@ export class WebGpuOffscreenRenderer {
     texture: GPUTexture;
     view: GPUTextureView;
     blurBindGroupH: GPUBindGroup;
+    hdrBlurBindGroupH: GPUBindGroup;
     blurBindGroupV: GPUBindGroup;
     scoreBindGroup: GPUBindGroup;
   } | null = null;
@@ -160,6 +161,7 @@ export class WebGpuOffscreenRenderer {
     view: GPUTextureView;
     keyboardBindGroup: GPUBindGroup;
     glassBindGroup: GPUBindGroup;
+    scoreBlurBindGroupH: GPUBindGroup;
   } | null = null;
   private bloomTextures: GPUTexture[] = [];
   private bloomViews: GPUTextureView[] = [];
@@ -184,6 +186,7 @@ export class WebGpuOffscreenRenderer {
   private readonly rectPipeline: GPURenderPipeline;
   private readonly glassNotePipeline: GPURenderPipeline;
   private readonly keyboardLayerPipeline: GPURenderPipeline;
+  private readonly layerCopyPipeline: GPURenderPipeline;
   private readonly flarePipeline: GPURenderPipeline;
   private readonly hitLinePipeline: GPURenderPipeline;
   private readonly particlePipeline: GPURenderPipeline;
@@ -232,6 +235,7 @@ export class WebGpuOffscreenRenderer {
   private readonly sceneBindGroup: GPUBindGroup;
   private glassBackdropBindGroup!: GPUBindGroup;
   private keyboardLayerBindGroup!: GPUBindGroup;
+  private hdrCopyBindGroup!: GPUBindGroup;
   private readonly hitLineBindGroup: GPUBindGroup;
   private readonly particleBindGroup: GPUBindGroup;
   private bgBindGroup: GPUBindGroup;
@@ -423,6 +427,14 @@ export class WebGpuOffscreenRenderer {
         targets: [{ format: this.hdrFormat, blend: premultipliedBlend }],
       },
     });
+    this.layerCopyPipeline = this.device.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module: keyLayer, entryPoint: 'vsMain' },
+      fragment: {
+        module: keyLayer, entryPoint: 'fsCopy',
+        targets: [{ format: this.hdrFormat, blend: premultipliedBlend }],
+      },
+    });
 
     this.flarePipeline = this.device.createRenderPipeline({
       layout: scenePipelineLayout,
@@ -592,6 +604,10 @@ export class WebGpuOffscreenRenderer {
         GPUTextureUsage.COPY_DST,
     });
     this.hdrView = this.hdrTexture.createView();
+    this.hdrCopyBindGroup = this.device.createBindGroup({
+      layout: this.layerCopyPipeline.getBindGroupLayout(0),
+      entries: [{ binding: 1, resource: this.hdrView }],
+    });
 
     this.updateScoreBindGroups();
 
@@ -617,7 +633,7 @@ export class WebGpuOffscreenRenderer {
           { binding: 1, resource: this.linearSampler },
           { binding: 2, resource: mainView },
           { binding: 3, resource: bloomView },
-          { binding: 4, resource: bufIdx === 7 ? this.bgHdrView : this.dummyFloatView },
+          { binding: 4, resource: (bufIdx === 0 || bufIdx === 7) ? this.bgHdrView : this.dummyFloatView },
         ],
       });
 
@@ -673,6 +689,7 @@ export class WebGpuOffscreenRenderer {
         texture, view,
         keyboardBindGroup: this.createKeyboardLayerBindGroup(view),
         glassBindGroup: this.createGlassBackdropBindGroup(view),
+        scoreBlurBindGroupH: this.createBlurBindGroup(view, this.scoreBlurUniformBufH),
       };
     }
     return this.sceneScratchLayer;
@@ -772,6 +789,7 @@ export class WebGpuOffscreenRenderer {
 
   private blurScoreBackdrop(
     encoder: GPUCommandEncoder, sigmaPx: number, left: number, top: number, right: number, bottom: number,
+    source: 'bg' | 'hdr' | GPUBindGroup = 'bg',
   ): GPUBindGroup {
     const { width, height } = this.bgBlurTexture;
     if (!this.scoreBlurLayer) {
@@ -784,11 +802,17 @@ export class WebGpuOffscreenRenderer {
       this.scoreBlurLayer = {
         texture, view,
         blurBindGroupH: this.createBlurBindGroup(this.bgHdrView, this.scoreBlurUniformBufH),
+        hdrBlurBindGroupH: this.createBlurBindGroup(this.hdrView, this.scoreBlurUniformBufH),
         blurBindGroupV: this.createBlurBindGroup(this.bgBlurView, this.scoreBlurUniformBufV),
         scoreBindGroup: this.createScoreBindGroup(view),
       };
     }
     const layer = this.scoreBlurLayer;
+    const blurBindGroupH = source === 'bg'
+      ? layer.blurBindGroupH
+      : source === 'hdr'
+        ? layer.hdrBlurBindGroupH
+        : source;
     const sx = width / this.width;
     const sy = height / this.height;
     const sigmaX = sigmaPx * sx;
@@ -805,7 +829,7 @@ export class WebGpuOffscreenRenderer {
     const y1 = Math.min(height, Math.ceil(bottom * sy) + 1);
     const h0 = Math.max(0, y0 - taps);
     const h1 = Math.min(height, y1 + taps);
-    this.encodeBlurPass(encoder, this.bgBlurView, layer.blurBindGroupH, [x0, h0, x1 - x0, h1 - h0]);
+    this.encodeBlurPass(encoder, this.bgBlurView, blurBindGroupH, [x0, h0, x1 - x0, h1 - h0]);
     this.encodeBlurPass(encoder, layer.view, layer.blurBindGroupV, [x0, y0, x1 - x0, y1 - y0]);
     return layer.scoreBindGroup;
   }
@@ -967,7 +991,8 @@ export class WebGpuOffscreenRenderer {
     this.bgUniformF32[3] = this.bgImageSize[1];
     const bg = visual.background;
     const mediaBackground = bg.kind === 'image' || bg.kind === 'video';
-    const mediaVisible = mediaBackground && this.bgView !== null && bg.opacity > 0;
+    const hasMedia = mediaBackground && this.bgView !== null;
+    const mediaVisible = hasMedia && bg.opacity > 0;
     if (bg.kind === 'solid') {
       this.bgUniformU32[4] = 0;
       this.bgUniformU32[5] = 0;
@@ -1077,7 +1102,7 @@ export class WebGpuOffscreenRenderer {
     this.scoreUniformF32[24] = visual.score.opacity * fadeAlpha;
     const liquidBackplate = backplate.style === 'liquid-glass';
     const scoreBlurSigma = (backplate.blurPx * 0.55 + (liquidBackplate ? 2.5 : 0)) * uiScale;
-    const scoreUsesBlur = bpCol[3] > 0.005 && (liquidBackplate || scoreBlurSigma > 0.275);
+    const scoreUsesBlur = backplate.enabled && (liquidBackplate || scoreBlurSigma > 0.275);
     this.scoreUniformU32[25] = Number(scoreUsesBlur);
 
     // Upload vector-only notehead highlight regions (max 16) in scoreTexture UV space
@@ -1101,6 +1126,7 @@ export class WebGpuOffscreenRenderer {
     this.scoreUniformF32[96] = uiScale;
     this.scoreUniformU32[97] = Number(liquidBackplate);
     this.scoreUniformU32[98] = Number(backplate.borderEnabled);
+    this.scoreUniformU32[99] = Number(backplate.enabled);
 
     this.device.queue.writeBuffer(this.scoreUniformBuf, 0, this.scoreUniformData);
 
@@ -1212,11 +1238,15 @@ export class WebGpuOffscreenRenderer {
     const acrylic = noteStyleKind === NOTE_STYLE_KIND.acrylic;
     const liquidGlass = noteStyleKind === NOTE_STYLE_KIND['liquid-glass'];
     const samplesBackdrop = acrylic || liquidGlass;
+    const scoreBelowNotes = visual.score.layer === 'below-notes';
     const pearlPhase = opal ? (compositionMicros % 6_000_000) * (2 * Math.PI / 6_000_000) : 0;
-    const canRefractScore = liquidGlass && showScore && (this.scoreView !== null || bpCol[3] > 0 || visual.score.cursorEnabled);
+    const canSampleScore = scoreBelowNotes && samplesBackdrop && showScore
+      && (this.scoreView !== null || backplate.enabled || visual.score.cursorEnabled);
     // Account for samples just outside the unwarped note silhouette.
-    const lensReach = 38 * uiScale;
-    let refractScore = false;
+    const noteSampleReach = (liquidGlass ? 38 : 6) * uiScale;
+    const scoreBlurReach = liquidBackplate ? 64 * uiScale : 0;
+    let sampleScoreIntoNotes = false;
+    let notesBehindScore = false;
 
     for (const note of visibleNotes) {
       if (rectCount >= maxNoteInstances) break;
@@ -1236,10 +1266,15 @@ export class WebGpuOffscreenRenderer {
       const clampedBottom = Math.min(waterfallBottom, yBottom);
       const h = clampedBottom - clampedTop;
       if (h <= 0.5) continue;
-      if (canRefractScore && !refractScore &&
-          clampedTop < panelY + panelH + lensReach && clampedBottom > panelY - lensReach &&
-          x < panelX + panelW + lensReach && x + w > panelX - lensReach) {
-        refractScore = true;
+      if (canSampleScore && !sampleScoreIntoNotes &&
+          clampedTop < panelY + panelH + noteSampleReach && clampedBottom > panelY - noteSampleReach &&
+          x < panelX + panelW + noteSampleReach && x + w > panelX - noteSampleReach) {
+        sampleScoreIntoNotes = true;
+      }
+      if (!scoreBelowNotes && showScore && scoreUsesBlur && !notesBehindScore &&
+          clampedTop < panelY + panelH + scoreBlurReach && clampedBottom > panelY - scoreBlurReach &&
+          x < panelX + panelW + scoreBlurReach && x + w > panelX - scoreBlurReach) {
+        notesBehindScore = true;
       }
       if (waterfallBottom - clampedBottom < 24 * uiScale) spillNoteCount = rectCount - noteStartIdx + 1;
 
@@ -1665,7 +1700,7 @@ export class WebGpuOffscreenRenderer {
       this.bloomUniformData[2] = visual.bloom.threshold;
       this.bloomUniformData[3] = visual.bloom.enabled ? visual.bloom.intensity : 0;
       this.bloomUniformData[4] = Math.min(2.0, Math.max(0.0, visual.bloom.radiusPx / 8.0));
-      this.bloomUniformData[5] = Number(mediaBackground);
+      this.bloomUniformData[5] = Number(hasMedia);
       this.device.queue.writeBuffer(this.bloomUniformBufs[idx]!, 0, this.bloomUniformData);
     };
     writeBloomBuf(0, W, H);
@@ -1706,18 +1741,19 @@ export class WebGpuOffscreenRenderer {
       this.encodeBlurPass(encoder, this.bgHdrView, this.bgBlurBindGroupV);
     }
 
+    // Glass notes (acrylic and liquid glass) need a read-only image of the score and stage when above the score.
+    const opticalBackdrop = sampleScoreIntoNotes ? this.getSceneScratchLayer() : null;
+    const blurNotesIntoScore = !scoreBelowNotes && showScore && scoreUsesBlur && notesBehindScore && panelX < W && panelY < H;
     let scoreBindGroup = this.scoreBindGroup;
     const hasBackdropDetail = mediaBackground ? mediaVisible : bg.kind !== 'solid';
-    if (showScore && scoreUsesBlur && hasBackdropDetail && panelX < W && panelY < H) {
+    if (!blurNotesIntoScore && showScore && scoreUsesBlur && hasBackdropDetail && panelX < W && panelY < H) {
       // Allow for both the bend and magnification, including just outside the panel.
-      const reach = liquidBackplate ? 64 * uiScale : 0;
       scoreBindGroup = this.blurScoreBackdrop(
-        encoder, scoreBlurSigma, panelX - reach, panelY - reach, panelX + panelW + reach, panelY + panelH + reach,
+        encoder, scoreBlurSigma,
+        panelX - scoreBlurReach, panelY - scoreBlurReach, panelX + panelW + scoreBlurReach, panelY + panelH + scoreBlurReach,
       );
     }
 
-    // Liquid glass needs a read-only image of the score and stage together.
-    const opticalBackdrop = refractScore ? this.getSceneScratchLayer() : null;
     if (opticalBackdrop) {
       encoder.copyTextureToTexture(
         { texture: this.bgHdrTexture }, { texture: opticalBackdrop.texture }, { width: W, height: H },
@@ -1729,7 +1765,7 @@ export class WebGpuOffscreenRenderer {
       pass.end();
     }
 
-    if (!mediaBackground) {
+    if (!hasMedia) {
       encoder.copyTextureToTexture(
         { texture: opticalBackdrop?.texture ?? this.bgHdrTexture },
         { texture: this.hdrTexture },
@@ -1747,13 +1783,15 @@ export class WebGpuOffscreenRenderer {
       ],
     };
     // Media is SDR. Keep it out of the foreground bloom and composite it after lighting.
-    let scenePass = mediaBackground
+    let scenePass = hasMedia
       ? encoder.beginRenderPass({ colorAttachments: [{
           view: this.hdrView, clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store',
         }] })
       : encoder.beginRenderPass(sceneDescriptor);
     const railRow = Math.max(0, Math.min(H, Math.ceil(waterfallBottom - 0.5)));
-    if (opticalBackdrop && mediaBackground) this.drawScore(scenePass, scoreBindGroup);
+    if (showScore && scoreBelowNotes && (hasMedia || !opticalBackdrop)) {
+      this.drawScore(scenePass, scoreBindGroup);
+    }
 
     if (noteInstanceCount > 0) {
       scenePass.setScissorRect(0, 0, W, railRow);
@@ -1764,11 +1802,41 @@ export class WebGpuOffscreenRenderer {
       scenePass.setScissorRect(0, 0, W, H);
     }
 
-    if (showScore && !opticalBackdrop) this.drawScore(scenePass, scoreBindGroup);
+    if (showScore && !scoreBelowNotes) {
+      if (blurNotesIntoScore) {
+        scenePass.end();
+        if (hasMedia) {
+          const scratch = this.getSceneScratchLayer();
+          encoder.copyTextureToTexture(
+            { texture: this.bgHdrTexture }, { texture: scratch.texture }, { width: W, height: H },
+          );
+          const mergePass = encoder.beginRenderPass({ colorAttachments: [{
+            view: scratch.view, loadOp: 'load', storeOp: 'store',
+          }] });
+          mergePass.setPipeline(this.layerCopyPipeline);
+          mergePass.setBindGroup(0, this.hdrCopyBindGroup);
+          mergePass.draw(3);
+          mergePass.end();
+          scoreBindGroup = this.blurScoreBackdrop(
+            encoder, scoreBlurSigma,
+            panelX - scoreBlurReach, panelY - scoreBlurReach, panelX + panelW + scoreBlurReach, panelY + panelH + scoreBlurReach,
+            scratch.scoreBlurBindGroupH,
+          );
+        } else {
+          scoreBindGroup = this.blurScoreBackdrop(
+            encoder, scoreBlurSigma,
+            panelX - scoreBlurReach, panelY - scoreBlurReach, panelX + panelW + scoreBlurReach, panelY + panelH + scoreBlurReach,
+            'hdr',
+          );
+        }
+        scenePass = encoder.beginRenderPass(sceneDescriptor);
+      }
+      this.drawScore(scenePass, scoreBindGroup);
+    }
 
     if (keyInstanceCount > 0) {
       const translucent = kbdOpacity < 1;
-      const mediaLayer = translucent && mediaBackground ? this.getSceneScratchLayer() : null;
+      const mediaLayer = translucent && hasMedia ? this.getSceneScratchLayer() : null;
       if (translucent) {
         // The notes and score are done sampling the background and scratch layer.
         scenePass.end();

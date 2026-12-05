@@ -81,7 +81,8 @@ export function StudioWorkbench({
       }
 
       if (e.code === 'Space') {
-        if (target?.closest('button')) return;
+        const button = target?.closest('button');
+        if (button?.matches(':focus-visible')) return;
         e.preventDefault();
         void togglePlay();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {

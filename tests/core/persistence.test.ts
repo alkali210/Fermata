@@ -310,7 +310,15 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     const legacyProject = parseProjectDocument(JSON.stringify({ schemaVersion: 1, title: 'Legacy' }));
     expect(legacyProject.timing).toEqual({ autoLeadIn: true, leadInSeconds: 2.0, tailSeconds: 2.0 });
     expect(legacyProject.visual.waterfall.noteStyle).toBe('flat');
+    expect(legacyProject.visual.score.layer).toBe('above-notes');
     expect(legacyProject.splitVoices).toBe(false);
+
+    const belowPreset = createDefaultVisualPreset();
+    belowPreset.score.layer = 'below-notes';
+    expect(parseVisualPreset(serializeVisualPreset(belowPreset)).score.layer).toBe('below-notes');
+    expect(() =>
+      parseVisualPreset(JSON.stringify({ schemaVersion: 1, score: { layer: 'behind' } })),
+    ).toThrow(/score\.layer/i);
 
     expect(() => parseProjectDocument('{not-json')).toThrow(/Invalid project JSON/i);
     expect(() =>

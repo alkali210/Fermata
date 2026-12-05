@@ -12,3 +12,8 @@ fn fsMain(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   // The key faces and shadows already occlude each other in this premultiplied layer.
   return textureLoad(keyboard, vec2i(pos.xy), 0) * sceneHeader.w;
 }
+
+@fragment
+fn fsCopy(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  return textureLoad(keyboard, vec2i(pos.xy), 0);
+}

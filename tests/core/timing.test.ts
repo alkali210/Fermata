@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createDefaultProjectDocument } from '@core/model/project';
-import { resolveStageLayout } from '@core/model/stageLayout';
+import { clampKeyboardOffsets, resolveStageLayout } from '@core/model/stageLayout';
 import { createTimelineIR } from '@core/model/timeline';
 import {
   compositionToTimelineMicros,
@@ -63,6 +63,31 @@ describe('Composition timing, auto lead-in, and outro tail', () => {
     expect(stage.keyboardLeft).toBe(0);
     expect(stage.keyboardWidth).toBe(1920);
     expect(stage.keyboardTop).toBe(918);
+  });
+
+  it('clamps stored keyboard offsets when width/padding tighten and ignores hidden keyboard height', () => {
+    const { visual } = createDefaultProjectDocument();
+    const { keyboard } = visual.layout;
+    keyboard.widthRatio = 0.7;
+    keyboard.offsetXPx = 576;
+    keyboard.widthRatio = 1;
+    clampKeyboardOffsets(visual.layout, 1920, 1080);
+    expect(keyboard.offsetXPx).toBe(0);
+
+    visual.layout.paddingPx = 48;
+    keyboard.offsetXPx = -48;
+    visual.layout.paddingPx = 0;
+    clampKeyboardOffsets(visual.layout, 1920, 1080);
+    expect(keyboard.offsetXPx).toBe(0);
+
+    keyboard.visible = false;
+    keyboard.offsetYPx = 1000;
+    keyboard.heightRatio = 0.25;
+    const hiddenHigh = resolveStageLayout(visual.layout, 1920, 1080);
+    keyboard.heightRatio = 0.08;
+    const hiddenLow = resolveStageLayout(visual.layout, 1920, 1080);
+    expect(hiddenHigh.maxOffsetYPx).toBe(1080);
+    expect(hiddenHigh.keyboardTop).toBe(hiddenLow.keyboardTop);
   });
 
   it('calculates autoLeadIn minus pickup time, supports manual lead-in, and adds tailSeconds', () => {

@@ -7,6 +7,7 @@ import {
   LIGHT_BAND_STYLES,
   SCHEMA_VERSION,
   SCORE_BACKPLATE_STYLES,
+  SCORE_LAYER_POSITIONS,
   WATERFALL_NOTE_GRADIENT_STYLES,
   WATERFALL_NOTE_STYLES,
   type AudioConfig,
@@ -332,6 +333,13 @@ function validateVisualPresetObject(parsed: Record<string, unknown>, pathPrefix:
               'marginPx',
               d.score.marginPx,
               (v, p) => expectNumber(v, p, { min: 0 }),
+              sp,
+            ),
+            layer: readOptionalField(
+              sObj,
+              'layer',
+              d.score.layer,
+              (v, p) => expectChoice(v, p, SCORE_LAYER_POSITIONS),
               sp,
             ),
             preferEncodedSystemBreaks: readOptionalField(
