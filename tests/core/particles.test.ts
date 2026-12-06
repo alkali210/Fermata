@@ -94,15 +94,15 @@ describe('seeded particles', () => {
     expect(evaluateDeterministicParticlesAt(timed.toReversed(), 1.4, 42, config)).toEqual(particles);
   });
 
-  it('keeps ribbon trails visible past their base lifetime and expires them at the style limit', () => {
+  it('dissipates fast aerodynamic ribbon trails cleanly at the style limit', () => {
     const config = {
       ...createDefaultVisualPreset().particles,
       style: 'ribbon' as const,
       lifeSeconds: [1, 1] as const,
     };
     const timed = [{ ...triggers[0]!, triggerSeed: 0, timeSec: 0 }];
-    expect(evaluateDeterministicParticlesAt(timed, 1.2, 42, config)[0]?.alpha).toBeGreaterThan(0);
-    expect(evaluateDeterministicParticlesAt(timed, 1.35, 42, config)).toEqual([]);
+    expect(evaluateDeterministicParticlesAt(timed, 0.5, 42, config)[0]?.alpha).toBeGreaterThan(0);
+    expect(evaluateDeterministicParticlesAt(timed, 0.66, 42, config)).toEqual([]);
   });
 
   it('keeps held fireflies within their own lifetime window without losing the last pulse', () => {

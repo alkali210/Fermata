@@ -173,6 +173,7 @@ export function StudioWorkbench({
         store.seekToMicros(3_500_000);
         await new Promise((r) => setTimeout(r, 150));
         store.updateProject((d) => {
+          d.visual.particles.style = 'ribbon';
           d.visual.waterfall.noteStyle = 'crystal';
         }, false);
         await new Promise((r) => setTimeout(r, 150));

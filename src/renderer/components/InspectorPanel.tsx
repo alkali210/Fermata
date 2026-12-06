@@ -1544,7 +1544,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }}
                 onChange={(style) => updateProject((d) => { d.visual.particles.style = style; })}
               />
-              {v.particles.style === 'stardust' && (
+              {(v.particles.style === 'stardust' || v.particles.style === 'ribbon') && (
                 <>
                   <SliderRow
                     label={t('Turbulence')}

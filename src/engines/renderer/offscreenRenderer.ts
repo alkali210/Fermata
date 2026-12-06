@@ -1661,6 +1661,87 @@ export class WebGpuOffscreenRenderer {
             packed.emitterCount * STARDUST_EMITTER_FLOATS * 4,
           );
         }
+
+        // Accompany fluid stardust with fast, graceful aerodynamic streamlines sharing the same curl field.
+        if (visual.particles.particlesPerTrigger > 0 && sources.length > 0) {
+          const companionConfig: ParticleSimConfig = {
+            ...visual.particles,
+            style: 'ribbon',
+            maxParticles: Math.min(MAX_PARTICLE_INSTANCES, 56),
+            particlesPerTrigger: Math.min(visual.particles.particlesPerTrigger, 16),
+            size: [visual.particles.size[0] * uiScale, visual.particles.size[1] * uiScale],
+            speed: [visual.particles.speed[0] * uiScale * 1.15, visual.particles.speed[1] * uiScale * 1.15],
+            gravity: visual.particles.gravity * uiScale,
+            logicalScale: uiScale,
+          };
+          const companionMaxLifeUs = Math.ceil(getParticleMaxLifeSeconds(companionConfig) * 1_000_000);
+          const companionLookback = perfMicros - companionMaxLifeUs;
+          const companionTriggers: TimedParticleTrigger[] = [];
+          const companionHoldStepUs = 85_000;
+          const companionStreamDensity = 0.34 * visual.particles.streamStrength;
+          for (let i = 0; i < sources.length; i++) {
+            const src = sources[i]!;
+            const startUs = Math.round(src.startSec * 1_000_000);
+            const endUs = Math.round(src.endSec * 1_000_000);
+            if (endUs < companionLookback || startUs > perfMicros) continue;
+            if (startUs >= companionLookback && startUs <= perfMicros) {
+              companionTriggers.push({
+                x: src.keyCenterX,
+                y: src.spawnY,
+                velocity: src.velocity,
+                colorIndex: 0,
+                timeSec: src.startSec,
+                triggerSeed: src.seed,
+                customColor: src.color,
+              });
+            }
+            if (companionStreamDensity <= 0) continue;
+            const firstHoldStep = Math.max(1, Math.ceil((companionLookback - startUs) / companionHoldStepUs));
+            for (
+              let stepUs = startUs + firstHoldStep * companionHoldStepUs;
+              stepUs <= perfMicros && stepUs < endUs;
+              stepUs += companionHoldStepUs
+            ) {
+              const jitterX = ((((src.seed ^ stepUs) & 0xff) / 255) - 0.5) * src.keyWidth * 0.7;
+              companionTriggers.push({
+                x: src.keyCenterX + jitterX,
+                y: src.spawnY,
+                velocity: Math.round(src.velocity * 0.82),
+                colorIndex: 0,
+                timeSec: stepUs / 1_000_000,
+                triggerSeed: (src.seed ^ stepUs) >>> 0,
+                densityScale: companionStreamDensity,
+                customColor: src.color,
+              });
+            }
+          }
+          if (companionTriggers.length > 0) {
+            const companionRibbons = evaluateDeterministicParticlesAt(
+              companionTriggers,
+              perfMicros / 1_000_000,
+              visual.particles.seed,
+              companionConfig,
+            );
+            const ribbonClip = { left: kbdLeft, top: waterfallTop, right: kbdRight, bottom: H };
+            for (const p of companionRibbons) {
+              if (particleCount === MAX_PARTICLE_INSTANCES) break;
+              if (!p.ribbon) continue;
+              const col = p.customColor ?? paletteLinear[p.colorIndex % paletteLinear.length]!;
+              particleCount = stageParticleRibbon(
+                this.particleStaging, particleCount, MAX_PARTICLE_INSTANCES, p, col, ribbonClip,
+              );
+            }
+            if (particleCount > 0) {
+              this.device.queue.writeBuffer(
+                this.particleStorageBuf,
+                0,
+                this.particleStaging.buffer,
+                0,
+                particleCount * PARTICLE_FLOATS_PER_INSTANCE * 4,
+              );
+            }
+          }
+        }
       } else {
         const triggers: TimedParticleTrigger[] = [];
         const sustainStepUs = 65_000;
@@ -1730,6 +1811,7 @@ export class WebGpuOffscreenRenderer {
           size: [visual.particles.size[0] * uiScale, visual.particles.size[1] * uiScale],
           speed: [visual.particles.speed[0] * uiScale, visual.particles.speed[1] * uiScale],
           gravity: visual.particles.gravity * uiScale,
+          logicalScale: uiScale,
         };
 
         const evaluatedParticles = evaluateDeterministicParticlesAt(
@@ -2022,7 +2104,8 @@ export class WebGpuOffscreenRenderer {
         scenePass.setPipeline(this.stardustPipeline);
         scenePass.setBindGroup(0, this.stardustBindGroup);
         scenePass.draw(6, stardustCount, 0, 0);
-      } else if (particleCount > 0) {
+      }
+      if (particleCount > 0) {
         scenePass.setPipeline(this.particlePipeline);
         scenePass.setBindGroup(0, this.particleBindGroup);
         scenePass.draw(6, particleCount, 0, 0);

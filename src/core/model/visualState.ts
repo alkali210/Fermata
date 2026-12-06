@@ -84,27 +84,208 @@ const PROFILES: readonly ParticleProfile[] = [
   { spread: 0.29, speed: [0.78, 1.18], life: 1, size: 1, sway: [0.02, 0.075], frequency: [2.2, 4.3], gravity: 1, attack: 0.032, emissive: 1.85 }, // Glint
   { spread: 0.29, speed: [0.16, 0.38], life: 1.2, size: 1.2, sway: [0.19, 0.36], frequency: [2.2, 4.3], gravity: 0.1, attack: 0.22, emissive: 1.15 }, // Mist
   { spread: 0.22, speed: [1.2, 1.65], life: 1.1, size: 1, sway: [0.02, 0.075], frequency: [2.2, 4.3], gravity: 1, attack: 0.032, emissive: 1.85 }, // Comet
-  { spread: 0.14, speed: [0.78, 1.18], life: 1.35, size: 0.82, sway: [0.13, 0.25], frequency: [3.6, 5.4], gravity: 1, attack: 0.09, emissive: 2.5 }, // Ribbon
+  { spread: 0.25, speed: [2.35, 3.65], life: 0.65, size: 1.42, sway: [0.06, 0.14], frequency: [2.4, 3.8], gravity: 1, attack: 0.018, emissive: 2.75 }, // Ribbon
   { spread: 0.39, speed: [0.8, 1.72], life: 0.9, size: 0.72, sway: [0.04, 0.15], frequency: [4.4, 7.5], gravity: 0.44, attack: 0.018, emissive: 2.35 }, // Cinder
   { spread: 0.26, speed: [0.24, 0.65], life: 1.42, size: 1.05, sway: [0.17, 0.40], frequency: [2.9, 5.4], gravity: 0.13, attack: 0.16, emissive: 2.1 }, // Firefly
   { spread: 0.14, speed: [0.45, 1.15], life: 1.65, size: 0.42, sway: [0.15, 0.32], frequency: [2.4, 4.2], gravity: 0.65, attack: 0.045, emissive: 1.9 }, // Stardust
 ];
 export const PARTICLE_FLOATS_PER_INSTANCE = 12;
-const RIBBON_STRIKE_CAP = 28;
-const RIBBON_HOLD_CAP = 8;
+const RIBBON_STRIKE_CAP = 72;
+const RIBBON_HOLD_CAP = 24;
 const RIBBON_SEGMENTS = 12;
+const RIBBON_STEP_DT = 0.02;
 
-interface ParticleRibbon {
+interface RibbonSample {
   x: number;
   y: number;
   vx: number;
   vy: number;
+}
+
+interface ParticleRibbon {
   age: number;
-  invDamping: number;
-  gravity: number;
-  swayAmplitude: number;
-  swayFrequency: number;
-  swayPhase: number;
+  phase: number;
+  points: readonly RibbonSample[];
+}
+
+function hashU32(x: number): number {
+  let h = x >>> 0;
+  h = (h ^ (h >>> 16)) >>> 0;
+  h = Math.imul(h, 0x7feb352d) >>> 0;
+  h = (h ^ (h >>> 15)) >>> 0;
+  h = Math.imul(h, 0x846ca68b) >>> 0;
+  h = (h ^ (h >>> 16)) >>> 0;
+  return h;
+}
+
+function cellHash(ix: number, iy: number, it: number, baseSeed: number): number {
+  const h = hashU32(
+    (Math.imul(ix | 0, 374761393) +
+      Math.imul(iy | 0, 668265263) +
+      Math.imul(it | 0, 2147483647) +
+      Math.imul(baseSeed >>> 0, 1597334677)) >>> 0,
+  );
+  return (h >>> 8) * (1 / 16777216) - 0.5;
+}
+
+function noiseGradSlice(px: number, py: number, slice: number, baseSeed: number): [number, number] {
+  const ix = Math.floor(px);
+  const iy = Math.floor(py);
+  const fx = px - ix;
+  const fy = py - iy;
+  const ux = fx * fx * fx * (fx * (fx * 6 - 15) + 10);
+  const uy = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
+  const dux = 30 * fx * fx * (fx * (fx - 2) + 1);
+  const duy = 30 * fy * fy * (fy * (fy - 2) + 1);
+
+  const a = cellHash(ix, iy, slice, baseSeed);
+  const b = cellHash(ix + 1, iy, slice, baseSeed);
+  const c = cellHash(ix, iy + 1, slice, baseSeed);
+  const d = cellHash(ix + 1, iy + 1, slice, baseSeed);
+
+  const k1 = b - a;
+  const k2 = c - a;
+  const k3 = a - b - c + d;
+  return [dux * (k1 + k3 * uy), duy * (k2 + k3 * ux)];
+}
+
+function noiseGrad2D(px: number, py: number, t: number, baseSeed: number): [number, number] {
+  const ti = Math.floor(t);
+  const ft = t - ti;
+  const wt = ft * ft * ft * (ft * (ft * 6 - 15) + 10);
+  const [g0x, g0y] = noiseGradSlice(px, py, ti, baseSeed);
+  const [g1x, g1y] = noiseGradSlice(px, py, ti + 1, baseSeed);
+  return [g0x + (g1x - g0x) * wt, g0y + (g1y - g0y) * wt];
+}
+
+// Divergence-free 2D curl velocity field matching stardust.wgsl in 1080p logical coordinates.
+function sampleCurlField(
+  posLogicalX: number,
+  posLogicalY: number,
+  simTime: number,
+  swirlScale: number,
+  baseSeed: number,
+): [number, number] {
+  const invPeriod = 1 / Math.max(36, 145 * swirlScale);
+  const [g1x, g1y] = noiseGrad2D(
+    posLogicalX * invPeriod,
+    posLogicalY * invPeriod + simTime * 0.28,
+    simTime * 0.38,
+    baseSeed,
+  );
+  const [g2x, g2y] = noiseGrad2D(
+    posLogicalX * invPeriod * 2.25 + simTime * 0.21 + 13.7,
+    posLogicalY * invPeriod * 2.25 + simTime * 0.42 - 7.3,
+    simTime * 0.62 + 11,
+    (baseSeed ^ 0x517cc1b7) >>> 0,
+  );
+  const gx = g1x + g2x * 0.48;
+  const gy = g1y + g2y * 0.48;
+  return [gy, -gx];
+}
+
+function integrateAerodynamicRibbon(
+  x0: number,
+  y0: number,
+  vx0: number,
+  vy0: number,
+  spawnTime: number,
+  age: number,
+  maxLife: number,
+  damping: number,
+  gravity: number,
+  turbulence: number,
+  swirlScale: number,
+  logicalScale: number,
+  baseSeed: number,
+): RibbonSample[] {
+  const span = Math.min(age, Math.min(0.32, maxLife * 0.44));
+  const oldestAge = Math.max(0, age - span);
+  const airDrag = damping > 1e-5 ? damping * 1.18 : 0;
+
+  if (airDrag <= 0 || age <= 1e-5) {
+    const samples: RibbonSample[] = [];
+    const dt = span / RIBBON_SEGMENTS;
+    for (let i = 0; i <= RIBBON_SEGMENTS; ++i) {
+      const t = oldestAge + i * dt;
+      samples.push({
+        x: x0 + vx0 * t,
+        y: y0 + vy0 * t + 0.5 * gravity * t * t,
+        vx: vx0,
+        vy: vy0 + gravity * t,
+      });
+    }
+    return samples;
+  }
+
+  const invScale = 1 / Math.max(0.001, logicalScale);
+  const windGain = 520 * Math.max(0, turbulence) * logicalScale;
+  const thermalLift = -165 * logicalScale;
+  const historyT: number[] = [0];
+  const history: RibbonSample[] = [{ x: x0, y: y0, vx: vx0, vy: vy0 }];
+
+  let x = x0;
+  let y = y0;
+  let vx = vx0;
+  let vy = vy0;
+  let t = 0;
+
+  const advance = (dt: number) => {
+    const curlRamp = smoothUnit(t / 0.05);
+    const [wx, wy] = sampleCurlField(x * invScale, y * invScale, spawnTime + t, swirlScale, baseSeed);
+    const ux = wx * windGain * curlRamp;
+    const uy = wy * windGain * curlRamp + thermalLift * curlRamp;
+    const vTargetX = ux;
+    const vTargetY = uy + gravity / airDrag;
+    const decay = Math.exp(-airDrag * dt);
+    const avgStep = -Math.expm1(-airDrag * dt) / airDrag;
+    x += vTargetX * dt + (vx - vTargetX) * avgStep;
+    y += vTargetY * dt + (vy - vTargetY) * avgStep;
+    vx = vTargetX + (vx - vTargetX) * decay;
+    vy = vTargetY + (vy - vTargetY) * decay;
+    t += dt;
+  };
+
+  const fullSteps = Math.min(80, Math.floor(age / RIBBON_STEP_DT));
+  for (let s = 0; s < fullSteps; ++s) {
+    advance(RIBBON_STEP_DT);
+    if (t >= oldestAge - RIBBON_STEP_DT * 1.5) {
+      historyT.push(t);
+      history.push({ x, y, vx, vy });
+    }
+  }
+  const remDt = age - t;
+  if (remDt > 1e-6) {
+    advance(remDt);
+    historyT.push(age);
+    history.push({ x, y, vx, vy });
+  }
+
+  const samples: RibbonSample[] = [];
+  const sampleDt = span / RIBBON_SEGMENTS;
+  let cursor = 0;
+  for (let i = 0; i <= RIBBON_SEGMENTS; ++i) {
+    if (i === RIBBON_SEGMENTS) {
+      samples.push({ x, y, vx, vy });
+      break;
+    }
+    const targetT = oldestAge + i * sampleDt;
+    while (cursor + 1 < historyT.length - 1 && historyT[cursor + 1]! < targetT) {
+      cursor += 1;
+    }
+    const t0 = historyT[cursor]!;
+    const t1 = historyT[cursor + 1] ?? t0;
+    const s0 = history[cursor]!;
+    const s1 = history[cursor + 1] ?? s0;
+    const f = t1 > t0 + 1e-7 ? Math.min(1, Math.max(0, (targetT - t0) / (t1 - t0))) : 0;
+    samples.push({
+      x: s0.x + (s1.x - s0.x) * f,
+      y: s0.y + (s1.y - s0.y) * f,
+      vx: s0.vx + (s1.vx - s0.vx) * f,
+      vy: s0.vy + (s1.vy - s0.vy) * f,
+    });
+  }
+  return samples;
 }
 
 function smoothUnit(t: number): number {
@@ -130,10 +311,12 @@ export interface ParticleSimConfig {
   gravity: number;
   /** Exponential drag coefficient per second. */
   damping: number;
-  /** Curl-noise turbulence strength for fluid stardust (0 = calm rise, 1 = silky folds). */
+  /** Curl-noise turbulence strength for fluid stardust & streamlines (0 = calm rise, 1 = silky folds). */
   turbulence?: number;
-  /** Spatial scale multiplier for curl-noise vortices in fluid stardust. */
+  /** Spatial scale multiplier for curl-noise vortices in fluid stardust & streamlines. */
   swirlScale?: number;
+  /** Internal canvas-to-1080p scale factor so curl fields remain resolution-independent. */
+  logicalScale?: number;
 }
 
 export interface ParticleSystemState {
@@ -225,42 +408,64 @@ export function stageParticleRibbon(
   clip?: { left: number; top: number; right: number; bottom: number },
 ): number {
   const path = particle.ribbon;
-  if (!path || path.age <= 0 || particle.alpha <= 0 || instanceCount >= maxInstances) return instanceCount;
-  const span = Math.min(path.age, Math.min(0.58, particle.maxLife * 0.48));
-  const dt = span / RIBBON_SEGMENTS;
+  if (!path || path.age <= 0 || particle.alpha <= 0 || path.points.length < 2 || instanceCount >= maxInstances) {
+    return instanceCount;
+  }
   const radius = particle.size;
-  const energyScale = particle.alpha * (particle.emissive ?? 1) * 0.34;
-  const oldestAge = path.age - span;
-  const d = path.invDamping;
+  const energyScale = particle.alpha * (particle.emissive ?? 1) * 0.68;
+  const segments = path.points.length - 1;
+  let arcLength = 0;
+  for (let i = 1; i <= segments; ++i) {
+    const a = path.points[i - 1]!;
+    const b = path.points[i]!;
+    arcLength += Math.hypot(b.x - a.x, b.y - a.y);
+  }
+  const maxAspectWidth = arcLength * 0.072;
   let lastX = 0;
   let lastY = 0;
   let lastSideX = 0;
   let lastSideY = 0;
   let lastEnergy = 0;
-  for (let i = 0; i <= RIBBON_SEGMENTS; ++i) {
-    const age = oldestAge + i * dt;
-    const drag = d ? Math.exp(-age / d) : 1;
-    const travel = d ? -Math.expm1(-age / d) * d : age;
-    const drop = d ? path.gravity * d * (age - travel) : 0.5 * path.gravity * age * age;
-    const x = path.x + path.vx * travel +
-      ribbonSway(age, path.swayAmplitude, path.swayFrequency, path.swayPhase);
-    const y = path.y + path.vy * travel + drop;
-    const vx = path.vx * drag + ribbonSwayVelocity(age, path.swayAmplitude, path.swayFrequency, path.swayPhase);
-    const vy = path.vy * drag + path.gravity * travel;
-    const speed = Math.hypot(vx, vy);
-    const along = i / RIBBON_SEGMENTS;
-    const taper = smoothUnit(along / 0.55);
-    const tip = smoothUnit((1 - along) / 0.16);
-    const width = Math.min(radius * 1.65, span * speed * 0.18) * Math.sqrt(taper) * (0.28 + 0.72 * tip);
-    const sideX = speed > 0 ? -vy / speed * width : 0;
-    const sideY = speed > 0 ? vx / speed * width : 0;
-    const shimmer = 0.86 + 0.14 * Math.cos(age * 27 + path.swayPhase);
-    const energy = Math.round(4095 * Math.min(1, energyScale * taper * tip * shimmer));
-    if (i > 0 && (lastEnergy || energy) && (x !== lastX || y !== lastY) && (!clip || !(
-      Math.max(lastX + Math.abs(lastSideX), x + Math.abs(sideX)) <= clip.left ||
-      Math.min(lastX - Math.abs(lastSideX), x - Math.abs(sideX)) >= clip.right ||
-      Math.max(lastY + Math.abs(lastSideY), y + Math.abs(sideY)) <= clip.top ||
-      Math.min(lastY - Math.abs(lastSideY), y - Math.abs(sideY)) >= clip.bottom
+  for (let i = 0; i <= segments; ++i) {
+    const pt = path.points[i]!;
+    const prev = path.points[Math.max(0, i - 1)]!;
+    const next = path.points[Math.min(segments, i + 1)]!;
+    let tx = next.x - prev.x;
+    let ty = next.y - prev.y;
+    let tLen = Math.hypot(tx, ty);
+    if (tLen <= 1e-5) {
+      tx = pt.vx;
+      ty = pt.vy;
+      tLen = Math.hypot(tx, ty);
+    }
+    const speed = Math.hypot(pt.vx, pt.vy);
+    const along = i / segments;
+    // Double-tapered aerodynamic spindle: thickest and brightest in the mid-belly (~0.54),
+    // pinching to a razor-sharp leading needle and a long, dramatically fading trailing wake.
+    const peak = 0.54;
+    let widthEnv: number;
+    let energyEnv: number;
+    if (along <= peak) {
+      const u = along / peak;
+      widthEnv = Math.pow(u, 1.15);
+      energyEnv = Math.pow(u, 2.15);
+    } else {
+      const v = (1 - along) / (1 - peak);
+      widthEnv = Math.pow(v, 1.25);
+      energyEnv = Math.pow(v, 1.65);
+    }
+    const speedFactor = Math.min(1, speed / Math.max(1, radius * 16));
+    const rawWidth = radius * (0.10 + 1.22 * widthEnv) * (0.72 + 0.28 * speedFactor);
+    const width = Math.min(rawWidth, maxAspectWidth * (0.12 + 0.88 * widthEnv));
+    const sideX = tLen > 1e-5 ? (-ty / tLen) * width : 0;
+    const sideY = tLen > 1e-5 ? (tx / tLen) * width : 0;
+    const shimmer = 0.90 + 0.10 * Math.cos(path.age * 22 + path.phase + along * 4.5);
+    const energy = Math.round(4095 * Math.min(1, energyScale * energyEnv * shimmer));
+    if (i > 0 && (lastEnergy || energy) && (pt.x !== lastX || pt.y !== lastY) && (!clip || !(
+      Math.max(lastX + Math.abs(lastSideX), pt.x + Math.abs(sideX)) <= clip.left ||
+      Math.min(lastX - Math.abs(lastSideX), pt.x - Math.abs(sideX)) >= clip.right ||
+      Math.max(lastY + Math.abs(lastSideY), pt.y + Math.abs(sideY)) <= clip.top ||
+      Math.min(lastY - Math.abs(lastSideY), pt.y - Math.abs(sideY)) >= clip.bottom
     ))) {
       const o = instanceCount++ * PARTICLE_FLOATS_PER_INSTANCE;
       staging[o] = lastX;
@@ -271,14 +476,14 @@ export function stageParticleRibbon(
       staging[o + 5] = color[1];
       staging[o + 6] = color[2];
       staging[o + 7] = -(1 + lastEnergy * 4096 + energy);
-      staging[o + 8] = x;
-      staging[o + 9] = y;
+      staging[o + 8] = pt.x;
+      staging[o + 9] = pt.y;
       staging[o + 10] = sideX;
       staging[o + 11] = sideY;
       if (instanceCount >= maxInstances) break;
     }
-    lastX = x;
-    lastY = y;
+    lastX = pt.x;
+    lastY = pt.y;
     lastSideX = sideX;
     lastSideY = sideY;
     lastEnergy = energy;
@@ -342,9 +547,12 @@ export function evaluateDeterministicParticlesAt(
       const remaining = held ? RIBBON_HOLD_CAP - ribbonHolds : RIBBON_STRIKE_CAP - ribbonStrikes;
       if (remaining <= 0 || config.particlesPerTrigger <= 0 || density <= 0) continue;
       // Held ticks are much more frequent than onsets. Take a seeded subset,
-      // proportional to stream strength, rather than growing a wall of ribbons.
-      if (held && (seedForStrike & 0xffff) / 65536 >= density * (0.13 + velocityScale * 0.23)) continue;
-      count = Math.min(remaining, capacity - particles.length, held ? 1 : velocityScale > 0.8 && count >= 12 ? 2 : 1);
+      // proportional to stream strength, rather than growing a wall of streamlines.
+      if (held && (seedForStrike & 0xffff) / 65536 >= density * (0.24 + velocityScale * 0.34)) continue;
+      const strikeWanted = config.particlesPerTrigger <= 1
+        ? 1
+        : Math.max(1, Math.min(4, Math.round((0.7 + count * 0.13) * (0.65 + 0.55 * velocityScale))));
+      count = Math.min(remaining, capacity - particles.length, held ? 1 : strikeWanted);
     }
     if (count === 0) continue;
 
@@ -352,6 +560,9 @@ export function evaluateDeterministicParticlesAt(
     const drag = invDamping ? Math.exp(-damping * age) : 1;
     const travel = invDamping ? -Math.expm1(-damping * age) * invDamping : age;
     const impact = 0.46 + 0.54 * Math.pow(velocityScale, 1.25);
+    const logicalScale = Math.max(0.001, config.logicalScale ?? 1);
+    const turbulence = config.turbulence ?? 1;
+    const swirlScale = config.swirlScale ?? 1;
 
     for (let i = 0; i < count; i++) {
       const styleRoll = rng.nextFloat();
@@ -376,17 +587,49 @@ export function evaluateDeterministicParticlesAt(
       const vx0 = Math.cos(angle) * speed;
       const vy0 = Math.sin(angle) * speed;
       const lift = gravity * profile.gravity;
-      const y = trigger.y + vy0 * travel +
-        (invDamping ? lift * invDamping * (age - travel) : 0.5 * lift * age * age);
-      const vy = vy0 * drag + lift * travel;
-      const x = trigger.x + vx0 * travel + ribbonSway(age, swayAmp, swayFreq, swayPhase);
-      const vx = vx0 * drag + ribbonSwayVelocity(age, swayAmp, swayFreq, swayPhase);
+      let x: number;
+      let y: number;
+      let vx: number;
+      let vy: number;
+      let ribbonData: ParticleRibbon | undefined;
+      if (style === 5) {
+        const startOffsetX = i === 0 ? 0 : (rng.nextFloat() - 0.5) * 14 * logicalScale;
+        const points = integrateAerodynamicRibbon(
+          trigger.x + startOffsetX,
+          trigger.y,
+          vx0,
+          vy0,
+          trigger.timeSec,
+          age,
+          maxLife,
+          damping,
+          lift,
+          turbulence,
+          swirlScale,
+          logicalScale,
+          seed,
+        );
+        const head = points[points.length - 1]!;
+        x = head.x;
+        y = head.y;
+        vx = head.vx;
+        vy = head.vy;
+        ribbonData = { age, phase: swayPhase, points };
+      } else {
+        y = trigger.y + vy0 * travel +
+          (invDamping ? lift * invDamping * (age - travel) : 0.5 * lift * age * age);
+        vy = vy0 * drag + lift * travel;
+        x = trigger.x + vx0 * travel + ribbonSway(age, swayAmp, swayFreq, swayPhase);
+        vx = vx0 * drag + ribbonSwayVelocity(age, swayAmp, swayFreq, swayPhase);
+      }
 
       const life = maxLife - age;
       const progress = age / maxLife;
       const envelope = style === 0
         ? smoothUnit((1 - progress) / 0.82) * Math.exp(-progress * 2.2)
-        : smoothUnit((1 - progress) / (style === 5 ? 0.58 : 0.75));
+        : style === 5
+          ? Math.pow(Math.max(0, 1 - progress), 1.6)
+          : smoothUnit((1 - progress) / 0.75);
       const attack = smoothUnit(age / Math.min(maxLife * 0.35, profile.attack));
       let twinkle = 1;
       if (style === 1 || style === 2) {
@@ -416,10 +659,7 @@ export function evaluateDeterministicParticlesAt(
         style,
         twinkle,
         ...(trigger.customColor ? { customColor: trigger.customColor } : {}),
-        ...(style === 5 ? { ribbon: {
-          x: trigger.x, y: trigger.y, vx: vx0, vy: vy0, age, invDamping, gravity: lift,
-          swayAmplitude: swayAmp, swayFrequency: swayFreq, swayPhase,
-        } } : {}),
+        ...(ribbonData ? { ribbon: ribbonData } : {}),
       });
     }
   }

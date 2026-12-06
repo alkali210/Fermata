@@ -61,10 +61,10 @@ export function packStardustEmitters(
     const velocityGain = 0.32 + 0.68 * Math.pow(velocityNorm, 1.25);
 
     const onsetAlive = nowSec - note.startSec < maxLifeSec + STARDUST_ONSET_BURST_SECONDS;
-    const rawOnsetCount = onsetAlive ? Math.round(densityBase * 28 * velocityGain) : 0;
+    const rawOnsetCount = onsetAlive ? Math.round(densityBase * 30 * velocityGain) : 0;
 
     const noteDuration = Math.max(0, note.endSec - note.startSec);
-    const holdRate = streamStrength > 0 ? densityBase * 45 * streamStrength * velocityGain : 0;
+    const holdRate = streamStrength > 0 ? densityBase * 48 * streamStrength * velocityGain : 0;
     const holdSpacingSec = holdRate > 1e-4 ? 1 / holdRate : 0;
 
     let kStart = 0;

@@ -93,11 +93,16 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
   let x = in.localUv.x;
   let y = in.localUv.y;
   if (kind == 5u) {
-    let filament = exp(-y * y * 22.0);
-    let aura = exp(-y * y * 3.1);
-    let edge = 1.0 - smoothstep(0.63, 1.0, abs(y));
-    // Shape is carried by alpha once; the concentrated HDR filament keeps its hue.
-    return vec4f(tint * (0.8 + 2.2 * filament), opacity * (0.56 * filament + 0.44 * aura) * edge);
+    let core = exp(-y * y * 16.0);
+    let mid = exp(-y * y * 4.4);
+    let aura = exp(-y * y * 1.45);
+    let edge = 1.0 - smoothstep(0.65, 1.0, abs(y));
+    // Energy peaks in the mid-belly and falls off strongly toward both tapered ends.
+    let bellyHeat = smoothstep(0.36, 0.92, opacity);
+    let hotTint = mix(tint, vec3f(1.0), core * (0.20 + 0.52 * bellyHeat));
+    let profile = (core * 0.54 + mid * 0.30 + aura * 0.16) * edge;
+    let gain = 1.05 + 2.35 * core * (0.55 + 0.65 * bellyHeat) + 0.55 * mid * bellyHeat;
+    return vec4f(hotTint * gain, opacity * profile);
   }
 
   if (kind == 0u || kind == 4u) {
