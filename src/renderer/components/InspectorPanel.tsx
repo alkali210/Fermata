@@ -1884,7 +1884,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 label={t('Radius')}
                 value={v.bloom.radiusPx}
                 min={2}
-                max={32}
+                max={48}
                 step={1}
                 suffix=" px"
                 onChange={(val) =>

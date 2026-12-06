@@ -355,7 +355,7 @@ export function createDefaultVisualPreset(): VisualPreset {
       turbulence: 1,
       swirlScale: 1,
     },
-    bloom: { enabled: true, threshold: 0.95, intensity: 0.36, radiusPx: 7 },
+    bloom: { enabled: true, threshold: 0.95, intensity: 0.36, radiusPx: 12 },
   };
 }
 

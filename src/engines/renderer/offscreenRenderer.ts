@@ -44,6 +44,8 @@ const MAX_PARTICLE_INSTANCES = 4096;
 const BEAM_SAMPLE_COUNT = 256; // Matches beamLight.wgsl.
 const BEAM_HEADER_FLOATS = 16;
 const BEAM_FALLOFF_EDGE = Math.exp(-4.5);
+const BLOOM_MIP_COUNT = 6; // 1/2 .. 1/64 viewport pyramid for wide, velvety HDR halos
+const BLOOM_PASS_COUNT = BLOOM_MIP_COUNT * 2; // bright + (N-1) down + (N-1) up + composite
 
 const BLACK_KEY_SEMITONES = new Set([1, 3, 6, 8, 10]);
 const CONTACT_PULSE_MICROS = 280_000;
@@ -376,7 +378,7 @@ export class WebGpuOffscreenRenderer {
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
-    this.bloomUniformBufs = Array.from({ length: 8 }, () =>
+    this.bloomUniformBufs = Array.from({ length: BLOOM_PASS_COUNT }, () =>
       this.device.createBuffer({
         size: 32,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -666,7 +668,7 @@ export class WebGpuOffscreenRenderer {
 
     this.bloomTextures = [];
     this.bloomViews = [];
-    for (let level = 1; level <= 4; level++) {
+    for (let level = 1; level <= BLOOM_MIP_COUNT; level++) {
       const w = Math.max(1, Math.floor(width / (1 << level)));
       const h = Math.max(1, Math.floor(height / (1 << level)));
       const tex = this.device.createTexture({
@@ -678,6 +680,7 @@ export class WebGpuOffscreenRenderer {
       this.bloomViews.push(tex.createView());
     }
 
+    const compositeIdx = BLOOM_PASS_COUNT - 1;
     const makeBloomBg = (bufIdx: number, mainView: GPUTextureView, bloomView: GPUTextureView) =>
       this.device.createBindGroup({
         layout: this.bloomBindGroupLayout,
@@ -686,20 +689,22 @@ export class WebGpuOffscreenRenderer {
           { binding: 1, resource: this.linearSampler },
           { binding: 2, resource: mainView },
           { binding: 3, resource: bloomView },
-          { binding: 4, resource: (bufIdx === 0 || bufIdx === 7) ? this.bgHdrView : this.dummyFloatView },
+          { binding: 4, resource: (bufIdx === 0 || bufIdx === compositeIdx) ? this.bgHdrView : this.dummyFloatView },
         ],
       });
 
-    this.bloomBindGroups = [
-      makeBloomBg(0, this.hdrView, this.dummyFloatView),
-      makeBloomBg(1, this.bloomViews[0]!, this.dummyFloatView),
-      makeBloomBg(2, this.bloomViews[1]!, this.dummyFloatView),
-      makeBloomBg(3, this.bloomViews[2]!, this.dummyFloatView),
-      makeBloomBg(4, this.bloomViews[3]!, this.dummyFloatView),
-      makeBloomBg(5, this.bloomViews[2]!, this.dummyFloatView),
-      makeBloomBg(6, this.bloomViews[1]!, this.dummyFloatView),
-      makeBloomBg(7, this.hdrView, this.bloomViews[0]!),
-    ];
+    this.bloomBindGroups = [makeBloomBg(0, this.hdrView, this.dummyFloatView)];
+    // Downsamples: 0 -> 1, 1 -> 2, ..., (N-2) -> (N-1)
+    for (let i = 0; i < BLOOM_MIP_COUNT - 1; i++) {
+      this.bloomBindGroups.push(makeBloomBg(1 + i, this.bloomViews[i]!, this.dummyFloatView));
+    }
+    // Upsamples: (N-1) -> (N-2), ..., 1 -> 0
+    for (let step = 0; step < BLOOM_MIP_COUNT - 1; step++) {
+      const srcMip = BLOOM_MIP_COUNT - 1 - step;
+      this.bloomBindGroups.push(makeBloomBg(BLOOM_MIP_COUNT + step, this.bloomViews[srcMip]!, this.dummyFloatView));
+    }
+    // Composite: hdrView + bloomViews[0]
+    this.bloomBindGroups.push(makeBloomBg(compositeIdx, this.hdrView, this.bloomViews[0]!));
   }
 
   private createGlassBackdropBindGroup(view: GPUTextureView): GPUBindGroup {
@@ -1957,24 +1962,35 @@ export class WebGpuOffscreenRenderer {
       this.device.queue.writeBuffer(this.hitLineUniformBuf, 0, this.hitUniformData);
     }
 
-    // 8. Bloom pass uniforms
-    const writeBloomBuf = (idx: number, tw: number, th: number) => {
+    // 8. Bloom pass uniforms (6-level Jimenez dual-filter pyramid with energy-balanced wide scatter)
+    const radiusNorm = Math.min(1, Math.max(0, (visual.bloom.radiusPx - 2) / 46));
+    const filterRadius = 0.78 + Math.pow(radiusNorm, 0.75) * 1.32; // 0.78 .. 2.10
+    const scatter = 0.54 + Math.pow(radiusNorm, 0.68) * 0.40;      // 0.54 .. 0.94
+    const pyramidSum = (1 - Math.pow(scatter, BLOOM_MIP_COUNT)) / Math.max(0.001, 1 - scatter);
+    const compositeBloomGain = visual.bloom.enabled
+      ? visual.bloom.intensity * (2.35 / Math.pow(pyramidSum, 0.78))
+      : 0;
+
+    const writeBloomBuf = (idx: number, tw: number, th: number, karisPass = 0) => {
       this.bloomUniformData[0] = 1 / Math.max(1, tw);
       this.bloomUniformData[1] = 1 / Math.max(1, th);
       this.bloomUniformData[2] = visual.bloom.threshold;
-      this.bloomUniformData[3] = visual.bloom.enabled ? visual.bloom.intensity : 0;
-      this.bloomUniformData[4] = Math.min(2.0, Math.max(0.0, visual.bloom.radiusPx / 8.0));
+      this.bloomUniformData[3] = compositeBloomGain;
+      this.bloomUniformData[4] = filterRadius;
       this.bloomUniformData[5] = Number(hasMedia);
+      this.bloomUniformData[6] = scatter;
+      this.bloomUniformData[7] = karisPass;
       this.device.queue.writeBuffer(this.bloomUniformBufs[idx]!, 0, this.bloomUniformData);
     };
-    writeBloomBuf(0, W, H);
-    writeBloomBuf(1, this.bloomTextures[0]!.width, this.bloomTextures[0]!.height);
-    writeBloomBuf(2, this.bloomTextures[1]!.width, this.bloomTextures[1]!.height);
-    writeBloomBuf(3, this.bloomTextures[2]!.width, this.bloomTextures[2]!.height);
-    writeBloomBuf(4, this.bloomTextures[3]!.width, this.bloomTextures[3]!.height);
-    writeBloomBuf(5, this.bloomTextures[2]!.width, this.bloomTextures[2]!.height);
-    writeBloomBuf(6, this.bloomTextures[1]!.width, this.bloomTextures[1]!.height);
-    writeBloomBuf(7, W, H);
+    writeBloomBuf(0, W, H, 0);
+    for (let i = 0; i < BLOOM_MIP_COUNT - 1; i++) {
+      writeBloomBuf(1 + i, this.bloomTextures[i]!.width, this.bloomTextures[i]!.height, i === 0 ? 1 : 0);
+    }
+    for (let step = 0; step < BLOOM_MIP_COUNT - 1; step++) {
+      const srcMip = BLOOM_MIP_COUNT - 1 - step;
+      writeBloomBuf(BLOOM_MIP_COUNT + step, this.bloomTextures[srcMip]!.width, this.bloomTextures[srcMip]!.height, 0);
+    }
+    writeBloomBuf(BLOOM_PASS_COUNT - 1, W, H, 0);
 
     // 9. Encode GPU command buffer
     const encoder = this.device.createCommandEncoder();
@@ -2176,7 +2192,7 @@ export class WebGpuOffscreenRenderer {
       bpPass.draw(3);
       bpPass.end();
 
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < BLOOM_MIP_COUNT - 1; i++) {
         const dPass = encoder.beginRenderPass({
           colorAttachments: [
             {
@@ -2188,23 +2204,24 @@ export class WebGpuOffscreenRenderer {
           ],
         });
         dPass.setPipeline(this.downsamplePipeline);
-        dPass.setBindGroup(0, this.bloomBindGroups[i + 1]!);
+        dPass.setBindGroup(0, this.bloomBindGroups[1 + i]!);
         dPass.draw(3);
         dPass.end();
       }
 
-      for (let i = 2; i >= 0; i--) {
+      for (let step = 0; step < BLOOM_MIP_COUNT - 1; step++) {
+        const dstMip = BLOOM_MIP_COUNT - 2 - step;
         const uPass = encoder.beginRenderPass({
           colorAttachments: [
             {
-              view: this.bloomViews[i]!,
+              view: this.bloomViews[dstMip]!,
               loadOp: 'load',
               storeOp: 'store',
             },
           ],
         });
         uPass.setPipeline(this.upsamplePipeline);
-        uPass.setBindGroup(0, this.bloomBindGroups[4 + (2 - i)]!);
+        uPass.setBindGroup(0, this.bloomBindGroups[BLOOM_MIP_COUNT + step]!);
         uPass.draw(3);
         uPass.end();
       }
@@ -2222,7 +2239,7 @@ export class WebGpuOffscreenRenderer {
       ],
     });
     compPass.setPipeline(this.compositePipeline);
-    compPass.setBindGroup(0, this.bloomBindGroups[7]!);
+    compPass.setBindGroup(0, this.bloomBindGroups[BLOOM_PASS_COUNT - 1]!);
     compPass.draw(3);
     compPass.end();
 
