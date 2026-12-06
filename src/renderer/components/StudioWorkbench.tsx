@@ -169,17 +169,21 @@ export function StudioWorkbench({
         store.updateProject((d) => {
           d.visual.particles.style = 'stardust';
           d.visual.waterfall.noteStyle = 'glass-capsule';
+          d.visual.waterfall.stageColor.mode = 'stage-gradient';
         }, false);
         store.seekToMicros(3_500_000);
         await new Promise((r) => setTimeout(r, 150));
         store.updateProject((d) => {
           d.visual.particles.style = 'ribbon';
           d.visual.waterfall.noteStyle = 'crystal';
+          d.visual.waterfall.stageColor.preset = 'sapphire-ruby';
+          d.visual.waterfall.stageColor.angleDegrees = 35;
         }, false);
         await new Promise((r) => setTimeout(r, 150));
         store.updateProject((d) => {
           d.visual.particles.style = 'mixed';
           d.visual.waterfall.noteStyle = 'flat';
+          d.visual.waterfall.stageColor.mode = 'tracks';
         }, false);
         store.seekToMicros(500_000);
         await new Promise((r) => setTimeout(r, 150));

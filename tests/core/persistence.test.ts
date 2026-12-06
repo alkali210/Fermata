@@ -435,8 +435,38 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     [{ particles: { streamStrength: 2.1 } }, 'streamStrength'],
     [{ particles: { turbulence: 3.5 } }, 'turbulence'],
     [{ particles: { swirlScale: 0.1 } }, 'swirlScale'],
+    [{ waterfall: { stageColor: { mode: 'invalid' } } }, 'stageColor.mode'],
+    [{ waterfall: { stageColor: { preset: 'invalid' } } }, 'stageColor.preset'],
+    [{ waterfall: { stageColor: { angleDegrees: 400 } } }, 'stageColor.angleDegrees'],
+    [{ waterfall: { stageColor: { stops: ['#112233'] } } }, 'stageColor.stops'],
+    [{ waterfall: { stageColor: { stops: ['#112233', 'not-hex'] } } }, 'stageColor.stops[1]'],
   ])('rejects invalid effects settings (%j)', (visual, field) => {
     expect(() => parseVisualPreset(JSON.stringify({ schemaVersion: 1, ...visual }))).toThrow(field);
+  });
+
+  it('round-trips stageColor settings and hydrates older presets cleanly', () => {
+    const legacy = parseVisualPreset(JSON.stringify({ schemaVersion: 1, name: 'Legacy' }));
+    expect(legacy.waterfall.stageColor.mode).toBe('tracks');
+    expect(legacy.waterfall.stageColor.stops).toHaveLength(3);
+
+    const custom = parseVisualPreset(JSON.stringify({
+      schemaVersion: 1,
+      name: 'Spatial',
+      waterfall: {
+        stageColor: {
+          mode: 'stage-gradient',
+          preset: 'custom',
+          angleDegrees: 266,
+          stops: ['#2786D1', '#FFAB1A', '#9B4DFF', '#FF5D73'],
+        },
+      },
+    }));
+    expect(custom.waterfall.stageColor).toEqual({
+      mode: 'stage-gradient',
+      preset: 'custom',
+      angleDegrees: 266,
+      stops: ['#2786D1', '#FFAB1A', '#9B4DFF', '#FF5D73'],
+    });
   });
 
   it('derives default export filenames from the imported score filename and preserves Unicode', () => {

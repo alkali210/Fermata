@@ -10,17 +10,33 @@ import {
   type NoteGradientConfig,
   type WaterfallNoteGradientStyle,
 } from './noteGradient';
+import {
+  createDefaultStageColorConfig,
+  STAGE_COLOR_MODES,
+  STAGE_GRADIENT_PALETTES,
+  STAGE_GRADIENT_PRESETS,
+  type StageColorConfig,
+  type StageColorMode,
+  type StageGradientPreset,
+} from './stageColor';
 import { getVoiceTrackLayout, type TimelineIR, type TrackInfo } from './timeline';
 import type { ParticleSimConfig } from './visualState';
 
 export {
   createCustomGradientFromTrack,
+  createDefaultStageColorConfig,
   getNoteGradientColors,
   NOTE_GRADIENT_PALETTES,
   resolveTrackNoteGradient,
+  STAGE_COLOR_MODES,
+  STAGE_GRADIENT_PALETTES,
+  STAGE_GRADIENT_PRESETS,
   WATERFALL_NOTE_GRADIENT_STYLES,
   type NoteGradientColors,
   type NoteGradientConfig,
+  type StageColorConfig,
+  type StageColorMode,
+  type StageGradientPreset,
   type WaterfallNoteGradientStyle,
 };
 
@@ -111,6 +127,7 @@ export interface WaterfallVisualConfig {
   noteOpacity: number;
   noteStyle: WaterfallNoteStyle;
   noteGradient: NoteGradientConfig;
+  stageColor: StageColorConfig;
   emissiveIntensity: number;
   velocityResponsive: boolean;
   hitPulseIntensity: number;
@@ -292,6 +309,7 @@ export function createDefaultVisualPreset(): VisualPreset {
       noteOpacity: 1,
       noteStyle: 'flat',
       noteGradient: { style: 'track', ...NOTE_GRADIENT_PALETTES.ocean },
+      stageColor: createDefaultStageColorConfig(),
       emissiveIntensity: 0.7,
       velocityResponsive: true,
       hitPulseIntensity: 1,

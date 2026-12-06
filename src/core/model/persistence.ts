@@ -8,6 +8,8 @@ import {
   SCHEMA_VERSION,
   SCORE_BACKPLATE_STYLES,
   SCORE_LAYER_POSITIONS,
+  STAGE_COLOR_MODES,
+  STAGE_GRADIENT_PRESETS,
   WATERFALL_NOTE_GRADIENT_STYLES,
   WATERFALL_NOTE_STYLES,
   type AudioConfig,
@@ -16,6 +18,7 @@ import {
   type LayoutConfig,
   type NoteGradientConfig,
   type ProjectDocument,
+  type StageColorConfig,
   type VisualPreset,
 } from './project';
 import { asCompositionMicros } from '../time/clock';
@@ -548,6 +551,9 @@ function validateVisualPresetObject(parsed: Record<string, unknown>, pathPrefix:
                     : 'solid',
                 }
               : validateNoteGradient(wObj['noteGradient'], d.waterfall.noteGradient, `${wp}.noteGradient`),
+            stageColor: wObj['stageColor'] === undefined
+              ? { ...d.waterfall.stageColor, stops: [...d.waterfall.stageColor.stops] }
+              : validateStageColor(wObj['stageColor'], d.waterfall.stageColor, `${wp}.stageColor`),
             emissiveIntensity: readOptionalField(
               wObj,
               'emissiveIntensity',
@@ -729,6 +735,32 @@ function validateNoteGradient(raw: unknown, fallback: NoteGradientConfig, path: 
     ),
     topColorHex: readOptionalField(gradient, 'topColorHex', fallback.topColorHex, expectRgbHex, path),
     bottomColorHex: readOptionalField(gradient, 'bottomColorHex', fallback.bottomColorHex, expectRgbHex, path),
+  };
+}
+
+function validateStageColor(raw: unknown, fallback: StageColorConfig, path: string): StageColorConfig {
+  const obj = assertObject(raw, path);
+  const rawStops = obj['stops'];
+  let stops: string[];
+  if (rawStops === undefined) {
+    stops = [...fallback.stops];
+  } else {
+    if (!Array.isArray(rawStops) || rawStops.length < 2 || rawStops.length > 4) {
+      throw new Error(`Invalid field "${path}.stops": expected array of 2 to 4 colors`);
+    }
+    stops = rawStops.map((item, i) => expectRgbHex(item, `${path}.stops[${i}]`));
+  }
+  return {
+    mode: readOptionalField(obj, 'mode', fallback.mode, (v, p) => expectChoice(v, p, STAGE_COLOR_MODES), path),
+    preset: readOptionalField(obj, 'preset', fallback.preset, (v, p) => expectChoice(v, p, STAGE_GRADIENT_PRESETS), path),
+    angleDegrees: readOptionalField(
+      obj,
+      'angleDegrees',
+      fallback.angleDegrees,
+      (v, p) => expectNumber(v, p, { min: 0, max: 360 }),
+      path,
+    ),
+    stops,
   };
 }
 

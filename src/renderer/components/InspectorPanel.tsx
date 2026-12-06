@@ -5,10 +5,12 @@ import {
   Film,
   Layers,
   Music2,
+  Plus,
   Sparkles,
   Volume2,
   VolumeX,
   Waves,
+  X,
 } from 'lucide-react';
 import { buildDefaultExportFileName } from '@core/model/filename';
 import {
@@ -22,10 +24,15 @@ import {
   resolveTrackNoteGradient,
   SCORE_BACKPLATE_STYLES,
   SCORE_LAYER_POSITIONS,
+  STAGE_COLOR_MODES,
+  STAGE_GRADIENT_PALETTES,
+  STAGE_GRADIENT_PRESETS,
   WATERFALL_NOTE_GRADIENT_STYLES,
   WATERFALL_NOTE_STYLES,
+  type StageGradientPreset,
   type WaterfallNoteGradientStyle,
 } from '@core/model/project';
+import { resolveStageGradientStops } from '@core/model/stageColor';
 import { clampKeyboardOffsets, resolveStageLayout } from '@core/model/stageLayout';
 import { resolveCompositionTiming } from '@core/model/timing';
 import { getVoiceTrackLayout } from '@core/model/timeline';
@@ -234,6 +241,15 @@ function ColorRow({
     </label>
   );
 }
+
+const STAGE_GRADIENT_PRESET_LABELS: Record<StageGradientPreset, string> = {
+  prism: 'Prism',
+  dusk: 'Dusk',
+  'sapphire-ruby': 'Sapphire & ruby',
+  'aurora-mist': 'Aurora mist',
+  'solar-gold': 'Solar gold',
+  custom: 'Custom',
+};
 
 const NOTE_GRADIENT_LABELS: Record<WaterfallNoteGradientStyle, string> = {
   solid: 'Solid (track color)',
@@ -1032,6 +1048,153 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
 
         {activeTab === 'waterfall' && (
           <>
+            <Section title={t('Stage color')}>
+              <ChoiceRow
+                label={t('Color mode')}
+                value={v.waterfall.stageColor.mode}
+                options={STAGE_COLOR_MODES}
+                labels={{ tracks: 'By track', 'stage-gradient': 'Stage gradient' }}
+                onChange={(mode) =>
+                  updateProject((d) => {
+                    d.visual.waterfall.stageColor.mode = mode;
+                  })
+                }
+              />
+              {v.waterfall.stageColor.mode === 'stage-gradient' && (() => {
+                const sc = v.waterfall.stageColor;
+                const activeStops = resolveStageGradientStops(sc);
+                return (
+                  <div className="space-y-2.5 pt-0.5">
+                    <ChoiceRow
+                      label={t('Gradient preset')}
+                      value={sc.preset}
+                      options={STAGE_GRADIENT_PRESETS}
+                      labels={STAGE_GRADIENT_PRESET_LABELS}
+                      onChange={(preset) =>
+                        updateProject((d) => {
+                          const target = d.visual.waterfall.stageColor;
+                          target.preset = preset;
+                          if (preset !== 'custom') {
+                            const spec = STAGE_GRADIENT_PALETTES[preset];
+                            target.angleDegrees = spec.angleDegrees;
+                            target.stops = [...spec.stops];
+                          }
+                        })
+                      }
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="h-2.5 rounded border border-[#2B3346]"
+                      style={{
+                        background: `linear-gradient(to right, ${activeStops.join(', ')})`,
+                      }}
+                    />
+                    <SliderRow
+                      label={t('Angle')}
+                      value={sc.angleDegrees}
+                      min={0}
+                      max={360}
+                      step={1}
+                      suffix="°"
+                      onChange={(val) =>
+                        updateProject((d) => {
+                          d.visual.waterfall.stageColor.angleDegrees = val;
+                        })
+                      }
+                    />
+                    <div className="flex items-center gap-1.5">
+                      {([
+                        [0, 'Horizontal'],
+                        [35, 'Diagonal'],
+                        [270, 'Vertical'],
+                      ] as const).map(([deg, lbl]) => (
+                        <button
+                          key={deg}
+                          type="button"
+                          onClick={() =>
+                            updateProject((d) => {
+                              d.visual.waterfall.stageColor.angleDegrees = deg;
+                            })
+                          }
+                          className={`flex-1 rounded border px-1.5 py-1 text-[11px] transition ${
+                            Math.round(sc.angleDegrees) === deg
+                              ? 'border-[#5BC0EB]/60 bg-[#1B2A3E] text-[#D8F2FF]'
+                              : 'border-[#252B3B] bg-[#161A25] text-[#9BA4B8] hover:border-[#37415A] hover:text-[#DCE2F0]'
+                          }`}
+                        >
+                          {t(lbl)}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] text-[#959FB3]">
+                        <span>{t('Gradient stops')}</span>
+                        {activeStops.length < 4 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateProject((d) => {
+                                const target = d.visual.waterfall.stageColor;
+                                const base = [...resolveStageGradientStops(target)];
+                                const extras = ['#FF6B9D', '#66F0FF', '#FFD166', '#A78BFA'];
+                                base.push(extras[base.length % extras.length]!);
+                                target.preset = 'custom';
+                                target.stops = base;
+                              })
+                            }
+                            className="inline-flex items-center gap-0.5 rounded border border-[#2B3346] bg-[#161A25] px-1.5 py-0.5 text-[10px] text-[#B8C4DA] transition hover:border-[#465371] hover:text-white"
+                          >
+                            <Plus className="h-3 w-3" />
+                            {t('Add stop')}
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {activeStops.map((hex, idx) => (
+                          <div
+                            key={idx}
+                            className="flex items-center gap-1 rounded border border-[#252B3B] bg-[#161A25] px-1.5 py-1"
+                          >
+                            <TrackColorInput
+                              value={hex}
+                              title={`${t('Stop')} ${idx + 1}`}
+                              onChange={(nextHex) =>
+                                updateProject((d) => {
+                                  const target = d.visual.waterfall.stageColor;
+                                  const next = [...resolveStageGradientStops(target)];
+                                  next[idx] = nextHex;
+                                  target.preset = 'custom';
+                                  target.stops = next;
+                                })
+                              }
+                            />
+                            {activeStops.length > 2 && (
+                              <button
+                                type="button"
+                                title={t('Remove stop')}
+                                onClick={() =>
+                                  updateProject((d) => {
+                                    const target = d.visual.waterfall.stageColor;
+                                    const next = [...resolveStageGradientStops(target)];
+                                    next.splice(idx, 1);
+                                    target.preset = 'custom';
+                                    target.stops = next;
+                                  })
+                                }
+                                className="rounded p-0.5 text-[#7C869E] transition hover:text-rose-300"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+            </Section>
+
             <Section title={t('Tracks & staves')}>
               {timeline && (
                 <ToggleRow
@@ -1040,11 +1203,17 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   onChange={setSplitVoices}
                 />
               )}
+              {v.waterfall.stageColor.mode === 'stage-gradient' && tracks.length > 0 && (
+                <p className="text-[11px] leading-relaxed text-[#7E89A1]">
+                  {t('Stage gradient controls note and effect colors across the stage.')}
+                </p>
+              )}
               {tracks.length === 0 ? (
                 <p className="text-xs text-[#737C90]">{t('Import a score to configure staves.')}</p>
               ) : (
                 <div className="space-y-2">
                   {tracks.map((tr) => {
+                    const isStageGradient = v.waterfall.stageColor.mode === 'stage-gradient';
                     const effectiveGradient = resolveTrackNoteGradient(tr, v.waterfall.noteGradient);
                     const trackGradientColors = getNoteGradientColors(effectiveGradient);
                     const trackLabel = formatTrackName(tr, sourceTracks);
@@ -1067,11 +1236,13 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                             )}
                           </div>
                           <div className="flex items-center gap-1.5">
-                            <TrackColorInput
-                              value={tr.colorHex}
-                              onChange={(hex) => setTrackColor(tr.id, hex)}
-                              title={t('Track note color')}
-                            />
+                            {!isStageGradient && (
+                              <TrackColorInput
+                                value={tr.colorHex}
+                                onChange={(hex) => setTrackColor(tr.id, hex)}
+                                title={t('Track note color')}
+                              />
+                            )}
                             <button
                               type="button"
                               onClick={() => toggleTrackVisible(tr.id)}
@@ -1094,54 +1265,58 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                             </button>
                           </div>
                         </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] text-[#959FB3]">{t('Gradient')}</span>
-                          <select
-                            aria-label={`${trackLabel} — ${t('Gradient')}`}
-                            value={effectiveGradient.style}
-                            onChange={(e) =>
-                              setTrackNoteGradientStyle(
-                                tr.id,
-                                WATERFALL_NOTE_GRADIENT_STYLES[e.currentTarget.selectedIndex]!,
-                              )
-                            }
-                            className="studio-select"
-                          >
-                            {WATERFALL_NOTE_GRADIENT_STYLES.map((option) => (
-                              <option key={option} value={option}>
-                                {t(NOTE_GRADIENT_LABELS[option])}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                        {effectiveGradient.style === 'custom' && (
-                          <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px] text-[#959FB3]">
-                            <label className="flex items-center gap-1.5">
-                              <span>{t('Top')}</span>
-                              <TrackColorInput
-                                value={effectiveGradient.topColorHex}
-                                title={t('Gradient top color')}
-                                onChange={(hex) => setTrackNoteGradientColor(tr.id, 'top', hex)}
+                        {!isStageGradient && (
+                          <>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] text-[#959FB3]">{t('Gradient')}</span>
+                              <select
+                                aria-label={`${trackLabel} — ${t('Gradient')}`}
+                                value={effectiveGradient.style}
+                                onChange={(e) =>
+                                  setTrackNoteGradientStyle(
+                                    tr.id,
+                                    WATERFALL_NOTE_GRADIENT_STYLES[e.currentTarget.selectedIndex]!,
+                                  )
+                                }
+                                className="studio-select"
+                              >
+                                {WATERFALL_NOTE_GRADIENT_STYLES.map((option) => (
+                                  <option key={option} value={option}>
+                                    {t(NOTE_GRADIENT_LABELS[option])}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            {effectiveGradient.style === 'custom' && (
+                              <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px] text-[#959FB3]">
+                                <label className="flex items-center gap-1.5">
+                                  <span>{t('Top')}</span>
+                                  <TrackColorInput
+                                    value={effectiveGradient.topColorHex}
+                                    title={t('Gradient top color')}
+                                    onChange={(hex) => setTrackNoteGradientColor(tr.id, 'top', hex)}
+                                  />
+                                </label>
+                                <label className="flex items-center gap-1.5">
+                                  <span>{t('Bottom')}</span>
+                                  <TrackColorInput
+                                    value={effectiveGradient.bottomColorHex}
+                                    title={t('Gradient bottom color')}
+                                    onChange={(hex) => setTrackNoteGradientColor(tr.id, 'bottom', hex)}
+                                  />
+                                </label>
+                              </div>
+                            )}
+                            {trackGradientColors && (
+                              <div
+                                aria-hidden="true"
+                                className="h-2 rounded border border-[#2B3346]"
+                                style={{
+                                  background: `linear-gradient(to right, ${trackGradientColors.topColorHex}, ${trackGradientColors.bottomColorHex})`,
+                                }}
                               />
-                            </label>
-                            <label className="flex items-center gap-1.5">
-                              <span>{t('Bottom')}</span>
-                              <TrackColorInput
-                                value={effectiveGradient.bottomColorHex}
-                                title={t('Gradient bottom color')}
-                                onChange={(hex) => setTrackNoteGradientColor(tr.id, 'bottom', hex)}
-                              />
-                            </label>
-                          </div>
-                        )}
-                        {trackGradientColors && (
-                          <div
-                            aria-hidden="true"
-                            className="h-2 rounded border border-[#2B3346]"
-                            style={{
-                              background: `linear-gradient(to right, ${trackGradientColors.topColorHex}, ${trackGradientColors.bottomColorHex})`,
-                            }}
-                          />
+                            )}
+                          </>
                         )}
                       </div>
                     );

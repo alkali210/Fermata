@@ -1,6 +1,12 @@
 import type { PerformanceNoteEvent, TimelineIR } from '@core/model/timeline';
 import { getNotesInWindow, getPedalStateAt } from '@core/model/timeline';
 import { getNoteGradientColors, resolveTrackNoteGradient, type VisualPreset } from '@core/model/project';
+import {
+  parseHexToSrgbTriple,
+  resolveStageGradientStops,
+  sampleStageGradientLinear,
+  type SrgbTriple,
+} from '@core/model/stageColor';
 import { resolveStageLayout } from '@core/model/stageLayout';
 import {
   MAX_STARDUST_EMITTERS,
@@ -233,6 +239,7 @@ export class WebGpuOffscreenRenderer {
   private readonly rectStaging = new Float32Array(MAX_RECT_INSTANCES * RECT_FLOATS_PER_INSTANCE);
   private readonly clippedGradientTop: LinearRgba = [0, 0, 0, 0];
   private readonly clippedGradientBottom: LinearRgba = [0, 0, 0, 0];
+  private readonly stageRailColor: LinearRgba = [0, 0, 0, 1];
   private readonly particleStaging = new Float32Array(MAX_PARTICLE_INSTANCES * PARTICLE_FLOATS_PER_INSTANCE);
   private readonly stardustUniformData = new ArrayBuffer(96);
   private readonly stardustUniformF32 = new Float32Array(this.stardustUniformData);
@@ -1179,8 +1186,18 @@ export class WebGpuOffscreenRenderer {
     // 5. Pack rect instances: [waterfallNotes..., keyboardKeys...]
     let rectCount = 0;
 
-    // 5a. Track lookup + keyboard geometry + history-independent release glow
-    const { noteGradient, noteOpacity } = visual.waterfall;
+    // 5a. Track lookup + stage gradient + keyboard geometry + history-independent release glow
+    const { noteGradient, noteOpacity, stageColor } = visual.waterfall;
+    const useStageGradient = stageColor.mode === 'stage-gradient';
+    const stageAngle = stageColor.angleDegrees;
+    const stageStopsSrgb: SrgbTriple[] = useStageGradient
+      ? resolveStageGradientStops(stageColor).map(parseHexToSrgbTriple)
+      : [];
+    const resolveRailColor = (trackId: string, keyCenterXNorm: number): LinearRgba => (
+      useStageGradient
+        ? sampleStageGradientLinear(stageStopsSrgb, keyCenterXNorm, 1, stageAngle, 1, this.stageRailColor)
+        : trackColorMap.get(trackId)!
+    );
     const trackColorMap = new Map<string, LinearRgba>();
     const trackGradientMap = new Map<string, { top: LinearRgba; bottom: LinearRgba; spanFullNote: boolean }>();
     const trackIndexMap = new Map<string, number>();
@@ -1288,6 +1305,7 @@ export class WebGpuOffscreenRenderer {
     const opal = noteStyleKind === NOTE_STYLE_KIND.opal;
     const acrylic = noteStyleKind === NOTE_STYLE_KIND.acrylic;
     const liquidGlass = noteStyleKind === NOTE_STYLE_KIND['liquid-glass'];
+    const crystal = noteStyleKind === NOTE_STYLE_KIND.crystal;
     const samplesBackdrop = acrylic || liquidGlass;
     const scoreBelowNotes = visual.score.layer === 'below-notes';
     const pearlPhase = opal ? (compositionMicros % 6_000_000) * (2 * Math.PI / 6_000_000) : 0;
@@ -1337,19 +1355,32 @@ export class WebGpuOffscreenRenderer {
 
       let topCol: LinearRgba;
       let bottomCol: LinearRgba;
-      const trackGrad = trackGradientMap.get(note.trackId)!;
-      if (trackGrad.spanFullNote) {
-        // Sample the full note, so clipping at the stage or keys doesn't stretch its colors.
-        const height = yBottom - yTop;
-        topCol = clampedTop === yTop ? trackGrad.top : sampleNoteGradient(
-          this.clippedGradientTop, trackGrad.top, trackGrad.bottom, (clampedTop - yTop) / height,
+      if (useStageGradient) {
+        const keyCenterXNorm = key.xNorm + key.wNorm * 0.5;
+        const invWaterfallH = waterfallH > 0 ? 1 / waterfallH : 0;
+        const topYNorm = (clampedTop - waterfallTop) * invWaterfallH;
+        const botYNorm = (clampedBottom - waterfallTop) * invWaterfallH;
+        topCol = sampleStageGradientLinear(
+          stageStopsSrgb, keyCenterXNorm, topYNorm, stageAngle, noteOpacity, this.clippedGradientTop,
         );
-        bottomCol = clampedBottom === yBottom ? trackGrad.bottom : sampleNoteGradient(
-          this.clippedGradientBottom, trackGrad.top, trackGrad.bottom, (clampedBottom - yTop) / height,
+        bottomCol = sampleStageGradientLinear(
+          stageStopsSrgb, keyCenterXNorm, botYNorm, stageAngle, noteOpacity, this.clippedGradientBottom,
         );
       } else {
-        topCol = trackGrad.top;
-        bottomCol = trackGrad.bottom;
+        const trackGrad = trackGradientMap.get(note.trackId)!;
+        if (trackGrad.spanFullNote) {
+          // Sample the full note, so clipping at the stage or keys doesn't stretch its colors.
+          const height = yBottom - yTop;
+          topCol = clampedTop === yTop ? trackGrad.top : sampleNoteGradient(
+            this.clippedGradientTop, trackGrad.top, trackGrad.bottom, (clampedTop - yTop) / height,
+          );
+          bottomCol = clampedBottom === yBottom ? trackGrad.bottom : sampleNoteGradient(
+            this.clippedGradientBottom, trackGrad.top, trackGrad.bottom, (clampedBottom - yTop) / height,
+          );
+        } else {
+          topCol = trackGrad.top;
+          bottomCol = trackGrad.bottom;
+        }
       }
 
       this.writeRectInstance(
@@ -1363,7 +1394,7 @@ export class WebGpuOffscreenRenderer {
         cornerR,
         emissive,
         noteGlowPx,
-        opal || acrylic ? (yBottom - clampedBottom) / uiScale : (isStruck ? 1.0 : 0.45),
+        opal || acrylic || crystal ? (yBottom - clampedBottom) / uiScale : (isStruck ? 1.0 : 0.45),
         noteStyleKind,
         velScale,
         hitPulse,
@@ -1411,7 +1442,7 @@ export class WebGpuOffscreenRenderer {
         let emissive = pedalVal * 0.04;
 
         if (litNote && (activeNote || glow > 0.02)) {
-          const hitCol = trackColorMap.get(litNote.trackId)!;
+          const hitCol = resolveRailColor(litNote.trackId, k.xNorm + k.wNorm * 0.5);
           topC = [
             topC[0] * (1 - press * 0.88) + hitCol[0] * press * 0.88,
             topC[1] * (1 - press * 0.88) + hitCol[1] * press * 0.88,
@@ -1462,7 +1493,7 @@ export class WebGpuOffscreenRenderer {
         let emissive = pedalVal * 0.04;
 
         if (litNote && (activeNote || glow > 0.02)) {
-          const hitCol = trackColorMap.get(litNote.trackId)!;
+          const hitCol = resolveRailColor(litNote.trackId, k.xNorm + k.wNorm * 0.5);
           topC = [
             topC[0] * (1 - press) + hitCol[0] * press,
             topC[1] * (1 - press) + hitCol[1] * press,
@@ -1515,10 +1546,11 @@ export class WebGpuOffscreenRenderer {
         const sustainedNote = heldNote ?? (glow > 0.02 ? releasedNoteByPitch[pitch] : undefined);
         const contactNote = strikeDurationMicros ? strikeNoteByPitch[pitch] : sustainedNote;
         if (!contactNote && !sustainedNote) continue;
-        const cx = kbdLeft + (key.xNorm + key.wNorm * 0.5) * kbdW;
+        const keyCenterXNorm = key.xNorm + key.wNorm * 0.5;
+        const cx = kbdLeft + keyCenterXNorm * kbdW;
         const w = Math.max(2 * uiScale, key.wNorm * kbdW - (key.isBlack ? 0 : 2 * uiScale));
         if (contactKind !== 0 && contactNote) {
-          const col = trackColorMap.get(contactNote.trackId)!;
+          const col = resolveRailColor(contactNote.trackId, keyCenterXNorm);
           const ageSec = (perfMicros - contactNote.startMicros) / 1_000_000;
           const progress = strikeDurationMicros
             ? (perfMicros - contactNote.startMicros) / strikeDurationMicros
@@ -1539,7 +1571,7 @@ export class WebGpuOffscreenRenderer {
         }
 
         if (bandKind !== 0 && sustainedNote) {
-          const col = trackColorMap.get(sustainedNote.trackId)!;
+          const col = resolveRailColor(sustainedNote.trackId, keyCenterXNorm);
           const playedSec = (Math.min(perfMicros, sustainedNote.endMicros) - sustainedNote.startMicros) / 1_000_000;
           const rise = 1 - 0.75 * Math.exp(-playedSec * 13);
           const bandH = maxBandH * rise * (heldNote ? 1 : 0.7 + glow * 0.3);
@@ -1594,15 +1626,22 @@ export class WebGpuOffscreenRenderer {
             seedMix = (Math.imul(seedMix ^ note.id.charCodeAt(c), 16777619) >>> 0);
           }
 
-          const trackCol = trackColorMap.get(note.trackId);
-          const palCol = paletteLinear[(trackIndexMap.get(note.trackId) ?? 0) % paletteLinear.length]!;
-          const blendColor: [number, number, number] = trackCol
-            ? [
-                trackCol[0] * 0.78 + palCol[0] * 0.22,
-                trackCol[1] * 0.78 + palCol[1] * 0.22,
-                trackCol[2] * 0.78 + palCol[2] * 0.22,
-              ]
-            : [palCol[0], palCol[1], palCol[2]];
+          const keyCenterXNorm = key.xNorm + key.wNorm * 0.5;
+          let blendColor: [number, number, number];
+          if (useStageGradient) {
+            const sc = sampleStageGradientLinear(stageStopsSrgb, keyCenterXNorm, 1, stageAngle, 1, this.stageRailColor);
+            blendColor = [sc[0], sc[1], sc[2]];
+          } else {
+            const trackCol = trackColorMap.get(note.trackId);
+            const palCol = paletteLinear[(trackIndexMap.get(note.trackId) ?? 0) % paletteLinear.length]!;
+            blendColor = trackCol
+              ? [
+                  trackCol[0] * 0.78 + palCol[0] * 0.22,
+                  trackCol[1] * 0.78 + palCol[1] * 0.22,
+                  trackCol[2] * 0.78 + palCol[2] * 0.22,
+                ]
+              : [palCol[0], palCol[1], palCol[2]];
+          }
 
           sources.push({
             keyCenterX: kbdLeft + (key.xNorm + key.wNorm * 0.5) * kbdW,
@@ -1758,17 +1797,24 @@ export class WebGpuOffscreenRenderer {
             seedMix = (Math.imul(seedMix ^ note.id.charCodeAt(c), 16777619) >>> 0);
           }
 
-          const trackCol = trackColorMap.get(note.trackId);
-          const palCol = paletteLinear[(trackIndexMap.get(note.trackId) ?? 0) % paletteLinear.length]!;
-          const blendColor: [number, number, number] = trackCol
-            ? [
-                trackCol[0] * 0.72 + palCol[0] * 0.28,
-                trackCol[1] * 0.72 + palCol[1] * 0.28,
-                trackCol[2] * 0.72 + palCol[2] * 0.28,
-              ]
-            : [palCol[0], palCol[1], palCol[2]];
+          const keyCenterXNorm = key.xNorm + key.wNorm * 0.5;
+          let blendColor: [number, number, number];
+          if (useStageGradient) {
+            const sc = sampleStageGradientLinear(stageStopsSrgb, keyCenterXNorm, 1, stageAngle, 1, this.stageRailColor);
+            blendColor = [sc[0], sc[1], sc[2]];
+          } else {
+            const trackCol = trackColorMap.get(note.trackId);
+            const palCol = paletteLinear[(trackIndexMap.get(note.trackId) ?? 0) % paletteLinear.length]!;
+            blendColor = trackCol
+              ? [
+                  trackCol[0] * 0.72 + palCol[0] * 0.28,
+                  trackCol[1] * 0.72 + palCol[1] * 0.28,
+                  trackCol[2] * 0.72 + palCol[2] * 0.28,
+                ]
+              : [palCol[0], palCol[1], palCol[2]];
+          }
 
-          const keyCenterX = kbdLeft + (key.xNorm + key.wNorm * 0.5) * kbdW;
+          const keyCenterX = kbdLeft + keyCenterXNorm * kbdW;
 
           // Primary onset burst
           if (note.startMicros >= lookbackStart && note.startMicros <= perfMicros) {
@@ -1890,8 +1936,9 @@ export class WebGpuOffscreenRenderer {
         const ageSec = (perfMicros - note.startMicros) / 1_000_000;
         const envelope = held ? 0.38 + 1.36 * Math.exp(-ageSec * 12) : releaseGlowByPitch[pitch]! * 0.38;
         const gain = envelope * noteVelocityScale(note.velocity, velocityResponsive);
-        const color = trackColorMap.get(note.trackId)!;
-        const center = (key.xNorm + key.wNorm * 0.5) * lastSample;
+        const keyCenterXNorm = key.xNorm + key.wNorm * 0.5;
+        const color = resolveRailColor(note.trackId, keyCenterXNorm);
+        const center = keyCenterXNorm * lastSample;
         // Keep adjacent filament strikes distinct, even on the black keys of a chord.
         const sigma = filament ? Math.max(1, key.wNorm * 0.58 * lastSample)
           : Math.max(43 * uiScale / kbdW, key.wNorm * 1.55) * lastSample;
