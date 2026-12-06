@@ -48,6 +48,7 @@ export const inspectorMessages = {
   'Below notes': '音符下方',
   'Vertical position': '垂直位置',
   Margin: '边距',
+  'Using native MuseScore Studio layout and engraving.': '正在使用 MuseScore Studio 原生排版与制谱效果。',
   'MuseScore scores are broken into systems automatically.': 'MuseScore 乐谱会自动换行。',
   'Preserve encoded system breaks': '保留乐谱中指定的换行',
   'Synchronized playback & backplate': '同步播放与衬底',

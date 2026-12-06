@@ -249,4 +249,26 @@ describe('Score follower & bounding-box index (SCO-05)', () => {
     expect(finalEnd.cursorNormalizedX).toBeCloseTo(index.systems[1]!.staffEndNormX, 4);
     expect(finalEnd.cursorNormalizedX).toBeGreaterThan(finalOnset.cursorNormalizedX + 0.08);
   });
+
+  it('keeps uniform crop width and height when a Verovio score ends with a narrow final system', async () => {
+    let measures = '';
+    for (let m = 1; m <= 5; m++) {
+      const brk = m === 5 ? '<print new-system="yes"/>' : '';
+      const attrs = m === 1
+        ? '<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes>'
+        : '';
+      measures += `<measure number="${m}">${brk}${attrs}
+        <note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff></note>
+        <backup><duration>4</duration></backup>
+        <note><pitch><step>C</step><octave>3</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>2</staff></note>
+      </measure>`;
+    }
+    const xml = `<?xml version="1.0" encoding="UTF-8"?><score-partwise version="3.1"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">${measures}</part></score-partwise>`;
+    const vrv = await renderScoreWithVerovio(xml, { preferEncodedBreaks: true, pageWidth: 1850, scale: 48 });
+    const index = buildScoreLayoutIndex(vrv);
+
+    expect(index.systems).toHaveLength(2);
+    expect(index.systems[0]!.svgCrop.width).toBeCloseTo(index.systems[1]!.svgCrop.width, 4);
+    expect(index.systems[0]!.svgCrop.height).toBeCloseTo(index.systems[1]!.svgCrop.height, 4);
+  });
 });

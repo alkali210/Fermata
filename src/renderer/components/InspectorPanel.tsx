@@ -895,8 +895,8 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   })
                 }
               />
-              {project.score?.format === 'mscz' ? (
-                <p className="text-[11px] text-[#8B94A8]">{t('MuseScore scores are broken into systems automatically.')}</p>
+              {project.score?.format === 'mscz' && project.score.engraving ? (
+                <p className="text-[11px] text-[#8B94A8]">{t('Using native MuseScore Studio layout and engraving.')}</p>
               ) : (
                 <ToggleRow
                   label={t('Preserve encoded system breaks')}

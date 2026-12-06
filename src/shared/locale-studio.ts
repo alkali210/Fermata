@@ -198,6 +198,10 @@ export const studioMessages = {
   'MuseScore could not export playback MIDI: {detail}': 'MuseScore 无法导出用于播放的 MIDI：{detail}',
   'MuseScore output was not Ogg audio.': 'MuseScore 输出不是 Ogg 音频。',
   'MuseScore could not render playback audio: {detail}': 'MuseScore 无法渲染播放音频：{detail}',
+  'MuseScore native page layout could not be exported: {detail}': '无法导出 MuseScore 原生页面排版：{detail}',
+  'MuseScore native page layout could not be exported; using automatic score engraving.': '无法导出 MuseScore 原生页面排版，已改用自动制谱排版。',
+  'MuseScore did not produce any SVG pages.': 'MuseScore 未生成任何 SVG 页面。',
+  'MuseScore position maps were not valid XML.': 'MuseScore 位置映射不是有效的 XML。',
   'MuseScore MIDI could not be linked to {count} note(s); those notes use MusicXML dynamics and beat positions.': 'MuseScore MIDI 无法匹配 {count} 个音符，这些音符将使用 MusicXML 的力度和节拍位置。',
   'MuseScore MIDI ended before {count} written tie(s); those notes use MusicXML release positions.': 'MuseScore MIDI 在 {count} 个乐谱延音线结束前已结束，这些音符将使用 MusicXML 的松键位置。',
 };

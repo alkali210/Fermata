@@ -34,6 +34,7 @@ export interface ScoreSystemLayout {
   cursorVMax: number;
   staffEndNormX: number;
   svgSlice?: ScoreSystemSvgSlice;
+  prebuiltSvg?: string;
   startMs: number;
   endMs: number;
 }
@@ -65,6 +66,7 @@ export interface ScoreLayoutIndex {
   notesById: Map<string, ScoreNoteBox>;
   notatedIdMap: Map<string, string>;
   cursorRuns: CursorRun[];
+  usePrebuiltCursorRuns?: boolean;
 }
 
 export interface ScoreFollowState {
@@ -158,6 +160,9 @@ export function computeSystemBitmapSize(
  * `<g class="system">` subtree from the page SVG and tightening the viewBox to `svgCrop`.
  */
 export function buildSingleSystemSvg(pageSvg: string, system: ScoreSystemLayout): string {
+  if (system.prebuiltSvg) {
+    return system.prebuiltSvg;
+  }
   const { svgCrop, svgSlice } = system;
   const cropViewBox = `${svgCrop.x.toFixed(2)} ${svgCrop.y.toFixed(2)} ${svgCrop.width.toFixed(2)} ${svgCrop.height.toFixed(2)}`;
   const outerViewBox = `0 0 ${svgCrop.width.toFixed(2)} ${svgCrop.height.toFixed(2)}`;
@@ -603,7 +608,7 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
     }
   }
 
-  // Tighten vertical & horizontal crop around each system (leaving room below bass for pedal markings)
+  // Compute uniform horizontal & vertical crop across all systems so staff size stays consistent
   const validHeights = rawSystems
     .map((s) => (Number.isFinite(s.minY) ? Math.max(100, s.maxY - s.minY) : 0))
     .filter((h) => h > 0)
@@ -611,15 +616,50 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
   const medianSysH =
     validHeights.length > 0 ? validHeights[Math.floor(validHeights.length / 2)]! : 2600;
 
-  const systems: ScoreSystemLayout[] = rawSystems.map((raw) => {
+  const perSysMetrics = rawSystems.map((raw) => {
     const hasBounds = Number.isFinite(raw.minX) && Number.isFinite(raw.minY) && raw.maxX > raw.minX;
     const minX = hasBounds ? raw.minX : 0;
     const maxX = hasBounds ? raw.maxX : raw.innerW * 0.9;
     const minY = hasBounds ? raw.minY : 0;
     const maxY = hasBounds ? raw.maxY : Math.min(raw.innerH, medianSysH);
-
     const rawW = Math.max(1, maxX - minX);
     const rawH = Math.max(1, maxY - minY);
+    const padY = Math.max(150, Math.round(rawH * 0.06));
+    const padXLeft = Math.round(raw.innerW * 0.015);
+    const padXRight = Math.round(raw.innerW * 0.025);
+    return {
+      minX,
+      maxX,
+      minY,
+      maxY,
+      rawW,
+      rawH,
+      padY,
+      padXLeft,
+      padXRight,
+      innerLeft: minX + raw.tx,
+      innerRight: maxX + raw.tx,
+      neededW: rawW + padXLeft + padXRight,
+      needH: rawH + padY * 2,
+    };
+  });
+
+  let globalInnerLeft = Number.POSITIVE_INFINITY;
+  let globalInnerRight = Number.NEGATIVE_INFINITY;
+  let maxNeededW = 0;
+  for (const m of perSysMetrics) {
+    globalInnerLeft = Math.min(globalInnerLeft, m.innerLeft);
+    globalInnerRight = Math.max(globalInnerRight, m.innerRight);
+    maxNeededW = Math.max(maxNeededW, m.neededW);
+  }
+  const sortedNeedH = perSysMetrics.map((m) => m.needH).sort((a, b) => a - b);
+  const medianNeedH = sortedNeedH.length > 0 ? sortedNeedH[Math.floor(sortedNeedH.length / 2)]! : medianSysH + 360;
+  const p90NeedH = sortedNeedH.length > 0 ? sortedNeedH[Math.min(sortedNeedH.length - 1, Math.floor(sortedNeedH.length * 0.9))]! : medianNeedH;
+  const uniformCropH = Math.max(medianNeedH, Math.min(p90NeedH, medianNeedH * 1.32));
+
+  const systems: ScoreSystemLayout[] = rawSystems.map((raw, idx) => {
+    const m = perSysMetrics[idx]!;
+    const { minX, maxX, minY, maxY, rawW, rawH, padY, padXLeft, padXRight, neededW, needH } = m;
     const box: NormalizedBox = {
       x: clamp01((minX + raw.tx) / raw.innerW),
       y: clamp01((minY + raw.ty) / raw.innerH),
@@ -627,25 +667,40 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
       height: clamp01(rawH / raw.innerH),
     };
 
-    const padY = Math.max(180, Math.round(rawH * 0.08));
-    const centerY = (minY + maxY) * 0.5 + raw.ty;
-    const targetCropH = Math.min(raw.innerH, Math.max(rawH, medianSysH * 0.95) + padY * 2);
-    const cropY = Math.max(0, Math.min(raw.innerH - targetCropH, centerY - targetCropH * 0.5));
-
-    const padXLeft = Math.round(raw.innerW * 0.015);
-    const padXRight = Math.round(raw.innerW * 0.025);
-    const neededW = rawW + padXLeft + padXRight;
-    const targetCropW = Math.min(raw.innerW, Math.max(neededW, raw.innerW * 0.72));
-    const extraW = Math.max(0, targetCropW - neededW);
-    const cropX = Math.max(
-      0,
-      Math.min(raw.innerW - targetCropW, minX + raw.tx - padXLeft - extraW * 0.5),
-    );
-
     const hasStaffSpan =
       Number.isFinite(raw.staffMinY) &&
       Number.isFinite(raw.staffMaxY) &&
       raw.staffMaxY > raw.staffMinY;
+
+    const targetCropH = Math.min(raw.innerH, Math.max(uniformCropH, needH));
+    const contentTop = minY + raw.ty - padY;
+    const contentBot = maxY + raw.ty + padY;
+    const anchorY = hasStaffSpan
+      ? (raw.staffMinY + raw.staffMaxY) * 0.5 + raw.ty
+      : (minY + maxY) * 0.5 + raw.ty;
+    let cropY = anchorY - targetCropH * 0.5;
+    if (contentTop < cropY) {
+      cropY = contentTop;
+    } else if (contentBot > cropY + targetCropH) {
+      cropY = contentBot - targetCropH;
+    }
+    cropY = Math.max(0, Math.min(raw.innerH - targetCropH, cropY));
+
+    const globalSpanW =
+      Number.isFinite(globalInnerLeft) && Number.isFinite(globalInnerRight)
+        ? globalInnerRight - globalInnerLeft + padXLeft + padXRight
+        : neededW;
+    const targetCropW = Math.min(raw.innerW, Math.max(neededW, maxNeededW, globalSpanW, raw.innerW * 0.72));
+    let cropX = Number.isFinite(globalInnerLeft)
+      ? globalInnerLeft - padXLeft
+      : minX + raw.tx - padXLeft;
+    if (minX + raw.tx - padXLeft < cropX) {
+      cropX = minX + raw.tx - padXLeft;
+    } else if (maxX + raw.tx + padXRight > cropX + targetCropW) {
+      cropX = maxX + raw.tx + padXRight - targetCropW;
+    }
+    cropX = Math.max(0, Math.min(raw.innerW - targetCropW, cropX));
+
     let cursorVMin = 0.06;
     let cursorVMax = 0.94;
     if (hasStaffSpan) {
@@ -773,6 +828,9 @@ export function buildScoreLayoutIndex(vrvResult: VerovioRenderResult): ScoreLayo
 }
 
 function getCursorRunsForTimeline(index: ScoreLayoutIndex, timeline: TimelineIR): CursorRun[] {
+  if (index.usePrebuiltCursorRuns) {
+    return index.cursorRuns;
+  }
   const tm = timeline.timemap;
   if (!tm || tm.length === 0) {
     return index.cursorRuns;

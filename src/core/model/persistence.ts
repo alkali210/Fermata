@@ -956,15 +956,42 @@ function validateExportConfig(raw: unknown, fallback: ExportConfig, path: string
   };
 }
 
+function validateMuseScoreEngraving(
+  raw: unknown,
+  path: string,
+): { svgs: string[]; sposXml: string; mposXml: string } | undefined {
+  if (raw === undefined) return undefined;
+  const obj = assertObject(raw, path);
+  const rawSvgs = obj['svgs'];
+  if (!Array.isArray(rawSvgs) || rawSvgs.length === 0) {
+    throw new Error(`Invalid field "${path}.svgs": expected non-empty string array`);
+  }
+  const svgs = rawSvgs.map((item, idx) => {
+    const svg = expectString(item, `${path}.svgs[${idx}]`);
+    if (svg.length === 0) {
+      throw new Error(`Invalid field "${path}.svgs[${idx}]": expected non-empty SVG string`);
+    }
+    return svg;
+  });
+  return {
+    svgs,
+    sposXml: expectString(obj['sposXml'], `${path}.sposXml`),
+    mposXml: expectString(obj['mposXml'], `${path}.mposXml`),
+  };
+}
+
 function validateProjectScore(raw: unknown, path: string): NonNullable<ProjectDocument['score']> {
   const obj = assertObject(raw, path);
   const format = obj['format'];
   if (format === 'mscz') {
+    const midiBase64 = expectOptionalString(obj['midiBase64'], `${path}.midiBase64`);
+    const engraving = validateMuseScoreEngraving(obj['engraving'], `${path}.engraving`);
     return {
       format,
       fileName: expectString(obj['fileName'], `${path}.fileName`),
       rawXml: expectString(obj['rawXml'], `${path}.rawXml`),
-      midiBase64: expectOptionalString(obj['midiBase64'], `${path}.midiBase64`),
+      ...(midiBase64 !== undefined ? { midiBase64 } : {}),
+      ...(engraving !== undefined ? { engraving } : {}),
     };
   }
   if (format !== 'musicxml' && format !== 'xml' && format !== 'mxl') {

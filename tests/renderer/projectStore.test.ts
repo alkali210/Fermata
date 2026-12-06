@@ -147,7 +147,7 @@ describe('Project store concurrency, playback request isolation & bitmap cache',
     expect(imported.scoreError).toBeNull();
     expect(imported.scoreAsset?.hasEncodedSystemBreaks).toBe(true);
     expect(imported.project.score?.format).toBe('mscz');
-    expect(imported.verovioResult?.breaksModeUsed).toBe('auto');
+    expect(imported.verovioResult?.breaksModeUsed).toBe('encoded');
     expect(imported.project.audio.source).toBe('external');
     expect(imported.externalAudioName).toBe('Bundled.ogg');
     expect(imported.soundFontBuffer).toEqual(soundFont);
@@ -170,6 +170,46 @@ describe('Project store concurrency, playback request isolation & bitmap cache',
     expect(demo.externalAudioName).toBeNull();
     expect(demo.soundFontName).toBeNull();
     expect(sharedAudioEngine.getExternalPcm()).toBeUndefined();
+  });
+
+  it('uses native MuseScore SVG engraving across import, offline reopen, and ink re-theming', async () => {
+    const engraving = {
+      svgs: [
+        '<svg viewBox="0 0 9924 14028" xmlns="http://www.w3.org/2000/svg"><path class="" fill="#ffffff" d="M0,0 L9924,0 L9924,14028 L0,14028 L0,0 "/><polyline class="StaffLines" fill="none" stroke="#000000" stroke-width="9" points="1000,2000 9000,2000"/><polyline class="StaffLines" fill="none" stroke="#000000" stroke-width="9" points="1000,3000 9000,3000"/><path class="Note" d="M2000,2200 L2100,2200 L2100,2280 L2000,2280 Z"/></svg>',
+      ],
+      mposXml: '<score><elements><element id="0" x="12000" y="24000" sx="96000" sy="12000" page="0"></element></elements><events><event elid="0" position="0"></event></events></score>',
+      sposXml: '<score><elements><element id="0" x="24000" y="24000" sx="1200" sy="12000" page="0"></element></elements><events><event elid="0" position="0"></event></events></score>',
+    };
+    const convertMuseScore = vi.fn(async () => ({
+      musicXml: DEMO_PIANO_MUSICXML,
+      engraving,
+      warnings: [],
+    }));
+    globalThis.window = { fermata: { convertMuseScore } } as unknown as Window & typeof globalThis;
+
+    const store = useProjectStore.getState();
+    await store.loadScoreBytes(Uint8Array.of(), 'Native.mscz');
+    const imported = useProjectStore.getState();
+    expect(imported.scoreError).toBeNull();
+    expect(imported.verovioResult?.version).toBe('musescore-native');
+    expect(imported.scoreLayoutIndex?.systems).toHaveLength(1);
+    expect(imported.scoreLayoutIndex?.systems[0]?.prebuiltSvg).toContain('--fermata-score-ink:');
+
+    const saved = parseProjectDocument(serializeProjectDocument(imported.project));
+    globalThis.window = {} as unknown as Window & typeof globalThis;
+    await store.setProjectDocument(saved);
+    const reopened = useProjectStore.getState();
+    expect(reopened.verovioResult?.version).toBe('musescore-native');
+    expect(reopened.scoreLayoutIndex?.systems).toHaveLength(1);
+
+    reopened.updateProject((d) => {
+      d.visual.score.colorHex = '#ffaa33';
+      d.visual.score.inverted = true;
+    });
+    await useProjectStore.getState().rerenderVerovioScore();
+    expect(useProjectStore.getState().scoreLayoutIndex?.systems[0]?.prebuiltSvg).toContain(
+      '--fermata-score-ink: #ffaa33',
+    );
   });
 
   it('styles three written voices across two MSCZ staves and restores both track modes', async () => {

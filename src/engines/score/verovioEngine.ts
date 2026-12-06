@@ -194,7 +194,7 @@ export async function renderScoreWithVerovio(
 
 export function renderProjectScore(musicXml: string, project: ProjectDocument): Promise<VerovioRenderResult> {
   return renderScoreWithVerovio(musicXml, {
-    preferEncodedBreaks: project.score?.format !== 'mscz' && project.visual.score.preferEncodedSystemBreaks,
+    preferEncodedBreaks: project.visual.score.preferEncodedSystemBreaks,
     pageWidth: project.export.height > project.export.width ? 1200 : 1850,
     scale: 48,
     theme: {

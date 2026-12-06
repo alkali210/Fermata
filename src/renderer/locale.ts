@@ -66,6 +66,7 @@ const nestedErrors = [
   'Could not export MusicXML from the MuseScore score: ',
   'MuseScore could not export playback MIDI: ',
   'MuseScore could not render playback audio: ',
+  'MuseScore native page layout could not be exported: ',
 ];
 
 export function localizeDiagnostic(message: string, context?: string): string {

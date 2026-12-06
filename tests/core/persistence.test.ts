@@ -469,6 +469,60 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     });
   });
 
+  it('round-trips optional MuseScore native engraving data, hydrates legacy mscz projects, and rejects invalid payloads', () => {
+    const doc = createDefaultProjectDocument('MuseScore Native');
+    doc.score = {
+      format: 'mscz',
+      fileName: 'sonata.mscz',
+      rawXml: '<score-partwise/>',
+      midiBase64: 'TVRoZA==',
+      engraving: {
+        svgs: ['<svg viewBox="0 0 100 100"/>'],
+        sposXml: '<score><elements/><events/></score>',
+        mposXml: '<score><elements/><events/></score>',
+      },
+    };
+    const roundTripped = parseProjectDocument(serializeProjectDocument(doc));
+    expect(roundTripped.score?.format).toBe('mscz');
+    if (roundTripped.score?.format === 'mscz') {
+      expect(roundTripped.score.engraving).toEqual(doc.score.engraving);
+    }
+
+    const legacy = parseProjectDocument(JSON.stringify({
+      schemaVersion: 1,
+      title: 'Legacy MSCZ',
+      score: { format: 'mscz', fileName: 'old.mscz', rawXml: '<score-partwise/>' },
+    }));
+    expect(legacy.score?.format).toBe('mscz');
+    if (legacy.score?.format === 'mscz') {
+      expect(legacy.score.engraving).toBeUndefined();
+    }
+
+    expect(() =>
+      parseProjectDocument(JSON.stringify({
+        schemaVersion: 1,
+        score: {
+          format: 'mscz',
+          fileName: 'bad.mscz',
+          rawXml: '<score-partwise/>',
+          engraving: { svgs: [], sposXml: '<score/>', mposXml: '<score/>' },
+        },
+      })),
+    ).toThrow(/engraving\.svgs/);
+
+    expect(() =>
+      parseProjectDocument(JSON.stringify({
+        schemaVersion: 1,
+        score: {
+          format: 'mscz',
+          fileName: 'bad.mscz',
+          rawXml: '<score-partwise/>',
+          engraving: { svgs: ['<svg/>'], sposXml: 123, mposXml: '<score/>' },
+        },
+      })),
+    ).toThrow(/engraving\.sposXml/);
+  });
+
   it('derives default export filenames from the imported score filename and preserves Unicode', () => {
     expect(buildDefaultExportFileName('空を見上げて.musicxml', '空を見上げて', 'mp4')).toBe(
       '空を見上げて.mp4',

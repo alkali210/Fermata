@@ -21,11 +21,18 @@ export interface MuseScoreMediaAsset {
   bytes: Uint8Array;
 }
 
+export interface MuseScoreEngravingData {
+  svgs: string[];
+  sposXml: string;
+  mposXml: string;
+}
+
 export interface MuseScoreConversion {
   musicXml: string;
   midi?: Uint8Array;
   audio?: MuseScoreMediaAsset;
   soundFont?: MuseScoreMediaAsset;
+  engraving?: MuseScoreEngravingData;
   warnings: string[];
 }
 

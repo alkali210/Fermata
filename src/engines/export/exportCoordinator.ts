@@ -8,15 +8,14 @@ import { prepareExportAudioPcm, type StereoPcmData } from '@engines/audio/playba
 import { openBackgroundVideo, type BackgroundVideo } from '@engines/renderer/backgroundVideo';
 import { WebGpuOffscreenRenderer } from '@engines/renderer/offscreenRenderer';
 import { initializeWebGpuContext } from '@engines/renderer/webgpuContext';
-import { syncMuseScoreTimemap } from '@engines/score/museScorePerformance';
+import { renderAndIndexProjectScore } from '@engines/score/museScoreSvg';
 import {
-  buildScoreLayoutIndex,
   buildSingleSystemSvg,
   computeSystemBitmapSize,
   evaluateScoreStateAt,
   type ScoreLayoutIndex,
 } from '@engines/score/scoreFollower';
-import { renderProjectScore, type VerovioRenderResult } from '@engines/score/verovioEngine';
+import type { VerovioRenderResult } from '@engines/score/verovioEngine';
 import { probeExactExportConfig } from './codecProbe';
 import { WebCodecsMediabunnyExporter } from './webcodecsExporter';
 
@@ -225,10 +224,14 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
     }
 
     if (params.rawScoreXml && snapshotProject.visual.layout.score.visible) {
-      vrvResult = await renderProjectScore(params.rawScoreXml, snapshotProject);
+      const rendered = await renderAndIndexProjectScore(
+        params.rawScoreXml,
+        snapshotProject,
+        snapshotTimeline,
+      );
       throwIfExportAborted(params.signal);
-      if (snapshotProject.score?.format === 'mscz') syncMuseScoreTimemap(snapshotTimeline, vrvResult);
-      scoreLayoutIndex = buildScoreLayoutIndex(vrvResult);
+      vrvResult = rendered.renderResult;
+      scoreLayoutIndex = rendered.layoutIndex;
       const firstSysBmp = await ensureExportSystemBitmap(0);
       throwIfExportAborted(params.signal);
       if (firstSysBmp) {

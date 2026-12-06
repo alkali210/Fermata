@@ -1,21 +1,23 @@
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
-import { access, mkdtemp, open, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, open, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, normalize } from 'node:path';
 import { crc32, createInflateRaw } from 'node:zlib';
 import { XMLValidator } from 'fast-xml-parser';
-import type { MuseScoreConversion, MuseScoreMediaAsset } from '../preload/index';
+import type { MuseScoreConversion, MuseScoreEngravingData, MuseScoreMediaAsset } from '../preload/index';
 
 const MiB = 1024 * 1024;
 const MAX_ARCHIVE_BYTES = 128 * MiB;
 const MAX_EXPANDED_BYTES = 256 * MiB;
 const MAX_ENTRIES = 512;
 const MAX_SCORE_BYTES = 32 * MiB;
+const MAX_ENGRAVED_BYTES = 48 * MiB;
+const MAX_ENGRAVED_PAGES = 128;
 const MAX_MIDI_BYTES = 16 * MiB;
 const MAX_AUDIO_BYTES = 96 * MiB;
 const MAX_SOUNDFONT_BYTES = 128 * MiB;
-const SCORE_TIMEOUT_MS = 30_000;
+const SCORE_TIMEOUT_MS = 45_000;
 const AUDIO_TIMEOUT_MS = 90_000;
 const MAX_CLI_LOG_BYTES = 64 * 1024;
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -413,9 +415,24 @@ export async function convertMuseScore(bytes: Uint8Array, executableOverride?: s
     const input = join(directory, 'input.mscz');
     await writeFile(input, bytes, { flag: 'wx', mode: 0o600 });
     const xmlPath = join(directory, 'score.musicxml');
+    const svgPath = join(directory, 'page.svg');
+    const sposPath = join(directory, 'score.spos');
+    const mposPath = join(directory, 'score.mpos');
+    const jobPath = join(directory, 'export-job.json');
     let musicXml: string;
+    let batchSucceeded = false;
     try {
-      await runExport(executable, directory, ['-o', xmlPath, input], SCORE_TIMEOUT_MS);
+      await writeFile(
+        jobPath,
+        JSON.stringify([{ in: input, out: [xmlPath, svgPath, sposPath, mposPath] }]),
+        { flag: 'wx', mode: 0o600 },
+      );
+      try {
+        await runExport(executable, directory, ['-j', jobPath], SCORE_TIMEOUT_MS);
+        batchSucceeded = true;
+      } catch {
+        await runExport(executable, directory, ['-o', xmlPath, input], SCORE_TIMEOUT_MS);
+      }
       musicXml = utf8.decode(await readOutput(xmlPath, MAX_SCORE_BYTES));
       const prolog = /^\uFEFF?\s*(?:<\?xml[^?]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*(?:<!DOCTYPE\s+score-partwise[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*<score-partwise(?:\s|>)/u;
       if (!prolog.test(musicXml) || XMLValidator.validate(musicXml) !== true) {
@@ -426,6 +443,62 @@ export async function convertMuseScore(bytes: Uint8Array, executableOverride?: s
     }
 
     const result: MuseScoreConversion = { musicXml, warnings };
+    if (batchSucceeded) {
+      try {
+        const dirEntries = await readdir(directory);
+        const numberedPages = dirEntries
+          .map((name) => {
+            const match = /^page-(\d+)\.svg$/iu.exec(name);
+            return match ? { name, pageNum: Number.parseInt(match[1]!, 10) } : null;
+          })
+          .filter((item): item is { name: string; pageNum: number } => item !== null && Number.isFinite(item.pageNum))
+          .sort((a, b) => a.pageNum - b.pageNum);
+        const pageNames = numberedPages.length > 0
+          ? numberedPages.map((p) => p.name)
+          : dirEntries.includes('page.svg')
+            ? ['page.svg']
+            : [];
+        if (pageNames.length === 0) {
+          throw new Error('MuseScore did not produce any SVG pages.');
+        }
+        if (pageNames.length > MAX_ENGRAVED_PAGES) {
+          throw new Error(`Score exceeds ${MAX_ENGRAVED_PAGES} SVG pages.`);
+        }
+
+        let remainingBytes = MAX_ENGRAVED_BYTES;
+        const sposBuf = await readOutput(sposPath, Math.min(MAX_SCORE_BYTES, remainingBytes));
+        remainingBytes -= sposBuf.length;
+        const mposBuf = await readOutput(mposPath, Math.min(MAX_SCORE_BYTES, remainingBytes));
+        remainingBytes -= mposBuf.length;
+
+        const sposXml = utf8.decode(sposBuf);
+        const mposXml = utf8.decode(mposBuf);
+        if (XMLValidator.validate(sposXml) !== true || XMLValidator.validate(mposXml) !== true) {
+          throw new Error('MuseScore position maps were not valid XML.');
+        }
+
+        const svgs: string[] = [];
+        for (const pageName of pageNames) {
+          if (remainingBytes <= 0) {
+            throw new Error(`MuseScore SVG output exceeds ${MAX_ENGRAVED_BYTES / MiB} MiB.`);
+          }
+          const svgBuf = await readOutput(join(directory, pageName), remainingBytes);
+          remainingBytes -= svgBuf.length;
+          const svgText = utf8.decode(svgBuf);
+          if (!/<svg\b/iu.test(svgText)) {
+            throw new Error(`MuseScore page "${pageName}" was not a valid SVG.`);
+          }
+          svgs.push(svgText);
+        }
+
+        const engraving: MuseScoreEngravingData = { svgs, sposXml, mposXml };
+        result.engraving = engraving;
+      } catch (error) {
+        warnings.push(`MuseScore native page layout could not be exported: ${(error as Error).message}`);
+      }
+    } else {
+      warnings.push('MuseScore native page layout could not be exported; using automatic score engraving.');
+    }
     if (soundFont) result.soundFont = soundFont;
     if (audio) result.audio = audio;
     const midiPath = join(directory, 'score.mid');

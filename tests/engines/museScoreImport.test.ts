@@ -7,6 +7,8 @@ import { strToU8, unzipSync, zipSync } from 'fflate';
 import { BasicMIDI } from 'spessasynth_core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { convertMuseScore } from '../../electron/main/museScoreImport';
+import { createDefaultProjectDocument } from '../../src/core/model/project';
+import { renderMuseScoreNativeScore } from '../../src/engines/score/museScoreSvg';
 import { createMinimalTestSf2 } from '../helpers/minimalSf2';
 
 const scoreEntry = 'score.mscx';
@@ -124,6 +126,15 @@ describe.runIf(Boolean(executable))('local MuseScore conversion', () => {
       .some(({ data }) => Buffer.from(data).equals(Buffer.from([0x09, 0x89, 0x68])))).toBe(true); // 96 BPM.
     expect(result.audio?.fileName).toMatch(/\.ogg$/i);
     expect(Buffer.from(result.audio!.bytes).subarray(0, 4).toString()).toBe('OggS');
+    expect(result.engraving?.svgs.length).toBeGreaterThanOrEqual(1);
+    expect(result.engraving?.svgs[0]).toContain('<svg');
+    expect(result.engraving?.sposXml).toContain('<events>');
+    expect(result.engraving?.mposXml).toContain('<elements>');
+
+    const nativeRendered = renderMuseScoreNativeScore(result.engraving!, createDefaultProjectDocument('Repeats'));
+    expect(nativeRendered).not.toBeNull();
+    expect(nativeRendered!.layoutIndex.systems.length).toBeGreaterThanOrEqual(1);
+    expect(nativeRendered!.layoutIndex.cursorRuns.length).toBeGreaterThanOrEqual(1);
   });
 
   it('uses real embedded media instead of a named decoy or a new audio render', async () => {

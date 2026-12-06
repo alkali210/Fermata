@@ -211,12 +211,19 @@ export interface VisualPreset {
   bloom: BloomConfig;
 }
 
+export interface MuseScoreEngravingData {
+  svgs: string[];
+  sposXml: string;
+  mposXml: string;
+}
+
 type ProjectScore =
   | {
       format: 'mscz';
       fileName: string;
       rawXml: string;
       midiBase64?: string;
+      engraving?: MuseScoreEngravingData;
     }
   | ({
       format: 'musicxml' | 'xml' | 'mxl';

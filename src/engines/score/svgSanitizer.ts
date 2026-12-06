@@ -42,7 +42,7 @@ export function sanitizeAndThemeScoreSvg(
   // 4. Strip external url(http...) references inside style attributes
   svg = svg.replace(/url\(\s*["']?\s*(?:https?:|\/\/)[^)]*\)/gi, 'none');
 
-  // 5. Remove any Verovio opaque white background rect if emitted directly inside page-margin or root
+  // 5. Remove opaque white full-page backgrounds (Verovio <rect> and MuseScore Studio <path>)
   if (theme.transparentBackground !== false) {
     svg = svg.replace(
       /<rect\b[^>]*\bfill\s*=\s*(?:"(?:#fff|#ffffff|white)"|'(?:#fff|#ffffff|white)')[^>]*\/?\s*>/gi,
@@ -54,12 +54,26 @@ export function sanitizeAndThemeScoreSvg(
         return match;
       },
     );
+    svg = svg.replace(
+      /<path\b[^>]*\bfill\s*=\s*(?:"(?:#fff|#ffffff|white)"|'(?:#fff|#ffffff|white)')[^>]*\/?\s*>/gi,
+      (match) => {
+        const cls = /\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(match);
+        const className = (cls?.[1] ?? cls?.[2] ?? '').trim();
+        const dAttr = /\bd\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(match);
+        const d = (dAttr?.[1] ?? dAttr?.[2] ?? '').trim();
+        if (className === '' && /^M\s*0[\s,]+0\b/i.test(d)) {
+          return '';
+        }
+        return match;
+      },
+    );
   }
 
   // 6. Inject clean vector theme <style> inside <svg ...>
   const styleBlock = `<style id="fermata-score-theme"><![CDATA[
 svg {
   background: transparent !important;
+  color: var(--fermata-score-ink);
   --fermata-score-ink: ${theme.inkColor};
   --fermata-score-highlight: ${theme.highlightColor};
 }

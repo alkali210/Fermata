@@ -26,10 +26,10 @@ import { MusicXmlImporter } from '@engines/score/musicXmlImporter';
 import {
   applyMuseScorePerformance,
   prepareMuseScoreMusicXml,
-  syncMuseScoreTimemap,
 } from '@engines/score/museScorePerformance';
-import { buildScoreLayoutIndex, type ScoreLayoutIndex } from '@engines/score/scoreFollower';
-import { renderProjectScore, type VerovioRenderResult } from '@engines/score/verovioEngine';
+import { renderAndIndexProjectScore } from '@engines/score/museScoreSvg';
+import type { ScoreLayoutIndex } from '@engines/score/scoreFollower';
+import type { VerovioRenderResult } from '@engines/score/verovioEngine';
 import { DEMO_PIANO_MUSICXML } from '../demo/demoScore';
 import { localizeDiagnostic, t } from '../locale';
 
@@ -167,18 +167,6 @@ async function importMuseScoreXml(rawXml: string, fileName: string, midi?: Uint8
   imported.scoreAsset.fileName = fileName;
   if (midi) imported.warnings.push(...applyMuseScorePerformance(imported.timelineIR, midi));
   return imported;
-}
-
-function updateScoreTimemap(asset: ScoreAsset, timeline: TimelineIR, rendered: VerovioRenderResult): void {
-  if (asset.format === 'mscz') {
-    syncMuseScoreTimemap(timeline, rendered);
-  } else {
-    timeline.timemap = rendered.timemap.map(({ tstamp, on, off }) => ({
-      tstampMs: tstamp,
-      onIds: on ?? [],
-      offIds: off ?? [],
-    }));
-  }
 }
 
 function computeSynthCacheKey(project: ProjectDocument, sfName: string): string {
@@ -473,6 +461,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
               fileName,
               rawXml,
               ...(conversion.midi ? { midiBase64: encodeBytesToBase64(conversion.midi) } : {}),
+              ...(conversion.engraving ? { engraving: conversion.engraving } : {}),
             }
           : {
               format: imported.scoreAsset.format === 'mxl' ? 'mxl' : 'musicxml',
@@ -488,10 +477,12 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
         },
       };
 
-      const vrv = await renderProjectScore(rawXml, nextProj);
+      const { renderResult: vrv, layoutIndex } = await renderAndIndexProjectScore(
+        rawXml,
+        nextProj,
+        imported.timelineIR,
+      );
       if (loadSeq !== documentLoadSeq) return;
-      updateScoreTimemap(imported.scoreAsset, imported.timelineIR, vrv);
-      const layoutIndex = buildScoreLayoutIndex(vrv);
 
       playActionSeq++;
       sharedAudioEngine.pause();
@@ -543,13 +534,15 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
     const renderSeq = ++verovioRenderSeq;
     const capturedDocLoadSeq = documentLoadSeq;
     try {
-      const vrv = await renderProjectScore(scoreAsset.rawXml, project);
+      const nextTimeline = { ...timeline };
+      const { renderResult: vrv, layoutIndex } = await renderAndIndexProjectScore(
+        scoreAsset.rawXml,
+        project,
+        nextTimeline,
+      );
       if (renderSeq !== verovioRenderSeq || capturedDocLoadSeq !== documentLoadSeq) {
         return;
       }
-      const nextTimeline = { ...timeline };
-      updateScoreTimemap(scoreAsset, nextTimeline, vrv);
-      const layoutIndex = buildScoreLayoutIndex(vrv);
       set((s) => ({
         timeline: nextTimeline,
         verovioResult: vrv,
@@ -648,11 +641,15 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
         if (loadSeq !== documentLoadSeq) return;
 
         if (imported?.scoreAsset.rawXml) {
-          vrv = await renderProjectScore(imported.scoreAsset.rawXml, doc);
+          const rendered = await renderAndIndexProjectScore(
+            imported.scoreAsset.rawXml,
+            doc,
+            imported.timelineIR,
+          );
           if (loadSeq !== documentLoadSeq) return;
           for (const warning of imported.warnings) warnings.push(localizeDiagnostic(warning));
-          updateScoreTimemap(imported.scoreAsset, imported.timelineIR, vrv);
-          layoutIndex = buildScoreLayoutIndex(vrv);
+          vrv = rendered.renderResult;
+          layoutIndex = rendered.layoutIndex;
         }
       }
 
