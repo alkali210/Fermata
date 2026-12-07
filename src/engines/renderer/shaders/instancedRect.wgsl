@@ -9,12 +9,12 @@ struct RectInstance {
   rect: vec4f,         // x, y, width, height (pixels)
   colorTop: vec4f,     // linear RGBA
   colorBottom: vec4f,  // linear RGBA
-  params: vec4f,       // radius, emission, glow extent, border highlight (opal/acrylic: clipped tip in logical px)
+  params: vec4f,       // radius, emission, glow extent, clipped tip in logical px
   // Kind: flat=0, whiteKey=1, blackKey=2, softRect=3, softContact=4, glowBand=5,
   // glossy=6, neon=7, outline=9, pulseContact=10, auroraBand=11, laserBand=12.
   // shockwave=13, currentContact=14, streamlineBand=15, opal=16, acrylic=17, liquid glass=18,
   // glass capsule=19, faceted crystal=20.
-  styleInfo: vec4f,    // kind, press/radiance, strike/progress/phase, black-key flag or material phase
+  styleInfo: vec4f,    // kind, press/radiance, held-note boost/progress/phase, black-key flag or material phase
 };
 
 @group(0) @binding(0) var<uniform> uScene: SceneUniforms;
@@ -114,7 +114,7 @@ fn fsGlassNote(in: VsOut) -> @location(0) vec4f {
   let radius = min(in.params.x, halfShortSide);
   let dist = sdRoundedBox(in.localPx, in.halfSize, radius);
   let glowWidth = max(1.0, in.params.z);
-  let emission = in.params.y;
+  let emission = in.params.y + in.styleInfo.z;
   if (dist >= 0.75 && (emission <= 0.0 || dist >= glowWidth)) { discard; }
   let coverage = 1.0 - smoothstep(-0.75, 0.75, dist);
   let v = clamp(0.5 + in.localPx.y / max(1.0, 2.0 * in.halfSize.y), 0.0, 1.0);
@@ -325,7 +325,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
   let baseCol = mix(in.colorTop, in.colorBottom, vT);
   let press = clamp(in.styleInfo.y, 0.0, 1.0);
   let emissive = in.params.y;
-  let noteRadiance = in.styleInfo.y;
+  let noteRadiance = in.styleInfo.y * (1.0 + in.styleInfo.z);
 
   if (styleKind == 16u) {
     let tint = baseCol.rgb;
@@ -350,9 +350,8 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     let peak = max(tint.r, max(tint.g, tint.b));
     let film = mix(vec3f(0.74, 0.87, 1.0), vec3f(1.0, 0.91, 0.68), grain);
     let reflected = mix(tint, vec3f(peak), 0.72) * light * film;
-    let strike = in.styleInfo.z * exp(-7.0 * (1.0 - vT));
     let face = tint * mix(light, vec3f(1.0), 0.34) * (0.68 + 0.30 * emissive)
-      + reflected * (0.12 + 0.54 * lustre + 0.34 * strike);
+      + reflected * (0.12 + 0.54 * lustre);
     // Use colour, not oscillating coverage, for the nacre. Background detail
     // should remain equally visible through neighbouring regions of the note.
     let alpha = baseCol.a * mix(haloAlpha, 0.44, fillAlpha);
@@ -366,11 +365,10 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     let capsuleR = select(r, max(r, min(maxRadius * 0.88, max(7.0 * scale, maxRadius * 0.72))), in.params.x > 0.5);
     let capDist = sdRoundedBox(in.localPx, in.halfSize, capsuleR);
     let capFill = 1.0 - smoothstep(-0.75, 0.75, capDist);
-    let strike = clamp(in.styleInfo.z, 0.0, 2.0) * exp(-(1.0 - vT) * 6.5);
     let halo = exp(-max(0.0, capDist) / (glowWidth * 0.44))
       * (1.0 - smoothstep(glowWidth * 0.65, glowWidth, capDist));
-    let haloRgb = tint * (0.85 + emissive * 0.78 + strike * 0.6);
-    let haloAlpha = halo * min(0.60, 0.22 + emissive * 0.26 + strike * 0.24);
+    let haloRgb = tint * (0.85 + emissive * 0.78);
+    let haloAlpha = halo * min(0.60, 0.22 + emissive * 0.26);
     if (capFill <= 0.002) {
       if (haloAlpha * baseCol.a < 0.002) { discard; }
       return vec4f(haloRgb * noteRadiance, haloAlpha * baseCol.a);
@@ -421,9 +419,9 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     let wallRgb = wallTint * (0.95 + 0.85 * emissive) * (0.08 + 1.55 * fresnel + 0.65 * outerLip + causticGlow);
     let specRgb = mix(tint, vec3f(1.0), 0.86) * (softPatchA + softPatchB)
       + mix(tint, vec3f(1.0), 0.52) * horizonBand;
-    let bodyRgb = wallRgb + specRgb + mix(tint, vec3f(1.0), 0.65) * strike * 1.35;
+    let bodyRgb = wallRgb + specRgb;
     let bodyAlpha = clamp(
-      0.08 + 0.86 * fresnel + 0.48 * outerLip + causticGlow * 0.35 + softPatchA * 0.45 + softPatchB * 0.28 + strike * 0.48,
+      0.08 + 0.86 * fresnel + 0.48 * outerLip + causticGlow * 0.35 + softPatchA * 0.45 + softPatchB * 0.28,
       0.0,
       1.0,
     );
@@ -439,7 +437,6 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     let scale = uScene.logicalScale;
     let tint = baseCol.rgb;
     let deepTint = pow(max(tint, vec3f(0.001)), vec3f(1.52));
-    let strike = clamp(in.styleInfo.z, 0.0, 2.0) * exp(-(1.0 - vT) * 6.5);
 
     // Pointed hexagonal quartz prism for elongated notes; octagonal brilliant gem for short notes.
     let aspect = in.halfSize.y / max(1.0, in.halfSize.x);
@@ -463,8 +460,8 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
 
     let halo = exp(-max(0.0, gemDist) / (glowWidth * 0.42))
       * (1.0 - smoothstep(glowWidth * 0.68, glowWidth, gemDist));
-    let haloRgb = mix(deepTint, tint, 0.65) * (0.48 + emissive * 0.58 + strike * 0.55);
-    let haloAlpha = halo * min(0.58, 0.18 + emissive * 0.24 + strike * 0.24);
+    let haloRgb = mix(deepTint, tint, 0.65) * (0.48 + emissive * 0.58);
+    let haloAlpha = halo * min(0.58, 0.18 + emissive * 0.24);
     if (gemFill <= 0.002) {
       if (haloAlpha * baseCol.a < 0.002) { discard; }
       return vec4f(haloRgb * noteRadiance, haloAlpha * baseCol.a);
@@ -575,10 +572,9 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     let glowGain = 0.56 + 0.36 * emissive;
     let bodyRgb = jewelColor * (facetShade * glowGain)
       + mix(tint, fireSpectrum, 0.55) * (fireEnergy * (0.42 + 0.32 * emissive))
-      + mix(tint, vec3f(1.0), 0.84) * (flash + edgeCatch + ridgeCatch)
-      + mix(tint, vec3f(1.0), 0.55) * strike * 1.15;
+      + mix(tint, vec3f(1.0), 0.84) * (flash + edgeCatch + ridgeCatch);
 
-    let bodyAlpha = clamp(0.82 + facetShade * 0.16 + flash * 0.25 + strike * 0.25, 0.0, 1.0);
+    let bodyAlpha = min(1.0, 0.82 + facetShade * 0.16 + flash * 0.25);
     let outAlpha = mix(haloAlpha, bodyAlpha, gemFill) * baseCol.a;
     if (outAlpha < 0.002) { discard; }
     let outRgb = mix(haloRgb, bodyRgb, gemFill);
@@ -655,18 +651,15 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     let glassRidge = exp(-(ridgeDist * ridgeDist)) * 0.28;
     let softCore = (1.0 - pow(abs(uT - 0.5) * 2.0, 1.8)) * 0.14;
     let outerBevelDark = mix(1.0, 0.48, smoothstep(-1.6, 0.0, dist));
-    let innerSpecularRim = (1.0 - smoothstep(-2.4, -0.4, dist)) * smoothstep(-3.4, -1.6, dist) * (0.28 + in.params.w * 0.25);
+    let innerSpecularRim = (1.0 - smoothstep(-2.4, -0.4, dist)) * smoothstep(-3.4, -1.6, dist) * 0.3925;
     let topMeniscus = exp(-vT * 14.0) * 0.22;
-
-    let strikeGlow = clamp(in.styleInfo.z, 0.0, 2.0);
-    let contactFlash = exp(-(1.0 - vT) * 7.5) * strikeGlow;
 
     var jewelRgb = baseCol.rgb * pitchShade * outerBevelDark * (0.76 + softCore + glassRidge);
     jewelRgb += mix(baseCol.rgb, vec3f(1.0, 1.0, 1.0), 0.65) * (innerSpecularRim + topMeniscus);
-    jewelRgb = jewelRgb * (1.0 + emissive * 0.85) + mix(baseCol.rgb, vec3f(1.0, 1.0, 1.0), 0.6) * contactFlash * 0.95;
+    jewelRgb *= 1.0 + emissive * 0.85;
 
     let haloRgb = baseCol.rgb * pitchShade * (0.38 + emissive * 0.65);
-    let outerHaloAlpha = glowMask * baseCol.a * min(0.85, (emissive * 0.36 + strikeGlow * 0.25));
+    let outerHaloAlpha = glowMask * baseCol.a * min(0.85, emissive * 0.36);
     let finalAlpha = max(fillAlpha * baseCol.a, outerHaloAlpha);
     if (finalAlpha < 0.002) {
       discard;
@@ -676,19 +669,17 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
   }
 
   if (styleKind == 7u || styleKind == 9u) {
-    let strike = clamp(in.styleInfo.z, 0.0, 2.0) * exp(-(1.0 - vT) * 7.0);
-    let litColor = mix(baseCol.rgb, vec3f(1.0), min(0.7, strike * 0.45));
     let rimWidth = min(max(0.9, 1.75 * uScene.logicalScale), maxRadius * 0.68);
     let rim = fillAlpha * smoothstep(-rimWidth - 0.65, -rimWidth + 0.65, dist);
     if (styleKind == 9u) {
       // A hollow track-colored outline; the background remains visible through the note.
-      return vec4f(litColor * (1.18 + emissive * 0.8) * noteRadiance, rim * baseCol.a);
+      return vec4f(baseCol.rgb * (1.18 + emissive * 0.8) * noteRadiance, rim * baseCol.a);
     }
 
     // Neon: an emissive tube around a darker tinted center and a soft exterior halo.
     let halo = exp(-max(0.0, dist) / (glowWidth * 0.36))
       * (1.0 - smoothstep(glowWidth * 0.65, glowWidth, dist));
-    let rimRgb = mix(litColor, vec3f(1.0), 0.37) * (1.75 + emissive);
+    let rimRgb = mix(baseCol.rgb, vec3f(1.0), 0.37) * (1.75 + emissive);
     let bodyRgb = mix(baseCol.rgb * (0.26 + emissive * 0.28), rimRgb, rim);
     let haloRgb = baseCol.rgb * (1.05 + emissive * 0.7);
     let alpha = mix(halo * 0.62, 1.0, fillAlpha) * baseCol.a;
@@ -696,11 +687,9 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
   }
 
   // Style 0: Clean flat rounded waterfall note bar (default)
-  let strikeGlow = clamp(in.styleInfo.z, 0.0, 2.0);
-  let contactFlash = exp(-(1.0 - vT) * 7.0) * strikeGlow;
-  let bodyRgb = baseCol.rgb * (1.0 + emissive * 0.85) + mix(baseCol.rgb, vec3f(1.0, 1.0, 1.0), 0.5) * contactFlash * 0.75;
+  let bodyRgb = baseCol.rgb * (1.0 + emissive * 0.85);
   let haloRgb = baseCol.rgb * (0.42 + emissive * 0.75);
-  let outerHaloAlpha = glowMask * baseCol.a * min(0.85, (emissive * 0.36 + strikeGlow * 0.25));
+  let outerHaloAlpha = glowMask * baseCol.a * min(0.85, emissive * 0.36);
   let finalAlpha = max(fillAlpha * baseCol.a, outerHaloAlpha);
   if (finalAlpha < 0.002) {
     discard;

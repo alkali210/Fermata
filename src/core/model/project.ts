@@ -126,11 +126,12 @@ export interface WaterfallVisualConfig {
   noteCornerRadiusPx: number;
   noteOpacity: number;
   noteStyle: WaterfallNoteStyle;
+  darkenBlackKeyNotes: boolean;
   noteGradient: NoteGradientConfig;
   stageColor: StageColorConfig;
   emissiveIntensity: number;
   velocityResponsive: boolean;
-  hitPulseIntensity: number;
+  heldNoteHighlightIntensity: number;
   releaseDecaySeconds: number;
   keyboard: {
     minMidiPitch: number;
@@ -315,11 +316,12 @@ export function createDefaultVisualPreset(): VisualPreset {
       noteCornerRadiusPx: 4,
       noteOpacity: 1,
       noteStyle: 'flat',
+      darkenBlackKeyNotes: false,
       noteGradient: { style: 'track', ...NOTE_GRADIENT_PALETTES.ocean },
       stageColor: createDefaultStageColorConfig(),
       emissiveIntensity: 0.7,
       velocityResponsive: true,
-      hitPulseIntensity: 1,
+      heldNoteHighlightIntensity: 1,
       releaseDecaySeconds: 0.18,
       keyboard: {
         minMidiPitch: 21,

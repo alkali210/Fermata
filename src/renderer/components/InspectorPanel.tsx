@@ -1337,6 +1337,11 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }}
                 onChange={(noteStyle) => updateProject((d) => { d.visual.waterfall.noteStyle = noteStyle; })}
               />
+              <ToggleRow
+                label={t('Darken black-key notes')}
+                checked={v.waterfall.darkenBlackKeyNotes}
+                onChange={(checked) => updateProject((d) => { d.visual.waterfall.darkenBlackKeyNotes = checked; })}
+              />
               <SliderRow
                 label={t('Fall speed')}
                 value={v.waterfall.speedPxPerSecond}
@@ -1415,14 +1420,14 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <SliderRow
-                label={t('Strike pulse')}
-                value={v.waterfall.hitPulseIntensity}
+                label={t('Held-note brightness')}
+                value={v.waterfall.heldNoteHighlightIntensity}
                 min={0}
                 max={2.5}
                 step={0.05}
                 onChange={(val) =>
                   updateProject((d) => {
-                    d.visual.waterfall.hitPulseIntensity = val;
+                    d.visual.waterfall.heldNoteHighlightIntensity = val;
                   })
                 }
               />

@@ -8,6 +8,10 @@ fn filamentReach() -> f32 {
   return 32.0 * uHit.logicalScale + 3.6 * uHit.motion.z;
 }
 
+fn beamSideReach() -> f32 {
+  return 68.0 * uHit.logicalScale + 0.46 * uHit.motion.z;
+}
+
 @vertex
 fn vsMain(@builtin(vertex_index) vid: u32) -> VsOut {
   var corners = array<vec2f, 6>(
@@ -19,7 +23,8 @@ fn vsMain(@builtin(vertex_index) vid: u32) -> VsOut {
     vec2f(1.0, 1.0)
   );
   let c = corners[vid];
-  let xPx = mix(uHit.xRange.x, uHit.xRange.y, c.x);
+  let reach = beamSideReach();
+  let xPx = mix(max(0.0, uHit.xRange.x - reach), min(uHit.viewportSize.x, uHit.xRange.y + reach), c.x);
   let above = select(68.0 * uHit.logicalScale, filamentReach(), uHit.motion.x == 2.0);
   let top = max(uHit.motion.w, uHit.yPos - above - uHit.coreHalfWidthPx - 1.0);
   let bottom = min(uHit.viewportSize.y, uHit.yPos + 96.0 * uHit.logicalScale + uHit.coreHalfWidthPx);
@@ -80,11 +85,15 @@ fn filamentRay(x: f32, rise: f32, span: f32) -> vec3f {
 }
 
 // Scattered light is composited after the keys, not multiplied by their opacity.
-fn keyboardWash(below: f32, activity: f32) -> vec2f {
+fn keyboardWash(below: f32, activity: f32, overhang: f32) -> vec2f {
   let depth = below / uHit.logicalScale;
   let reach = 15.0 + 17.0 * activity + 0.22 * uHit.motion.z / uHit.logicalScale;
-  let falloff = smoothstep(0.0, 3.0, depth) * (1.0 - smoothstep(64.0, 96.0, depth))
+  var falloff = smoothstep(0.0, 3.0, depth) * (1.0 - smoothstep(64.0, 96.0, depth))
     * exp(-depth / reach);
+  if (overhang > 0.0) {
+    let side = overhang / (6.0 * uHit.logicalScale + 0.27 * below + 0.12 * uHit.motion.z);
+    falloff *= exp2(-side * side);
+  }
   return falloff * vec2f(0.36, 1.65 * activity); // carrier, note response
 }
 
@@ -105,11 +114,11 @@ fn foldedEdge(s: f32, time: f32, tickMask: u32) -> f32 {
   return mix(a, b, smoothstep(0.0, 1.0, fract(time)));
 }
 
-fn filamentLight(pos: vec2f) -> vec3f {
+fn filamentLight(pos: vec2f, overhang: f32, cap: f32) -> vec3f {
   let span = uHit.xRange.y - uHit.xRange.x;
   let x = (pos.x - uHit.xRange.x) / span;
   let scale = uHit.logicalScale;
-  let along = (pos.x - uHit.xRange.x) / scale;
+  let along = clamp(x, 0.0, 1.0) * span / scale;
   let phase = uHit.motion.y;
   let turns = phase / TAU;
   let signedY = pos.y - uHit.yPos;
@@ -118,7 +127,7 @@ fn filamentLight(pos: vec2f) -> vec3f {
   let axis = signedY - sway * 0.9 * scale;
   let d = abs(axis);
   let w = uHit.coreHalfWidthPx;
-  let core = 1.0 - smoothstep(max(0.0, w - 0.5), w + 0.65, d);
+  let core = (1.0 - smoothstep(max(0.0, w - 0.5), w + 0.65, d)) * cap;
   let response = beamResponseAt(x);
   let activity = beamActivity(response);
   let rim = uHit.color.rgb;
@@ -126,7 +135,7 @@ fn filamentLight(pos: vec2f) -> vec3f {
   let noteTint = beamNoteTint(response);
   let strike = mix(noteTint, vec3f(max(noteTint.r, max(noteTint.g, noteTint.b))), 0.43);
   let rise = max(uHit.yPos - pos.y, 0.0);
-  let outside = max(0.0, d - w);
+  let outside = max(0.0, length(vec2f(d, overhang)) - w);
   let sheath = exp2(-outside / (1.4 * scale));
   let pool = exp2(-outside / (scale * (4.2 + 10.0 * activity) + uHit.motion.z * 0.12));
   let below = max(0.0, pos.y - uHit.yPos);
@@ -134,7 +143,7 @@ fn filamentLight(pos: vec2f) -> vec3f {
   var ray = vec3f(0.0);
   if (below == 0.0) { ray = filamentRay(x, rise, span); }
   var fold = 0.0;
-  if (d < w + 13.0 * scale + 2.0) {
+  if (cap > 0.0 && d < w + 13.0 * scale + 2.0) {
     // Slow lateral drift changes the segment lengths; shorter creases ride the longer folds.
     let drift = sin(along * 0.023 - phase * 0.5);
     let broad = foldedEdge((along + 7.0 * drift) / 53.0, turns * 4.0, 63u);
@@ -148,26 +157,32 @@ fn filamentLight(pos: vec2f) -> vec3f {
     let ribbon = 1.0 - smoothstep(0.0, max(0.75, scale), spanDist);
     fold = 1.12 * ridge + 0.27 * ribbon;
   }
-  let wash = keyboardWash(below, activity);
+  let wash = keyboardWash(below, activity, overhang);
   // Keep the continuous ribbon independent of the local light from sounding notes.
-  let carrier = hot * (core * 1.05 + fold) + rim * (0.66 * sheath + 0.31 * pool * topFade + wash.x);
+  let carrier = hot * (core * 1.05 + fold * cap) + rim * (0.66 * sheath + 0.31 * pool * topFade + wash.x);
   return carrier + strike * (core * 4.2 * activity)
     + noteTint * (2.1 * activity * pool * topFade + wash.y) + ray * topFade;
 }
 
 @fragment
 fn fsMain(in: VsOut) -> @location(0) vec4f {
+  // Cap the line itself, but let scattered light roll off beyond either end.
+  let overhang = max(0.0, max(uHit.xRange.x - in.pos.x, in.pos.x - uHit.xRange.y));
+  let cap = 1.0 - smoothstep(0.0, 1.0, overhang);
+  let sideReach = beamSideReach();
+  let sideFade = 1.0 - smoothstep(0.75 * sideReach, sideReach, overhang);
+  let intensity = uHit.intensity * sideFade;
   if (uHit.motion.x == 2.0) {
-    return vec4f(filamentLight(in.pos.xy) * uHit.intensity, 1.0);
+    return vec4f(filamentLight(in.pos.xy, overhang, cap) * intensity, 1.0);
   }
   let signedDistance = in.pos.y - uHit.yPos;
-  let distancePx = abs(signedDistance);
+  let distancePx = length(vec2f(signedDistance, overhang));
   let w = uHit.coreHalfWidthPx;
-  let core = 1.0 - smoothstep(max(0.0, w - 0.48), w + 0.58, distancePx);
+  let core = (1.0 - smoothstep(max(0.0, w - 0.48), w + 0.58, abs(signedDistance))) * cap;
   let x = (in.pos.x - uHit.xRange.x) / (uHit.xRange.y - uHit.xRange.x);
   let response = beamResponseAt(x);
   let activity = beamActivity(response);
-  let motion = beamMotion(x);
+  let motion = beamMotion(clamp(x, 0.0, 1.0));
   let tint = beamTint(response);
   let hot = mix(tint, vec3f(1.0), 0.37 + 0.42 * activity);
   let scale = uHit.logicalScale;
@@ -176,8 +191,8 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
   let halo = exp(-distancePx / width)
     * (1.0 - smoothstep(45.0, 68.0, distancePx / scale))
     * smoothstep(0.0, 3.0 * scale, in.pos.y - uHit.motion.w);
-  let wash = keyboardWash(below, activity);
+  let wash = keyboardWash(below, activity, overhang);
   let energy = hot * core * (0.64 + 0.14 * motion + 2.9 * activity)
     + tint * (halo * (0.13 + 0.10 * motion + 1.0 * activity) + wash.x + wash.y);
-  return vec4f(energy * uHit.intensity, 1.0);
+  return vec4f(energy * intensity, 1.0);
 }

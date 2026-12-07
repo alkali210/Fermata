@@ -77,6 +77,50 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     expect(restoredPreset.particles).toEqual(preset.particles);
   });
 
+  it.each([true, false])('preserves explicitly setting black-key note shading to %s', (darkenBlackKeyNotes) => {
+    const doc = createDefaultProjectDocument();
+    Object.assign(doc.visual.waterfall, { noteStyle: 'glossy', darkenBlackKeyNotes });
+    expect(parseProjectDocument(serializeProjectDocument(doc)).visual.waterfall.darkenBlackKeyNotes)
+      .toBe(darkenBlackKeyNotes);
+    expect(parseVisualPreset(serializeVisualPreset(doc.visual)).waterfall.darkenBlackKeyNotes)
+      .toBe(darkenBlackKeyNotes);
+  });
+
+  it.each([['glossy', true], ['flat', false]])('preserves the black-key shading of legacy %s notes', (noteStyle, expected) => {
+    const visual = { schemaVersion: SCHEMA_VERSION, waterfall: { noteStyle } };
+    expect(parseProjectDocument(JSON.stringify({ schemaVersion: SCHEMA_VERSION, visual }))
+      .visual.waterfall.darkenBlackKeyNotes).toBe(expected);
+    expect(parseVisualPreset(JSON.stringify(visual)).waterfall.darkenBlackKeyNotes).toBe(expected);
+  });
+
+  it('rejects a non-boolean black-key note shading setting', () => {
+    const visual = { schemaVersion: SCHEMA_VERSION, waterfall: { darkenBlackKeyNotes: 'false' } };
+    expect(() => parseProjectDocument(JSON.stringify({ schemaVersion: SCHEMA_VERSION, visual })))
+      .toThrow('waterfall.darkenBlackKeyNotes');
+    expect(() => parseVisualPreset(JSON.stringify(visual))).toThrow('waterfall.darkenBlackKeyNotes');
+  });
+
+  it.each([0, 1.35])('migrates strike pulse %s to held-note brightness and saves only the new setting', (intensity) => {
+    const visual = { schemaVersion: SCHEMA_VERSION, waterfall: { hitPulseIntensity: intensity } };
+    const project = parseProjectDocument(JSON.stringify({ schemaVersion: SCHEMA_VERSION, visual }));
+    const preset = parseVisualPreset(JSON.stringify(visual));
+    const projectJson = serializeProjectDocument(project);
+    const presetJson = serializeVisualPreset(preset);
+    for (const waterfall of [JSON.parse(projectJson).visual.waterfall, JSON.parse(presetJson).waterfall]) {
+      expect(waterfall.heldNoteHighlightIntensity).toBe(intensity);
+      expect(waterfall).not.toHaveProperty('hitPulseIntensity');
+    }
+    expect(parseProjectDocument(projectJson).visual.waterfall.heldNoteHighlightIntensity).toBe(intensity);
+    expect(parseVisualPreset(presetJson).waterfall.heldNoteHighlightIntensity).toBe(intensity);
+  });
+
+  it('validates the explicit held-note brightness instead of falling back to the old pulse', () => {
+    const visual = { schemaVersion: SCHEMA_VERSION, waterfall: { hitPulseIntensity: 1, heldNoteHighlightIntensity: -1 } };
+    expect(() => parseProjectDocument(JSON.stringify({ schemaVersion: SCHEMA_VERSION, visual })))
+      .toThrow('waterfall.heldNoteHighlightIntensity');
+    expect(() => parseVisualPreset(JSON.stringify(visual))).toThrow('waterfall.heldNoteHighlightIntensity');
+  });
+
   it('round-trips a borderless liquid glass backplate with no additional blur', () => {
     const doc = createDefaultProjectDocument();
     const backplate = doc.visual.score.backplate;

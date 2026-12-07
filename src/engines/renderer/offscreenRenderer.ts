@@ -995,6 +995,7 @@ export class WebGpuOffscreenRenderer {
     pressAmount = 0,
     aux0 = 0,
     aux1 = 0,
+    tintScale = 1,
   ): void {
     if (index >= MAX_RECT_INSTANCES) return;
     const o = index * RECT_FLOATS_PER_INSTANCE;
@@ -1003,13 +1004,13 @@ export class WebGpuOffscreenRenderer {
     s[o + 1] = y;
     s[o + 2] = w;
     s[o + 3] = h;
-    s[o + 4] = topRgba[0];
-    s[o + 5] = topRgba[1];
-    s[o + 6] = topRgba[2];
+    s[o + 4] = topRgba[0] * tintScale;
+    s[o + 5] = topRgba[1] * tintScale;
+    s[o + 6] = topRgba[2] * tintScale;
     s[o + 7] = topRgba[3];
-    s[o + 8] = botRgba[0];
-    s[o + 9] = botRgba[1];
-    s[o + 10] = botRgba[2];
+    s[o + 8] = botRgba[0] * tintScale;
+    s[o + 9] = botRgba[1] * tintScale;
+    s[o + 10] = botRgba[2] * tintScale;
     s[o + 11] = botRgba[3];
     s[o + 12] = cornerRadiusPx;
     s[o + 13] = emissiveBoost;
@@ -1192,7 +1193,7 @@ export class WebGpuOffscreenRenderer {
     let rectCount = 0;
 
     // 5a. Track lookup + stage gradient + keyboard geometry + history-independent release glow
-    const { noteGradient, noteOpacity, stageColor } = visual.waterfall;
+    const { darkenBlackKeyNotes, noteGradient, noteOpacity, stageColor } = visual.waterfall;
     const useStageGradient = stageColor.mode === 'stage-gradient';
     const stageAngle = stageColor.angleDegrees;
     const stageStopsSrgb: SrgbTriple[] = useStageGradient
@@ -1301,6 +1302,7 @@ export class WebGpuOffscreenRenderer {
     const noteGap = visual.waterfall.noteGapPx * uiScale;
     const cornerR = visual.waterfall.noteCornerRadiusPx * uiScale;
     const noteStyleKind = NOTE_STYLE_KIND[visual.waterfall.noteStyle];
+    const glossy = noteStyleKind === NOTE_STYLE_KIND.glossy;
     const noteGlowPx = (
       noteStyleKind === NOTE_STYLE_KIND.neon ? 12
         : noteStyleKind === NOTE_STYLE_KIND['glass-capsule'] ? 7.5
@@ -1318,6 +1320,7 @@ export class WebGpuOffscreenRenderer {
       && (this.scoreView !== null || backplate.enabled || visual.score.cursorEnabled);
     // Account for samples just outside the unwarped note silhouette.
     const noteSampleReach = (liquidGlass ? 38 : 6) * uiScale;
+    const heldNoteBoost = 0.2 * visual.waterfall.heldNoteHighlightIntensity;
     const scoreBlurReach = liquidBackplate ? 64 * uiScale : 0;
     let sampleScoreIntoNotes = false;
     let notesBehindScore = false;
@@ -1352,11 +1355,8 @@ export class WebGpuOffscreenRenderer {
       }
       if (waterfallBottom - clampedBottom < 24 * uiScale) spillNoteCount = rectCount - noteStartIdx + 1;
 
-      const isStruck = perfMicros >= note.startMicros && perfMicros < note.endMicros;
-      const strikeAgeSec = Math.max(0, (perfMicros - note.startMicros) / 1_000_000);
-      const hitPulse = isStruck ? Math.exp(-strikeAgeSec * 14) * visual.waterfall.hitPulseIntensity : 0;
+      const heldBoost = perfMicros >= note.startMicros && perfMicros < note.endMicros ? heldNoteBoost : 0;
       const velScale = noteVelocityScale(note.velocity, velocityResponsive);
-      const emissive = visual.waterfall.emissiveIntensity + hitPulse;
 
       let topCol: LinearRgba;
       let bottomCol: LinearRgba;
@@ -1388,6 +1388,7 @@ export class WebGpuOffscreenRenderer {
         }
       }
 
+      const shadeBlackKey = darkenBlackKeyNotes && key.isBlack;
       this.writeRectInstance(
         rectCount++,
         x,
@@ -1397,13 +1398,15 @@ export class WebGpuOffscreenRenderer {
         topCol,
         bottomCol,
         cornerR,
-        emissive,
+        visual.waterfall.emissiveIntensity,
         noteGlowPx,
-        opal || acrylic || crystal ? (yBottom - clampedBottom) / uiScale : (isStruck ? 1.0 : 0.45),
+        opal || acrylic || crystal ? (yBottom - clampedBottom) / uiScale : 0,
         noteStyleKind,
         velScale,
-        hitPulse,
-        opal ? pearlPhase + note.midiPitch * 2.39996 : Number(key.isBlack),
+        heldBoost,
+        // Glossy already shades the body and halo independently of its specular highlights.
+        opal ? pearlPhase + note.midiPitch * 2.39996 : Number(glossy && shadeBlackKey),
+        shadeBlackKey && !glossy ? 0.78 : 1,
       );
     }
     const noteInstanceCount = rectCount - noteStartIdx;

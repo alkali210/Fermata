@@ -506,6 +506,14 @@ function validateVisualPresetObject(parsed: Record<string, unknown>, pathPrefix:
                   };
                 })();
 
+          const noteStyle = readOptionalField(
+            wObj,
+            'noteStyle',
+            d.waterfall.noteStyle,
+            (v, p) => v === 'capsule' ? 'flat' : expectChoice(v, p, WATERFALL_NOTE_STYLES),
+            wp,
+          );
+
           return {
             speedPxPerSecond: readOptionalField(
               wObj,
@@ -535,12 +543,11 @@ function validateVisualPresetObject(parsed: Record<string, unknown>, pathPrefix:
               (v, p) => expectNumber(v, p, { min: 0, max: 1 }),
               wp,
             ),
-            noteStyle: readOptionalField(
-              wObj,
-              'noteStyle',
-              d.waterfall.noteStyle,
-              (v, p) => v === 'capsule' ? 'flat' : expectChoice(v, p, WATERFALL_NOTE_STYLES),
-              wp,
+            noteStyle,
+            darkenBlackKeyNotes: readOptionalField(
+              wObj, 'darkenBlackKeyNotes',
+              // Older Glossy 3D presets always shaded black-key notes.
+              noteStyle === 'glossy', expectBoolean, wp,
             ),
             noteGradient: wObj['noteGradient'] === undefined
               ? {
@@ -568,10 +575,10 @@ function validateVisualPresetObject(parsed: Record<string, unknown>, pathPrefix:
               expectBoolean,
               wp,
             ),
-            hitPulseIntensity: readOptionalField(
+            heldNoteHighlightIntensity: readOptionalField(
               wObj,
-              'hitPulseIntensity',
-              d.waterfall.hitPulseIntensity,
+              wObj['heldNoteHighlightIntensity'] === undefined ? 'hitPulseIntensity' : 'heldNoteHighlightIntensity',
+              d.waterfall.heldNoteHighlightIntensity,
               (v, p) => expectNumber(v, p, { min: 0 }),
               wp,
             ),
