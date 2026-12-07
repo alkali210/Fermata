@@ -23,7 +23,10 @@ export interface VideoCodecProbeEntry {
   error?: string;
 }
 
-type ExportVideoCodec = 'avc' | 'hevc' | 'vp9';
+const VIDEO_CODEC_IDS = {
+  h264: 'avc', h265: 'hevc', vp9: 'vp9', av1: 'av1',
+} as const satisfies Record<ExportConfig['videoCodec'], string>;
+type ExportVideoCodec = (typeof VIDEO_CODEC_IDS)[keyof typeof VIDEO_CODEC_IDS];
 
 export interface VideoEncoderSelection {
   codec: ExportVideoCodec;
@@ -65,11 +68,45 @@ function hevcMainCodecStrings(width: number, height: number, fps: number, bitrat
   return candidates;
 }
 
+// AV1 Annex A, Main profile/tier (https://aomediacodec.github.io/av1-spec/#levels).
+// [level index, max picture samples, max width, max height, max display samples/s, max Mbps]
+const AV1_MAIN_LEVELS = [
+  ['00', 147_456, 2048, 1152, 4_423_680, 1.5],
+  ['01', 278_784, 2816, 1584, 8_363_520, 3],
+  ['04', 665_856, 4352, 2448, 19_975_680, 6],
+  ['05', 1_065_024, 5504, 3096, 31_950_720, 10],
+  ['08', 2_359_296, 6144, 3456, 70_778_880, 12],
+  ['09', 2_359_296, 6144, 3456, 141_557_760, 20],
+  ['12', 8_912_896, 8192, 4352, 267_386_880, 30],
+  ['13', 8_912_896, 8192, 4352, 534_773_760, 40],
+  ['14', 8_912_896, 8192, 4352, 1_069_547_520, 60],
+  ['15', 8_912_896, 8192, 4352, 1_069_547_520, 60],
+  ['16', 35_651_584, 16384, 8704, 1_069_547_520, 60],
+  ['17', 35_651_584, 16384, 8704, 2_139_095_040, 100],
+  ['18', 35_651_584, 16384, 8704, 4_278_190_080, 160],
+  ['19', 35_651_584, 16384, 8704, 4_278_190_080, 160],
+] as const;
+
+function av1MainCodecStrings(width: number, height: number, fps: number, bitrate: number): string[] {
+  const samples = width * height;
+  const displayRate = samples * fps;
+  const candidates: string[] = [];
+  for (const [level, pictureLimit, widthLimit, heightLimit, displayRateLimit, mbpsLimit] of AV1_MAIN_LEVELS) {
+    if (samples <= pictureLimit && width <= widthLimit && height <= heightLimit &&
+        displayRate <= displayRateLimit && bitrate <= mbpsLimit * 1_000_000) {
+      candidates.push(`av01.0.${level}M.08`);
+    }
+  }
+  return candidates;
+}
+
 function videoCodecStrings(codec: ExportVideoCodec, width: number, height: number, fps: number, bitrate: number): string[] {
   const px = width * height;
   switch (codec) {
     case 'hevc':
       return hevcMainCodecStrings(width, height, fps, bitrate);
+    case 'av1':
+      return av1MainCodecStrings(width, height, fps, bitrate);
     case 'avc':
       if (px <= 1920 * 1088 && fps <= 60) return ['avc1.64002a']; // High@L4.2
       return [px * fps > 3840 * 2160 * 32 ? 'avc1.640034' : 'avc1.640033'];
@@ -105,12 +142,7 @@ export function probeExactExportConfig(
   exportConfig: ExportConfig,
 ): Promise<ExactExportProbeResult> {
   const fps = rationalToNumber(exportConfig.fps);
-  const videoCodecKey =
-    exportConfig.container === 'mp4'
-      ? exportConfig.videoCodec === 'h265'
-        ? 'hevc'
-        : 'avc'
-      : 'vp9';
+  const videoCodecKey = VIDEO_CODEC_IDS[exportConfig.videoCodec];
 
   const cacheKey = `${exportConfig.container}:${videoCodecKey}:${exportConfig.width}x${exportConfig.height}@${fps}:${exportConfig.videoBitrate}`;
   const cached = exactProbeCache.get(cacheKey);
@@ -127,7 +159,12 @@ export function probeExactExportConfig(
     const { width, height, videoBitrate } = exportConfig;
     const codecStrings = videoCodecStrings(videoCodecKey, width, height, fps, videoBitrate);
     if (codecStrings.length === 0) {
-      return { supported: false, reason: 'HEVC Main does not support the selected resolution, frame rate and bitrate' };
+      return {
+        supported: false,
+        reason: videoCodecKey === 'av1'
+          ? 'AV1 Main does not support the selected resolution, frame rate and bitrate'
+          : 'HEVC Main does not support the selected resolution, frame rate and bitrate',
+      };
     }
     const encoder = await selectVideoEncoder(videoCodecKey, codecStrings, width, height, fps, videoBitrate);
 
@@ -232,7 +269,7 @@ function checkContainerHeader(bytes: Uint8Array, container: 'mp4' | 'webm'): boo
 async function runSmokeMuxTest(params: {
   name: string;
   container: 'mp4' | 'webm';
-  videoCodec: 'avc' | 'hevc' | 'vp9';
+  videoCodec: ExportVideoCodec;
   audioCodec: 'aac' | 'opus';
   hardwareAcceleration: HardwareAcceleration;
 }): Promise<SmokeMuxResult> {
@@ -338,18 +375,19 @@ export async function runCodecProbe(): Promise<CodecProbeReport> {
   }
 
   const resolutions = [
-    { name: '1080p', width: 1920, height: 1080, avc: 'avc1.64002a', vp9: 'vp09.00.41.08', av1: 'av01.0.08M.08', bitrate: 16_000_000 },
-    { name: '1440p', width: 2560, height: 1440, avc: 'avc1.640033', vp9: 'vp09.00.50.08', av1: 'av01.0.12M.08', bitrate: 28_000_000 },
-    { name: '4K', width: 3840, height: 2160, avc: 'avc1.640033', vp9: 'vp09.00.51.08', av1: 'av01.0.13M.08', bitrate: 48_000_000 },
+    { name: '1080p', width: 1920, height: 1080, avc: 'avc1.64002a', vp9: 'vp09.00.41.08', bitrate: 16_000_000 },
+    { name: '1440p', width: 2560, height: 1440, avc: 'avc1.640033', vp9: 'vp09.00.50.08', bitrate: 28_000_000 },
+    { name: '4K', width: 3840, height: 2160, avc: 'avc1.640033', vp9: 'vp09.00.51.08', bitrate: 48_000_000 },
   ];
 
   for (const res of resolutions) {
     const hevcBitrate = recommendVideoBitrate({ width: res.width, height: res.height, fps: FPS_60, videoCodec: 'h265' });
+    const av1Bitrate = recommendVideoBitrate({ width: res.width, height: res.height, fps: FPS_60, videoCodec: 'av1' });
     const candidates = [
       { label: `H.264 ${res.name}`, codec: res.avc, bitrate: res.bitrate },
       { label: `HEVC ${res.name}`, codec: hevcMainCodecStrings(res.width, res.height, 60, hevcBitrate)[0]!, bitrate: hevcBitrate },
       { label: `VP9 ${res.name}`, codec: res.vp9, bitrate: res.bitrate },
-      { label: `AV1 ${res.name}`, codec: res.av1, bitrate: res.bitrate },
+      { label: `AV1 ${res.name}`, codec: av1MainCodecStrings(res.width, res.height, 60, av1Bitrate)[0]!, bitrate: av1Bitrate },
     ];
     for (const c of candidates) {
       for (const hw of HARDWARE_MODES) {
@@ -437,6 +475,22 @@ export async function runCodecProbe(): Promise<CodecProbeReport> {
       name: 'WebM VP9 (no-preference) + Opus',
       container: 'webm',
       videoCodec: 'vp9',
+      audioCodec: 'opus',
+      hardwareAcceleration: 'no-preference',
+    }),
+  );
+  smokeTests.push(
+    await runSmokeMuxTest({
+      name: 'MP4 AV1 + AAC',
+      container: 'mp4',
+      videoCodec: 'av1',
+      audioCodec: 'aac',
+      hardwareAcceleration: 'no-preference',
+    }),
+    await runSmokeMuxTest({
+      name: 'WebM AV1 + Opus',
+      container: 'webm',
+      videoCodec: 'av1',
       audioCodec: 'opus',
       hardwareAcceleration: 'no-preference',
     }),

@@ -560,15 +560,15 @@ describe('Project store concurrency, playback request isolation & bitmap cache',
     store.setFpsPreset(60);
     const uhd60 = bitrate();
     expect(uhd60).toBeGreaterThan(uhd30);
-    store.setExportCodec('h265');
+    store.setExportFormat('mp4:h265');
     const hevcUhd60 = bitrate();
     expect(hevcUhd60).toBeLessThan(uhd60);
     store.setAspectRatioPreset('9:16', '4K');
     expect(bitrate()).toBe(hevcUhd60);
-    store.setExportCodec('vp9');
+    store.setExportFormat('webm:vp9');
     expect(bitrate()).toBeGreaterThan(hevcUhd60);
     expect(bitrate()).toBeLessThan(uhd60);
-    store.setExportCodec('h264');
+    store.setExportFormat('mp4:h264');
     expect(bitrate()).toBe(uhd60);
     store.setAspectRatioPreset('9:16', '1080p');
     expect(bitrate()).toBe(fullHd60);
@@ -581,11 +581,25 @@ describe('Project store concurrency, playback request isolation & bitmap cache',
     await store.setProjectDocument(doc);
     store.setFpsPreset(60);
     store.setAspectRatioPreset('16:9', '1080p');
-    store.setExportCodec('h264');
+    store.setExportFormat('mp4:h264');
     expect(useProjectStore.getState().project.export.videoBitrate).toBe(19_000_000);
     store.setFpsPreset(30);
     expect(useProjectStore.getState().project.export.videoBitrate).toBeLessThan(19_000_000);
     store.undo();
     expect(useProjectStore.getState().project.export).toEqual(doc.export);
+  });
+
+  it('switches AV1 containers without confusing their audio tracks or keeping the old bitrate', async () => {
+    const store = useProjectStore.getState();
+    await store.setProjectDocument(createDefaultProjectDocument('AV1 export'));
+    const currentExport = () => useProjectStore.getState().project.export;
+    const h264Bitrate = currentExport().videoBitrate;
+    store.setExportFormat('mp4:av1');
+    const av1Bitrate = currentExport().videoBitrate;
+    expect(av1Bitrate).toBeLessThan(h264Bitrate);
+    expect(currentExport()).toMatchObject({ container: 'mp4', videoCodec: 'av1', audioCodec: 'aac' });
+    store.updateProject((d) => { d.export.videoBitrate = h264Bitrate; });
+    store.setExportFormat('webm:av1');
+    expect(currentExport()).toMatchObject({ container: 'webm', videoCodec: 'av1', audioCodec: 'opus', videoBitrate: av1Bitrate });
   });
 });

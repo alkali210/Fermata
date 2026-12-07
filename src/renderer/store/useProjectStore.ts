@@ -12,7 +12,7 @@ import {
   getProjectTracks,
   recommendVideoBitrate,
   resolveProjectTimeline,
-  type ExportConfig,
+  type ExportFormatKey,
   type ProjectDocument,
   type VisualPreset,
   type WaterfallNoteGradientStyle,
@@ -120,7 +120,7 @@ export interface ProjectStoreState {
 
   setAspectRatioPreset: (aspect: '16:9' | '9:16', resTier?: '1080p' | '1440p' | '4K') => void;
   setFpsPreset: (fps: 30 | 60) => void;
-  setExportCodec: (codec: ExportConfig['videoCodec']) => void;
+  setExportFormat: (key: ExportFormatKey) => void;
 
   loadSoundFontBytes: (bytes: Uint8Array, name: string, filePath?: string) => void;
   clearSoundFont: () => void;
@@ -952,10 +952,12 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
     });
   },
 
-  setExportCodec: (codec) => {
-    if (get().project.export.videoCodec === codec) return;
+  setExportFormat: (key) => {
+    const format = EXPORT_FORMATS[key];
+    const current = get().project.export;
+    if (current.container === format.container && current.videoCodec === format.videoCodec) return;
     get().updateProject((draft) => {
-      draft.export = { ...draft.export, ...EXPORT_FORMATS[codec] };
+      draft.export = { ...draft.export, ...format };
       draft.export.videoBitrate = recommendVideoBitrate(draft.export);
     });
   },

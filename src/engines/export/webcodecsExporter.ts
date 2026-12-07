@@ -112,7 +112,7 @@ export class WebCodecsMediabunnyExporter implements VideoExporter {
         project.audio.source !== 'silent' &&
         !project.audio.muted,
     );
-    const audioCodecName = expCfg.container === 'mp4' ? 'aac' : 'opus';
+    const audioCodecName = expCfg.audioCodec;
 
     if (hasAudio && audioPcm) {
       audioSource = new AudioBufferSource({

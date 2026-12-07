@@ -924,8 +924,8 @@ function validateExportConfig(raw: unknown, fallback: ExportConfig, path: string
   if (container === 'mp4') {
     const videoCodec = obj['videoCodec'] ?? (fallback.container === 'mp4' ? fallback.videoCodec : 'h264');
     const audioCodec = obj['audioCodec'] ?? 'aac';
-    if (videoCodec !== 'h264' && videoCodec !== 'h265') {
-      throw new Error(`Invalid field "${path}.videoCodec": MP4 requires "h264" or "h265"`);
+    if (videoCodec !== 'h264' && videoCodec !== 'h265' && videoCodec !== 'av1') {
+      throw new Error(`Invalid field "${path}.videoCodec": MP4 requires "h264", "h265", or "av1"`);
     }
     if (audioCodec !== 'aac') {
       throw new Error(`Invalid field "${path}.audioCodec": MP4 requires "aac"`);
@@ -936,14 +936,14 @@ function validateExportConfig(raw: unknown, fallback: ExportConfig, path: string
       fps,
       videoBitrate: resolveVideoBitrate(videoCodec),
       audioBitrate,
-      ...EXPORT_FORMATS[videoCodec],
+      ...EXPORT_FORMATS[`mp4:${videoCodec}`],
     };
   }
 
   const videoCodec = obj['videoCodec'] ?? 'vp9';
   const audioCodec = obj['audioCodec'] ?? 'opus';
-  if (videoCodec !== 'vp9') {
-    throw new Error(`Invalid field "${path}.videoCodec": WebM requires "vp9"`);
+  if (videoCodec !== 'vp9' && videoCodec !== 'av1') {
+    throw new Error(`Invalid field "${path}.videoCodec": WebM requires "vp9" or "av1"`);
   }
   if (audioCodec !== 'opus') {
     throw new Error(`Invalid field "${path}.audioCodec": WebM requires "opus"`);
@@ -954,7 +954,7 @@ function validateExportConfig(raw: unknown, fallback: ExportConfig, path: string
     fps,
     videoBitrate: resolveVideoBitrate(videoCodec),
     audioBitrate,
-    ...EXPORT_FORMATS.vp9,
+    ...EXPORT_FORMATS[`webm:${videoCodec}`],
   };
 }
 

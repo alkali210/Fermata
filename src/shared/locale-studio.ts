@@ -130,6 +130,7 @@ export const studioMessages = {
   'WebCodecs VideoEncoder/AudioEncoder is unavailable in this environment': '当前环境不支持 WebCodecs 视频／音频编码器',
   'Unsupported video codec {codec} ({profile}) at {resolution} @ {fps} fps': '不支持以 {resolution}、{fps} 帧/秒使用视频编解码器 {codec}（{profile}）',
   'HEVC Main does not support the selected resolution, frame rate and bitrate': '所选分辨率、帧率和码率超出了 HEVC Main 的编码规格',
+  'AV1 Main does not support the selected resolution, frame rate and bitrate': '所选分辨率、帧率和码率超出了 AV1 Main 的编码规格',
   'AAC audio encoder is unavailable for MP4 export': '无法使用 AAC 音频编码器导出 MP4',
   'Opus audio encoder is unavailable for WebM export': '无法使用 Opus 音频编码器导出 WebM',
   'Failed to decode SVG score image': '无法解码 SVG 乐谱图像',

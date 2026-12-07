@@ -197,15 +197,20 @@ interface ExportSettings {
 }
 
 export const EXPORT_FORMATS = {
-  h264: { container: 'mp4', videoCodec: 'h264', audioCodec: 'aac' },
-  h265: { container: 'mp4', videoCodec: 'h265', audioCodec: 'aac' },
-  vp9: { container: 'webm', videoCodec: 'vp9', audioCodec: 'opus' },
+  'mp4:h264': { container: 'mp4', videoCodec: 'h264', audioCodec: 'aac' },
+  'mp4:h265': { container: 'mp4', videoCodec: 'h265', audioCodec: 'aac' },
+  'mp4:av1': { container: 'mp4', videoCodec: 'av1', audioCodec: 'aac' },
+  'webm:vp9': { container: 'webm', videoCodec: 'vp9', audioCodec: 'opus' },
+  'webm:av1': { container: 'webm', videoCodec: 'av1', audioCodec: 'opus' },
 } as const;
 
-export type ExportConfig = ExportSettings & (typeof EXPORT_FORMATS)[keyof typeof EXPORT_FORMATS];
+export type ExportFormatKey = keyof typeof EXPORT_FORMATS;
+export type ExportConfig = ExportSettings & (typeof EXPORT_FORMATS)[ExportFormatKey];
 
 export const VIDEO_BITRATE_RANGE_MBPS = { min: 4, max: 60 } as const;
-const VIDEO_CODEC_BITRATE_SCALE = { h264: 1, h265: 0.7, vp9: 0.75 } satisfies Record<ExportConfig['videoCodec'], number>;
+const VIDEO_CODEC_BITRATE_SCALE = {
+  h264: 1, h265: 0.7, vp9: 0.75, av1: 0.6,
+} satisfies Record<ExportConfig['videoCodec'], number>;
 
 export function recommendVideoBitrate({
   width, height, fps, videoCodec,
@@ -400,7 +405,7 @@ export function createDefaultProjectDocument(title = 'Untitled'): ProjectDocumen
       width,
       height,
       fps: { ...FPS_60 },
-      ...EXPORT_FORMATS.h264,
+      ...EXPORT_FORMATS['mp4:h264'],
       videoBitrate: recommendVideoBitrate({ width, height, fps: FPS_60, videoCodec: 'h264' }),
       audioBitrate: 192_000,
     },

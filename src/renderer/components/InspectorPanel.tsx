@@ -32,7 +32,7 @@ import {
   VIDEO_BITRATE_RANGE_MBPS,
   WATERFALL_NOTE_GRADIENT_STYLES,
   WATERFALL_NOTE_STYLES,
-  type ExportConfig,
+  type ExportFormatKey,
   type StageGradientPreset,
   type WaterfallNoteGradientStyle,
 } from '@core/model/project';
@@ -53,7 +53,14 @@ interface InspectorPanelProps {
   onChangeTab: (tab: InspectorTabId) => void;
 }
 
-type ExportCodec = ExportConfig['videoCodec'];
+const EXPORT_FORMAT_LABELS: Record<ExportFormatKey, string> = {
+  'mp4:h264': 'MP4 (H.264 + AAC)',
+  'mp4:h265': 'MP4 (HEVC + AAC)',
+  'mp4:av1': 'MP4 (AV1 + AAC)',
+  'webm:vp9': 'WebM (VP9 + Opus)',
+  'webm:av1': 'WebM (AV1 + Opus)',
+};
+const EXPORT_FORMAT_KEYS = Object.keys(EXPORT_FORMATS) as ExportFormatKey[];
 
 const TABS: Array<{ id: InspectorTabId; label: string; icon: ReactNode }> = [
   { id: 'stage', label: 'Stage', icon: <Layers className="h-3.5 w-3.5" /> },
@@ -314,7 +321,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
   const setTrackNoteGradientColor = useProjectStore((s) => s.setTrackNoteGradientColor);
   const setAspectRatioPreset = useProjectStore((s) => s.setAspectRatioPreset);
   const setFpsPreset = useProjectStore((s) => s.setFpsPreset);
-  const setExportCodec = useProjectStore((s) => s.setExportCodec);
+  const setExportFormat = useProjectStore((s) => s.setExportFormat);
   const loadSoundFontBytes = useProjectStore((s) => s.loadSoundFontBytes);
   const clearSoundFont = useProjectStore((s) => s.clearSoundFont);
   const loadExternalAudioBytes = useProjectStore((s) => s.loadExternalAudioBytes);
@@ -325,13 +332,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
   const cancelExport = useProjectStore((s) => s.cancelExport);
 
   const [videoPickerError, setVideoPickerError] = useState<string | null>(null);
-  const [codecMatrix, setCodecMatrix] = useState<
-    Record<ExportCodec, ExactExportProbeResult | undefined>
-  >({
-    h264: undefined,
-    h265: undefined,
-    vp9: undefined,
-  });
+  const [codecMatrix, setCodecMatrix] = useState<Partial<Record<ExportFormatKey, ExactExportProbeResult>>>({});
 
   const v = project.visual;
   const tracks = getProjectTracks(project);
@@ -347,22 +348,26 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
   const currentKeyboardOffsetX = Math.min(maxKeyboardOffsetX, Math.max(minKeyboardOffset, Math.round(stage?.offsetXPx ?? 0)));
   const centerKeyboardOffsetX = Math.round((minKeyboardOffset + maxKeyboardOffsetX) / 2);
 
-  const activeCodec = project.export.videoCodec;
+  const activeFormat = `${project.export.container}:${project.export.videoCodec}` as ExportFormatKey;
   useEffect(() => {
     let cancelled = false;
     const { width, height, fps, videoBitrate, audioBitrate } = project.export;
-    const probe = (videoCodec: ExportCodec) => probeExactExportConfig({
-      ...EXPORT_FORMATS[videoCodec],
-      width,
-      height,
-      fps,
-      videoBitrate: videoCodec === activeCodec
-        ? videoBitrate
-        : recommendVideoBitrate({ width, height, fps, videoCodec }),
-      audioBitrate,
-    });
-    void Promise.all([probe('h264'), probe('h265'), probe('vp9')]).then(([h264, h265, vp9]) => {
-      if (!cancelled) setCodecMatrix({ h264, h265, vp9 });
+    const probe = async (key: ExportFormatKey) => {
+      const format = EXPORT_FORMATS[key];
+      const result = await probeExactExportConfig({
+        ...format,
+        width,
+        height,
+        fps,
+        videoBitrate: key === activeFormat
+          ? videoBitrate
+          : recommendVideoBitrate({ width, height, fps, videoCodec: format.videoCodec }),
+        audioBitrate,
+      });
+      return [key, result] as const;
+    };
+    void Promise.all(EXPORT_FORMAT_KEYS.map(probe)).then((results) => {
+      if (!cancelled) setCodecMatrix(Object.fromEntries(results));
     });
     return () => {
       cancelled = true;
@@ -374,10 +379,10 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
     project.export.fps.denominator,
     project.export.videoBitrate,
     project.export.audioBitrate,
-    activeCodec,
+    activeFormat,
   ]);
 
-  const activeCodecSupport = codecMatrix[activeCodec];
+  const activeCodecSupport = codecMatrix[activeFormat];
 
   const handleStartExport = async () => {
     if (!timeline) return;
@@ -2096,28 +2101,18 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               <label className="flex items-center justify-between gap-2 text-xs">
                 <span className="text-[#959FB3]">{t('Container')}</span>
                 <select
-                  value={activeCodec}
-                  onChange={(e) => setExportCodec(e.target.value as ExportCodec)}
+                  value={activeFormat}
+                  onChange={(e) => setExportFormat(e.target.value as ExportFormatKey)}
                   className="studio-select"
                 >
-                  <option
-                    value="h264"
-                    disabled={codecMatrix.h264?.supported === false}
-                  >
-                    MP4 (H.264 + AAC){codecMatrix.h264?.supported === false ? t(' [Unsupported]') : ''}
-                  </option>
-                  <option
-                    value="h265"
-                    disabled={codecMatrix.h265?.supported === false}
-                  >
-                    MP4 (HEVC + AAC){codecMatrix.h265?.supported === false ? t(' [Unsupported]') : ''}
-                  </option>
-                  <option
-                    value="vp9"
-                    disabled={codecMatrix.vp9?.supported === false}
-                  >
-                    WebM (VP9 + Opus){codecMatrix.vp9?.supported === false ? t(' [Unsupported]') : ''}
-                  </option>
+                  {EXPORT_FORMAT_KEYS.map((key) => {
+                    const unavailable = codecMatrix[key]?.supported === false;
+                    return (
+                      <option key={key} value={key} disabled={unavailable}>
+                        {EXPORT_FORMAT_LABELS[key]}{unavailable ? t(' [Unsupported]') : ''}
+                      </option>
+                    );
+                  })}
                 </select>
               </label>
 

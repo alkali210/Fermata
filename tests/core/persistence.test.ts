@@ -130,6 +130,17 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     expect(reopen({ ...profile, videoBitrate: 23_000_000 }).videoBitrate).toBe(23_000_000);
   });
 
+  it.each([['mp4', 'aac'], ['webm', 'opus']] as const)('round-trips AV1 in %s with %s audio', (container, audioCodec) => {
+    const exportSettings = { container, videoCodec: 'av1', audioCodec, videoBitrate: 17_000_000 };
+    const project = parseProjectDocument(JSON.stringify({ schemaVersion: SCHEMA_VERSION, export: exportSettings }));
+    expect(parseProjectDocument(serializeProjectDocument(project)).export).toMatchObject(exportSettings);
+    const mismatchedAudio = audioCodec === 'aac' ? 'opus' : 'aac';
+    expect(() => parseProjectDocument(JSON.stringify({
+      schemaVersion: SCHEMA_VERSION,
+      export: { ...exportSettings, audioCodec: mismatchedAudio },
+    }))).toThrow(/audioCodec/);
+  });
+
   it('round-trips a borderless liquid glass backplate with no additional blur', () => {
     const doc = createDefaultProjectDocument();
     const backplate = doc.visual.score.backplate;
