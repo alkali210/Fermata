@@ -1,5 +1,5 @@
 import { asCompositionMicros, type CompositionTimeMicros } from '../time/clock';
-import { FPS_60, type RationalFps } from '../time/rational';
+import { FPS_60, rationalToNumber, type RationalFps } from '../time/rational';
 import {
   createCustomGradientFromTrack,
   getNoteGradientColors,
@@ -196,10 +196,28 @@ interface ExportSettings {
   audioBitrate: number;
 }
 
-export type ExportConfig = ExportSettings & (
-  | { container: 'mp4'; videoCodec: 'h264' | 'h265'; audioCodec: 'aac' }
-  | { container: 'webm'; videoCodec: 'vp9'; audioCodec: 'opus' }
-);
+export const EXPORT_FORMATS = {
+  h264: { container: 'mp4', videoCodec: 'h264', audioCodec: 'aac' },
+  h265: { container: 'mp4', videoCodec: 'h265', audioCodec: 'aac' },
+  vp9: { container: 'webm', videoCodec: 'vp9', audioCodec: 'opus' },
+} as const;
+
+export type ExportConfig = ExportSettings & (typeof EXPORT_FORMATS)[keyof typeof EXPORT_FORMATS];
+
+export const VIDEO_BITRATE_RANGE_MBPS = { min: 4, max: 60 } as const;
+const VIDEO_CODEC_BITRATE_SCALE = { h264: 1, h265: 0.7, vp9: 0.75 } satisfies Record<ExportConfig['videoCodec'], number>;
+
+export function recommendVideoBitrate({
+  width, height, fps, videoCodec,
+}: Pick<ExportConfig, 'width' | 'height' | 'fps' | 'videoCodec'>): number {
+  // Start at 8 Mbps for H.264 1080p30. Double framerate needs about 1.5× the bitrate,
+  // while larger frames need slightly more per pixel to preserve fine detail.
+  const resolutionScale = ((width * height) / (1920 * 1080)) ** 1.08;
+  const framerateScale = (rationalToNumber(fps) / 30) ** 0.585;
+  const mbps = Math.round(8 * resolutionScale * framerateScale * VIDEO_CODEC_BITRATE_SCALE[videoCodec]);
+  const { min, max } = VIDEO_BITRATE_RANGE_MBPS;
+  return Math.max(min, Math.min(max, mbps)) * 1_000_000;
+}
 
 export interface VisualPreset {
   schemaVersion: typeof SCHEMA_VERSION;
@@ -369,6 +387,7 @@ export function createDefaultVisualPreset(): VisualPreset {
 }
 
 export function createDefaultProjectDocument(title = 'Untitled'): ProjectDocument {
+  const { width, height } = RESOLUTION_PRESETS[0];
   return {
     schemaVersion: SCHEMA_VERSION,
     title,
@@ -378,13 +397,11 @@ export function createDefaultProjectDocument(title = 'Untitled'): ProjectDocumen
     visual: createDefaultVisualPreset(),
     audio: { source: 'silent', volume: 1, muted: false, audioOffsetMs: 0 },
     export: {
-      width: RESOLUTION_PRESETS[0].width,
-      height: RESOLUTION_PRESETS[0].height,
+      width,
+      height,
       fps: { ...FPS_60 },
-      container: 'mp4',
-      videoCodec: 'h264',
-      audioCodec: 'aac',
-      videoBitrate: 12_000_000,
+      ...EXPORT_FORMATS.h264,
+      videoBitrate: recommendVideoBitrate({ width, height, fps: FPS_60, videoCodec: 'h264' }),
       audioBitrate: 192_000,
     },
     timing: {

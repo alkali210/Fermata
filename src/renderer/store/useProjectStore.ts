@@ -8,8 +8,11 @@ import {
   createDefaultVisualPreset,
   DEFAULT_MEDIA_BACKGROUND_COLOR,
   DEFAULT_MEDIA_BACKGROUND_OPACITY,
+  EXPORT_FORMATS,
   getProjectTracks,
+  recommendVideoBitrate,
   resolveProjectTimeline,
+  type ExportConfig,
   type ProjectDocument,
   type VisualPreset,
   type WaterfallNoteGradientStyle,
@@ -18,7 +21,7 @@ import { getVoiceTrackLayout, type TimelineIR, type TrackInfo } from '@core/mode
 import { clampKeyboardOffsets } from '@core/model/stageLayout';
 import { resolveCompositionTiming } from '@core/model/timing';
 import { asCompositionMicros } from '@core/time/clock';
-import { FPS_30, FPS_60 } from '@core/time/rational';
+import { FPS_30, FPS_60, rationalToNumber } from '@core/time/rational';
 import { PlaybackAudioEngine } from '@engines/audio/playbackEngine';
 import { runCodecProbe, type CodecProbeReport } from '@engines/export/codecProbe';
 import { runFrozenExport } from '@engines/export/exportCoordinator';
@@ -117,6 +120,7 @@ export interface ProjectStoreState {
 
   setAspectRatioPreset: (aspect: '16:9' | '9:16', resTier?: '1080p' | '1440p' | '4K') => void;
   setFpsPreset: (fps: 30 | 60) => void;
+  setExportCodec: (codec: ExportConfig['videoCodec']) => void;
 
   loadSoundFontBytes: (bytes: Uint8Array, name: string, filePath?: string) => void;
   clearSoundFont: () => void;
@@ -917,17 +921,18 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
     const dims =
       aspect === '16:9'
         ? resTier === '4K'
-          ? { w: 3840, h: 2160, br: 42_000_000 }
+          ? { w: 3840, h: 2160 }
           : resTier === '1440p'
-            ? { w: 2560, h: 1440, br: 24_000_000 }
-            : { w: 1920, h: 1080, br: 14_000_000 }
+            ? { w: 2560, h: 1440 }
+            : { w: 1920, h: 1080 }
         : resTier === '4K'
-          ? { w: 2160, h: 3840, br: 42_000_000 }
-          : { w: 1080, h: 1920, br: 14_000_000 };
+          ? { w: 2160, h: 3840 }
+          : { w: 1080, h: 1920 };
+    if (prevProj.export.width === dims.w && prevProj.export.height === dims.h) return;
     get().updateProject((draft) => {
       draft.export.width = dims.w;
       draft.export.height = dims.h;
-      draft.export.videoBitrate = dims.br;
+      draft.export.videoBitrate = recommendVideoBitrate(draft.export);
       clampKeyboardOffsets(draft.visual.layout, dims.w, dims.h);
     });
     const isNowPortrait = dims.h > dims.w;
@@ -940,8 +945,18 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
   },
 
   setFpsPreset: (fps) => {
+    if (rationalToNumber(get().project.export.fps) === fps) return;
     get().updateProject((draft) => {
       draft.export.fps = fps === 30 ? { ...FPS_30 } : { ...FPS_60 };
+      draft.export.videoBitrate = recommendVideoBitrate(draft.export);
+    });
+  },
+
+  setExportCodec: (codec) => {
+    if (get().project.export.videoCodec === codec) return;
+    get().updateProject((draft) => {
+      draft.export = { ...draft.export, ...EXPORT_FORMATS[codec] };
+      draft.export.videoBitrate = recommendVideoBitrate(draft.export);
     });
   },
 

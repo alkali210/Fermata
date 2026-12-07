@@ -121,6 +121,15 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     expect(() => parseVisualPreset(JSON.stringify(visual))).toThrow('waterfall.heldNoteHighlightIntensity');
   });
 
+  it('recommends a bitrate for legacy exports without one and keeps an explicitly saved bitrate', () => {
+    const profile = { width: 3840, height: 2160, fps: { numerator: 60, denominator: 1 }, videoCodec: 'h265' };
+    const reopen = (settings: object) =>
+      parseProjectDocument(JSON.stringify({ schemaVersion: SCHEMA_VERSION, export: settings })).export;
+    expect(reopen(profile).videoBitrate).toBeGreaterThan(30_000_000);
+    expect(reopen(profile).videoBitrate).toBeLessThan(reopen({ ...profile, videoCodec: 'h264' }).videoBitrate);
+    expect(reopen({ ...profile, videoBitrate: 23_000_000 }).videoBitrate).toBe(23_000_000);
+  });
+
   it('round-trips a borderless liquid glass backplate with no additional blur', () => {
     const doc = createDefaultProjectDocument();
     const backplate = doc.visual.score.backplate;

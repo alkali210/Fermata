@@ -3,8 +3,10 @@ import {
   createDefaultVisualPreset,
   CONTACT_STYLES,
   DEFAULT_MEDIA_BACKGROUND_COLOR,
+  EXPORT_FORMATS,
   HIT_LINE_BEAM_STYLES,
   LIGHT_BAND_STYLES,
+  recommendVideoBitrate,
   SCHEMA_VERSION,
   SCORE_BACKPLATE_STYLES,
   SCORE_LAYER_POSITIONS,
@@ -894,13 +896,6 @@ function validateExportConfig(raw: unknown, fallback: ExportConfig, path: string
     obj['fps'] === undefined
       ? fallback.fps
       : validateRationalFps(obj['fps'], fallback.fps, `${path}.fps`);
-  const videoBitrate = readOptionalField(
-    obj,
-    'videoBitrate',
-    fallback.videoBitrate,
-    (v, p) => expectNumber(v, p, { exclusiveMin: 0 }),
-    path,
-  );
   const audioBitrate = readOptionalField(
     obj,
     'audioBitrate',
@@ -922,6 +917,10 @@ function validateExportConfig(raw: unknown, fallback: ExportConfig, path: string
     path,
   );
 
+  const resolveVideoBitrate = (videoCodec: ExportConfig['videoCodec']) => obj['videoBitrate'] === undefined
+    ? recommendVideoBitrate({ width, height, fps, videoCodec })
+    : expectNumber(obj['videoBitrate'], `${path}.videoBitrate`, { exclusiveMin: 0 });
+
   if (container === 'mp4') {
     const videoCodec = obj['videoCodec'] ?? (fallback.container === 'mp4' ? fallback.videoCodec : 'h264');
     const audioCodec = obj['audioCodec'] ?? 'aac';
@@ -935,11 +934,9 @@ function validateExportConfig(raw: unknown, fallback: ExportConfig, path: string
       width,
       height,
       fps,
-      videoBitrate,
+      videoBitrate: resolveVideoBitrate(videoCodec),
       audioBitrate,
-      container: 'mp4',
-      videoCodec,
-      audioCodec: 'aac',
+      ...EXPORT_FORMATS[videoCodec],
     };
   }
 
@@ -955,11 +952,9 @@ function validateExportConfig(raw: unknown, fallback: ExportConfig, path: string
     width,
     height,
     fps,
-    videoBitrate,
+    videoBitrate: resolveVideoBitrate(videoCodec),
     audioBitrate,
-    container: 'webm',
-    videoCodec: 'vp9',
-    audioCodec: 'opus',
+    ...EXPORT_FORMATS.vp9,
   };
 }
 

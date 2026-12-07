@@ -546,4 +546,46 @@ describe('Project store concurrency, playback request isolation & bitmap cache',
     // 1080 * (1 - 0.7) = 324 px max horizontal offset in 9:16
     expect(useProjectStore.getState().project.visual.layout.keyboard.offsetXPx).toBe(324);
   });
+
+  it('recommends a bitrate from resolution, frame rate and codec in any selection order', async () => {
+    const store = useProjectStore.getState();
+    await store.setProjectDocument(createDefaultProjectDocument('Export profiles'));
+    const bitrate = () => useProjectStore.getState().project.export.videoBitrate;
+    const fullHd60 = bitrate();
+    store.setFpsPreset(30);
+    expect(bitrate()).toBeLessThan(fullHd60);
+    store.setAspectRatioPreset('16:9', '4K');
+    const uhd30 = bitrate();
+    expect(uhd30).toBeGreaterThan(fullHd60 * 2);
+    store.setFpsPreset(60);
+    const uhd60 = bitrate();
+    expect(uhd60).toBeGreaterThan(uhd30);
+    store.setExportCodec('h265');
+    const hevcUhd60 = bitrate();
+    expect(hevcUhd60).toBeLessThan(uhd60);
+    store.setAspectRatioPreset('9:16', '4K');
+    expect(bitrate()).toBe(hevcUhd60);
+    store.setExportCodec('vp9');
+    expect(bitrate()).toBeGreaterThan(hevcUhd60);
+    expect(bitrate()).toBeLessThan(uhd60);
+    store.setExportCodec('h264');
+    expect(bitrate()).toBe(uhd60);
+    store.setAspectRatioPreset('9:16', '1080p');
+    expect(bitrate()).toBe(fullHd60);
+  });
+
+  it('preserves a manual bitrate until a different profile is selected, and restores it on undo', async () => {
+    const doc = createDefaultProjectDocument('Manual export');
+    doc.export.videoBitrate = 19_000_000;
+    const store = useProjectStore.getState();
+    await store.setProjectDocument(doc);
+    store.setFpsPreset(60);
+    store.setAspectRatioPreset('16:9', '1080p');
+    store.setExportCodec('h264');
+    expect(useProjectStore.getState().project.export.videoBitrate).toBe(19_000_000);
+    store.setFpsPreset(30);
+    expect(useProjectStore.getState().project.export.videoBitrate).toBeLessThan(19_000_000);
+    store.undo();
+    expect(useProjectStore.getState().project.export).toEqual(doc.export);
+  });
 });

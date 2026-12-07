@@ -7,10 +7,11 @@ import {
   Quality,
   WebMOutputFormat,
   canEncodeAudio,
+  canEncodeVideo,
 } from 'mediabunny';
 import { registerAacEncoder } from '@mediabunny/aac-encoder';
-import type { ExportConfig } from '@core/model/project';
-import { rationalToNumber } from '@core/time/rational';
+import { recommendVideoBitrate, type ExportConfig } from '@core/model/project';
+import { FPS_60, rationalToNumber } from '@core/time/rational';
 
 export interface VideoCodecProbeEntry {
   label: string;
@@ -22,62 +23,78 @@ export interface VideoCodecProbeEntry {
   error?: string;
 }
 
-const FULL_CODEC_CANDIDATES: Record<
-  'avc' | 'hevc' | 'vp9',
-  (w: number, h: number, fps?: number) => string
-> = {
-  avc: (w, h, fps = 60) => {
-    const px = w * h;
-    if (px <= 1920 * 1088 && fps <= 60) return 'avc1.64002a'; // High@L4.2
-    if (px * fps > 3840 * 2160 * 32) return 'avc1.640034'; // High@L5.2 (4K60)
-    return 'avc1.640033'; // High@L5.1
-  },
-  hevc: (w, h, fps = 60) => {
-    const px = w * h;
-    if (px <= 1920 * 1088) return 'hvc1.1.6.L123.B0';
-    if (px * fps > 3840 * 2160 * 32) return 'hvc1.1.6.L156.B0';
-    return 'hvc1.1.6.L153.B0';
-  },
-  vp9: (w, h) => (w * h <= 1920 * 1088 ? 'vp09.00.41.08' : 'vp09.00.51.08'),
-};
+type ExportVideoCodec = 'avc' | 'hevc' | 'vp9';
 
-export interface ExactExportProbeResult {
-  supported: boolean;
+export interface VideoEncoderSelection {
+  codec: ExportVideoCodec;
+  fullCodecString: string;
   hardwareAcceleration: HardwareAcceleration;
-  reason?: string;
 }
 
-const exactProbeCache = new Map<string, Promise<ExactExportProbeResult>>();
+export type ExactExportProbeResult =
+  | { supported: true; encoder: VideoEncoderSelection; reason?: never }
+  | { supported: false; reason: string };
 
-/**
- * Probes `VideoEncoder.isConfigSupported` prioritizing hardware acceleration (EXP-02),
- * falling back to `'no-preference'` / `'prefer-software'` when HW is unsupported for a given codec/resolution/fps.
- */
-export async function selectHardwareAcceleration(
-  videoCodec: 'avc' | 'hevc' | 'vp9',
-  width: number,
-  height: number,
-  bitrate: number,
-  framerate = 60,
-): Promise<HardwareAcceleration> {
-  if (typeof VideoEncoder === 'undefined') return 'no-preference';
-  const codecStr = FULL_CODEC_CANDIDATES[videoCodec](width, height, framerate);
-  for (const mode of ['prefer-hardware', 'no-preference', 'prefer-software'] as const) {
-    try {
-      const res = await VideoEncoder.isConfigSupported({
-        codec: codecStr,
-        width,
-        height,
-        framerate,
-        bitrate,
-        hardwareAcceleration: mode,
-      });
-      if (res.supported) return mode;
-    } catch {
-      // Try next acceleration mode
+const exactProbeCache = new Map<string, Promise<ExactExportProbeResult>>();
+const HARDWARE_MODES = ['prefer-hardware', 'no-preference', 'prefer-software'] as const;
+
+// ITU-T H.265 Annex A, Main profile/tier (https://ffmpeg.org/doxygen/8.1/h265__profile__level_8c_source.html).
+// [level_idc, max luma samples per picture, max luma samples per second, max bitrate in Mbps]
+const HEVC_MAIN_LEVELS = [
+  [120, 2_228_224, 66_846_720, 12],
+  [123, 2_228_224, 133_693_440, 20],
+  [150, 8_912_896, 267_386_880, 25],
+  [153, 8_912_896, 534_773_760, 40],
+  [156, 8_912_896, 1_069_547_520, 60],
+  [180, 35_651_584, 1_069_547_520, 60],
+  [183, 35_651_584, 2_139_095_040, 120],
+  [186, 35_651_584, 4_278_190_080, 240],
+] as const;
+
+function hevcMainCodecStrings(width: number, height: number, fps: number, bitrate: number): string[] {
+  const samples = width * height;
+  const sampleRate = samples * fps;
+  const longestSideSquared = Math.max(width, height) ** 2;
+  const candidates: string[] = [];
+  for (const [level, pictureLimit, sampleRateLimit, mbpsLimit] of HEVC_MAIN_LEVELS) {
+    if (samples <= pictureLimit && longestSideSquared <= pictureLimit * 8 &&
+        sampleRate <= sampleRateLimit && bitrate <= mbpsLimit * 1_000_000) {
+      candidates.push(`hvc1.1.6.L${level}.B0`);
     }
   }
-  return 'no-preference';
+  return candidates;
+}
+
+function videoCodecStrings(codec: ExportVideoCodec, width: number, height: number, fps: number, bitrate: number): string[] {
+  const px = width * height;
+  switch (codec) {
+    case 'hevc':
+      return hevcMainCodecStrings(width, height, fps, bitrate);
+    case 'avc':
+      if (px <= 1920 * 1088 && fps <= 60) return ['avc1.64002a']; // High@L4.2
+      return [px * fps > 3840 * 2160 * 32 ? 'avc1.640034' : 'avc1.640033'];
+    case 'vp9':
+      return [px <= 1920 * 1088 ? 'vp09.00.41.08' : 'vp09.00.51.08'];
+  }
+}
+
+async function selectVideoEncoder(
+  codec: ExportVideoCodec,
+  codecStrings: readonly string[],
+  width: number,
+  height: number,
+  frameRate: number,
+  bitrate: number,
+): Promise<VideoEncoderSelection | null> {
+  const quality = new Quality({ bitrate });
+  for (const hardwareAcceleration of HARDWARE_MODES) {
+    for (const fullCodecString of codecStrings) {
+      if (await canEncodeVideo(codec, { width, height, frameRate, quality, fullCodecString, hardwareAcceleration })) {
+        return { codec, fullCodecString, hardwareAcceleration };
+      }
+    }
+  }
+  return null;
 }
 
 /**
@@ -103,41 +120,21 @@ export function probeExactExportConfig(
     if (typeof VideoEncoder === 'undefined' || typeof AudioEncoder === 'undefined') {
       return {
         supported: false,
-        hardwareAcceleration: 'no-preference',
         reason: 'WebCodecs VideoEncoder/AudioEncoder is unavailable in this environment',
       };
     }
 
-    const codecStr = FULL_CODEC_CANDIDATES[videoCodecKey](
-      exportConfig.width,
-      exportConfig.height,
-      fps,
-    );
-    let supportedMode: HardwareAcceleration | null = null;
-    for (const mode of ['prefer-hardware', 'no-preference', 'prefer-software'] as const) {
-      try {
-        const res = await VideoEncoder.isConfigSupported({
-          codec: codecStr,
-          width: exportConfig.width,
-          height: exportConfig.height,
-          framerate: fps,
-          bitrate: exportConfig.videoBitrate,
-          hardwareAcceleration: mode,
-        });
-        if (res.supported) {
-          supportedMode = mode;
-          break;
-        }
-      } catch {
-        // Ignore error and check fallback acceleration mode
-      }
+    const { width, height, videoBitrate } = exportConfig;
+    const codecStrings = videoCodecStrings(videoCodecKey, width, height, fps, videoBitrate);
+    if (codecStrings.length === 0) {
+      return { supported: false, reason: 'HEVC Main does not support the selected resolution, frame rate and bitrate' };
     }
+    const encoder = await selectVideoEncoder(videoCodecKey, codecStrings, width, height, fps, videoBitrate);
 
-    if (!supportedMode) {
+    if (!encoder) {
       return {
         supported: false,
-        hardwareAcceleration: 'no-preference',
-        reason: `Unsupported video codec ${exportConfig.videoCodec.toUpperCase()} (${codecStr}) at ${exportConfig.width}x${exportConfig.height} @ ${fps.toFixed(0)} fps`,
+        reason: `Unsupported video codec ${exportConfig.videoCodec.toUpperCase()} (${codecStrings.join(', ')}) at ${width}x${height} @ ${fps.toFixed(0)} fps`,
       };
     }
 
@@ -146,7 +143,6 @@ export function probeExactExportConfig(
       if (!aacState.nativeAac && !aacState.wasmAacRegistered) {
         return {
           supported: false,
-          hardwareAcceleration: supportedMode,
           reason: 'AAC audio encoder is unavailable for MP4 export',
         };
       }
@@ -155,16 +151,12 @@ export function probeExactExportConfig(
       if (!opusOk) {
         return {
           supported: false,
-          hardwareAcceleration: supportedMode,
           reason: 'Opus audio encoder is unavailable for WebM export',
         };
       }
     }
 
-    return {
-      supported: true,
-      hardwareAcceleration: supportedMode,
-    };
+    return { supported: true, encoder };
   })();
 
   exactProbeCache.set(cacheKey, pending);
@@ -346,27 +338,28 @@ export async function runCodecProbe(): Promise<CodecProbeReport> {
   }
 
   const resolutions = [
-    { name: '1080p', width: 1920, height: 1080, avc: 'avc1.64002a', hevc: 'hvc1.1.6.L123.B0', vp9: 'vp09.00.41.08', av1: 'av01.0.08M.08', bitrate: 16_000_000 },
-    { name: '1440p', width: 2560, height: 1440, avc: 'avc1.640033', hevc: 'hvc1.1.6.L150.B0', vp9: 'vp09.00.50.08', av1: 'av01.0.12M.08', bitrate: 28_000_000 },
-    { name: '4K', width: 3840, height: 2160, avc: 'avc1.640033', hevc: 'hvc1.1.6.L153.B0', vp9: 'vp09.00.51.08', av1: 'av01.0.13M.08', bitrate: 48_000_000 },
+    { name: '1080p', width: 1920, height: 1080, avc: 'avc1.64002a', vp9: 'vp09.00.41.08', av1: 'av01.0.08M.08', bitrate: 16_000_000 },
+    { name: '1440p', width: 2560, height: 1440, avc: 'avc1.640033', vp9: 'vp09.00.50.08', av1: 'av01.0.12M.08', bitrate: 28_000_000 },
+    { name: '4K', width: 3840, height: 2160, avc: 'avc1.640033', vp9: 'vp09.00.51.08', av1: 'av01.0.13M.08', bitrate: 48_000_000 },
   ];
 
   for (const res of resolutions) {
-    const candidates: Array<{ label: string; codec: string }> = [
-      { label: `H.264 ${res.name}`, codec: res.avc },
-      { label: `HEVC ${res.name}`, codec: res.hevc },
-      { label: `VP9 ${res.name}`, codec: res.vp9 },
-      { label: `AV1 ${res.name}`, codec: res.av1 },
+    const hevcBitrate = recommendVideoBitrate({ width: res.width, height: res.height, fps: FPS_60, videoCodec: 'h265' });
+    const candidates = [
+      { label: `H.264 ${res.name}`, codec: res.avc, bitrate: res.bitrate },
+      { label: `HEVC ${res.name}`, codec: hevcMainCodecStrings(res.width, res.height, 60, hevcBitrate)[0]!, bitrate: hevcBitrate },
+      { label: `VP9 ${res.name}`, codec: res.vp9, bitrate: res.bitrate },
+      { label: `AV1 ${res.name}`, codec: res.av1, bitrate: res.bitrate },
     ];
     for (const c of candidates) {
-      for (const hw of ['prefer-hardware', 'no-preference', 'prefer-software'] as const) {
+      for (const hw of HARDWARE_MODES) {
         try {
           const support = await VideoEncoder.isConfigSupported({
             codec: c.codec,
             width: res.width,
             height: res.height,
             framerate: 60,
-            bitrate: res.bitrate,
+            bitrate: c.bitrate,
             hardwareAcceleration: hw,
           });
           videoMatrix.push({

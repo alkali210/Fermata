@@ -16,7 +16,7 @@ import type {
 import { resolveCompositionTiming } from '@core/model/timing';
 import { clampTrimRange, computeExportFrameCount, frameIndexToMicros } from '@core/time/clock';
 import { rationalToNumber } from '@core/time/rational';
-import { ensureAacEncoderReady, selectHardwareAcceleration } from './codecProbe';
+import { probeExactExportConfig, type VideoEncoderSelection } from './codecProbe';
 
 export { computeExportFrameCount };
 
@@ -28,7 +28,7 @@ function throwIfAborted(signal?: AbortSignal): void {
 
 export interface WebCodecsExporterOptions {
   canvas: OffscreenCanvas | HTMLCanvasElement;
-  hardwareAcceleration?: HardwareAcceleration;
+  encoder?: VideoEncoderSelection;
   /** Override total frame count for short P0 benchmark runs while preserving project settings. */
   overrideFrameCount?: number;
 }
@@ -63,29 +63,12 @@ export class WebCodecsMediabunnyExporter implements VideoExporter {
       this.options.overrideFrameCount ??
       computeExportFrameCount(trim.startMicros, trim.endMicros, expCfg.fps);
 
-    if (expCfg.container === 'mp4') {
-      const aacState = await ensureAacEncoderReady();
-      if (!aacState.nativeAac && !aacState.wasmAacRegistered) {
-        throw new Error('Neither native AAC nor @mediabunny/aac-encoder is available for MP4 export');
-      }
+    let encoder = this.options.encoder;
+    if (!encoder) {
+      const codecCheck = await probeExactExportConfig(expCfg);
+      if (!codecCheck.supported) throw new Error(codecCheck.reason);
+      encoder = codecCheck.encoder;
     }
-
-    const videoCodec =
-      expCfg.container === 'mp4'
-        ? expCfg.videoCodec === 'h265'
-          ? 'hevc'
-          : 'avc'
-        : 'vp9';
-
-    const resolvedHwAccel =
-      this.options.hardwareAcceleration ??
-      (await selectHardwareAcceleration(
-        videoCodec,
-        expCfg.width,
-        expCfg.height,
-        expCfg.videoBitrate,
-        fpsNumber,
-      ));
 
     throwIfAborted(signal);
 
@@ -116,9 +99,8 @@ export class WebCodecsMediabunnyExporter implements VideoExporter {
     const output = new Output({ format, target });
 
     const videoSource = new CanvasSource(this.options.canvas, {
-      codec: videoCodec,
       quality: new Quality({ bitrate: expCfg.videoBitrate }),
-      hardwareAcceleration: resolvedHwAccel,
+      ...encoder,
     });
     output.addVideoTrack(videoSource, { frameRate: fpsNumber });
 
@@ -207,7 +189,7 @@ export class WebCodecsMediabunnyExporter implements VideoExporter {
         totalFrames,
         durationMs: totalElapsedMs,
         averageFps: totalElapsedMs > 0 ? (totalFrames / totalElapsedMs) * 1000 : 0,
-        videoCodec,
+        videoCodec: encoder.codec,
         audioCodec: hasAudio ? audioCodecName : null,
       };
     } catch (err) {

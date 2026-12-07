@@ -17,18 +17,22 @@ import {
   CONTACT_STYLES,
   DEFAULT_MEDIA_BACKGROUND_COLOR,
   DEFAULT_MEDIA_BACKGROUND_OPACITY,
+  EXPORT_FORMATS,
   getNoteGradientColors,
   getProjectTracks,
   HIT_LINE_BEAM_STYLES,
   LIGHT_BAND_STYLES,
+  recommendVideoBitrate,
   resolveTrackNoteGradient,
   SCORE_BACKPLATE_STYLES,
   SCORE_LAYER_POSITIONS,
   STAGE_COLOR_MODES,
   STAGE_GRADIENT_PALETTES,
   STAGE_GRADIENT_PRESETS,
+  VIDEO_BITRATE_RANGE_MBPS,
   WATERFALL_NOTE_GRADIENT_STYLES,
   WATERFALL_NOTE_STYLES,
+  type ExportConfig,
   type StageGradientPreset,
   type WaterfallNoteGradientStyle,
 } from '@core/model/project';
@@ -37,6 +41,7 @@ import { clampKeyboardOffsets, resolveStageLayout } from '@core/model/stageLayou
 import { resolveCompositionTiming } from '@core/model/timing';
 import { getVoiceTrackLayout } from '@core/model/timeline';
 import { PARTICLE_STYLES } from '@core/model/visualState';
+import { rationalToNumber } from '@core/time/rational';
 import { probeExactExportConfig, type ExactExportProbeResult } from '@engines/export/codecProbe';
 import { formatTrackName, localizeDiagnostic, t } from '../locale';
 import { sharedAudioEngine, useProjectStore } from '../store/useProjectStore';
@@ -47,6 +52,8 @@ interface InspectorPanelProps {
   activeTab: InspectorTabId;
   onChangeTab: (tab: InspectorTabId) => void;
 }
+
+type ExportCodec = ExportConfig['videoCodec'];
 
 const TABS: Array<{ id: InspectorTabId; label: string; icon: ReactNode }> = [
   { id: 'stage', label: 'Stage', icon: <Layers className="h-3.5 w-3.5" /> },
@@ -307,6 +314,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
   const setTrackNoteGradientColor = useProjectStore((s) => s.setTrackNoteGradientColor);
   const setAspectRatioPreset = useProjectStore((s) => s.setAspectRatioPreset);
   const setFpsPreset = useProjectStore((s) => s.setFpsPreset);
+  const setExportCodec = useProjectStore((s) => s.setExportCodec);
   const loadSoundFontBytes = useProjectStore((s) => s.loadSoundFontBytes);
   const clearSoundFont = useProjectStore((s) => s.clearSoundFont);
   const loadExternalAudioBytes = useProjectStore((s) => s.loadExternalAudioBytes);
@@ -318,11 +326,11 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
 
   const [videoPickerError, setVideoPickerError] = useState<string | null>(null);
   const [codecMatrix, setCodecMatrix] = useState<
-    Record<'mp4:h264' | 'mp4:h265' | 'webm:vp9', ExactExportProbeResult | undefined>
+    Record<ExportCodec, ExactExportProbeResult | undefined>
   >({
-    'mp4:h264': undefined,
-    'mp4:h265': undefined,
-    'webm:vp9': undefined,
+    h264: undefined,
+    h265: undefined,
+    vp9: undefined,
   });
 
   const v = project.visual;
@@ -339,42 +347,22 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
   const currentKeyboardOffsetX = Math.min(maxKeyboardOffsetX, Math.max(minKeyboardOffset, Math.round(stage?.offsetXPx ?? 0)));
   const centerKeyboardOffsetX = Math.round((minKeyboardOffset + maxKeyboardOffsetX) / 2);
 
+  const activeCodec = project.export.videoCodec;
   useEffect(() => {
     let cancelled = false;
-    const baseSettings = {
-      width: project.export.width,
-      height: project.export.height,
-      fps: project.export.fps,
-      videoBitrate: project.export.videoBitrate,
-      audioBitrate: project.export.audioBitrate,
-    };
-    void Promise.all([
-      probeExactExportConfig({
-        ...baseSettings,
-        container: 'mp4',
-        videoCodec: 'h264',
-        audioCodec: 'aac',
-      }),
-      probeExactExportConfig({
-        ...baseSettings,
-        container: 'mp4',
-        videoCodec: 'h265',
-        audioCodec: 'aac',
-      }),
-      probeExactExportConfig({
-        ...baseSettings,
-        container: 'webm',
-        videoCodec: 'vp9',
-        audioCodec: 'opus',
-      }),
-    ]).then(([h264, h265, vp9]) => {
-      if (!cancelled) {
-        setCodecMatrix({
-          'mp4:h264': h264,
-          'mp4:h265': h265,
-          'webm:vp9': vp9,
-        });
-      }
+    const { width, height, fps, videoBitrate, audioBitrate } = project.export;
+    const probe = (videoCodec: ExportCodec) => probeExactExportConfig({
+      ...EXPORT_FORMATS[videoCodec],
+      width,
+      height,
+      fps,
+      videoBitrate: videoCodec === activeCodec
+        ? videoBitrate
+        : recommendVideoBitrate({ width, height, fps, videoCodec }),
+      audioBitrate,
+    });
+    void Promise.all([probe('h264'), probe('h265'), probe('vp9')]).then(([h264, h265, vp9]) => {
+      if (!cancelled) setCodecMatrix({ h264, h265, vp9 });
     });
     return () => {
       cancelled = true;
@@ -386,13 +374,10 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
     project.export.fps.denominator,
     project.export.videoBitrate,
     project.export.audioBitrate,
+    activeCodec,
   ]);
 
-  const activeCodecKey = `${project.export.container}:${project.export.videoCodec}` as
-    | 'mp4:h264'
-    | 'mp4:h265'
-    | 'webm:vp9';
-  const activeCodecSupport = codecMatrix[activeCodecKey];
+  const activeCodecSupport = codecMatrix[activeCodec];
 
   const handleStartExport = async () => {
     if (!timeline) return;
@@ -2097,7 +2082,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                       type="button"
                       onClick={() => setFpsPreset(fps)}
                       className={`px-3 py-1 ${
-                        project.export.fps.numerator === fps
+                        rationalToNumber(project.export.fps) === fps
                           ? 'bg-[#252D40] text-[#ECEFF7]'
                           : 'text-[#7F889C]'
                       }`}
@@ -2111,46 +2096,27 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               <label className="flex items-center justify-between gap-2 text-xs">
                 <span className="text-[#959FB3]">{t('Container')}</span>
                 <select
-                  value={`${project.export.container}:${project.export.videoCodec}`}
-                  onChange={(e) => {
-                    const [cont, vid] = e.target.value.split(':');
-                    updateProject((d) => {
-                      if (cont === 'webm') {
-                        d.export = {
-                          ...d.export,
-                          container: 'webm',
-                          videoCodec: 'vp9',
-                          audioCodec: 'opus',
-                        };
-                      } else {
-                        d.export = {
-                          ...d.export,
-                          container: 'mp4',
-                          videoCodec: vid === 'h265' ? 'h265' : 'h264',
-                          audioCodec: 'aac',
-                        };
-                      }
-                    });
-                  }}
+                  value={activeCodec}
+                  onChange={(e) => setExportCodec(e.target.value as ExportCodec)}
                   className="studio-select"
                 >
                   <option
-                    value="mp4:h264"
-                    disabled={codecMatrix['mp4:h264']?.supported === false}
+                    value="h264"
+                    disabled={codecMatrix.h264?.supported === false}
                   >
-                    MP4 (H.264 + AAC){codecMatrix['mp4:h264']?.supported === false ? t(' [Unsupported]') : ''}
+                    MP4 (H.264 + AAC){codecMatrix.h264?.supported === false ? t(' [Unsupported]') : ''}
                   </option>
                   <option
-                    value="mp4:h265"
-                    disabled={codecMatrix['mp4:h265']?.supported === false}
+                    value="h265"
+                    disabled={codecMatrix.h265?.supported === false}
                   >
-                    MP4 (HEVC + AAC){codecMatrix['mp4:h265']?.supported === false ? t(' [Unsupported]') : ''}
+                    MP4 (HEVC + AAC){codecMatrix.h265?.supported === false ? t(' [Unsupported]') : ''}
                   </option>
                   <option
-                    value="webm:vp9"
-                    disabled={codecMatrix['webm:vp9']?.supported === false}
+                    value="vp9"
+                    disabled={codecMatrix.vp9?.supported === false}
                   >
-                    WebM (VP9 + Opus){codecMatrix['webm:vp9']?.supported === false ? t(' [Unsupported]') : ''}
+                    WebM (VP9 + Opus){codecMatrix.vp9?.supported === false ? t(' [Unsupported]') : ''}
                   </option>
                 </select>
               </label>
@@ -2158,9 +2124,9 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               <SliderRow
                 label={t('Video bitrate')}
                 value={Math.round(project.export.videoBitrate / 1_000_000)}
-                min={4}
-                max={60}
-                step={2}
+                min={VIDEO_BITRATE_RANGE_MBPS.min}
+                max={VIDEO_BITRATE_RANGE_MBPS.max}
+                step={1}
                 suffix=" Mbps"
                 onChange={(mbps) =>
                   updateProject((d) => {

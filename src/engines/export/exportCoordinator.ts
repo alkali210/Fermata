@@ -169,7 +169,7 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
 
   const codecCheck = await probeExactExportConfig(snapshotProject.export);
   if (!codecCheck.supported) {
-    throw new Error(codecCheck.reason ?? 'Selected export codec configuration is unsupported');
+    throw new Error(codecCheck.reason);
   }
   throwIfExportAborted(params.signal);
 
@@ -252,7 +252,7 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
 
     const exporter = new WebCodecsMediabunnyExporter({
       canvas: renderer.canvas,
-      hardwareAcceleration: codecCheck.hardwareAcceleration,
+      encoder: codecCheck.encoder,
       overrideFrameCount: params.overrideFrameCount,
     });
 
