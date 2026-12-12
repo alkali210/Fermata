@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { buildDefaultExportFileName } from '@core/model/filename';
 import {
+  createDefaultVisualPreset,
   CONTACT_STYLES,
   DEFAULT_MEDIA_BACKGROUND_COLOR,
   DEFAULT_MEDIA_BACKGROUND_OPACITY,
@@ -40,6 +41,7 @@ import {
   type StageGradientPreset,
   type WaterfallNoteGradientStyle,
 } from '@core/model/project';
+import { applyLook, LOOKS, resetKeyboardAppearance, resetNoteAppearance, type Look } from '@core/model/looks';
 import { resolveStageGradientStops } from '@core/model/stageColor';
 import { clampKeyboardOffsets, resolveStageLayout } from '@core/model/stageLayout';
 import { resolveCompositionTiming } from '@core/model/timing';
@@ -76,10 +78,14 @@ const TABS: Array<{ id: InspectorTabId; label: string; icon: ReactNode }> = [
   { id: 'export', label: 'Export', icon: <Film className="h-3.5 w-3.5" /> },
 ];
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+function Section({ title, children, onReset }: { title: string; children: ReactNode; onReset?: () => void }) {
   return (
     <div className="border-b border-[#1E2433] px-4 py-3.5 last:border-b-0">
-      <h3 className="mb-2.5 text-xs font-semibold text-[#D6DCEB]">{title}</h3>
+      <div className="mb-2.5 flex items-center justify-between">
+        <h3 className="text-xs font-semibold text-[#D6DCEB]">{title}</h3>
+        {onReset && <button type="button" className="text-[11px] text-[#82C9EC] hover:underline"
+          aria-label={title + ' · ' + t('Reset group')} onClick={onReset}>{t('Reset group')}</button>}
+      </div>
       <div className="space-y-2.5">{children}</div>
     </div>
   );
@@ -153,6 +159,7 @@ function SliderRow({
   const inputId = useId();
   const hintId = useId();
   const { begin, end } = useContinuousHistoryEdit();
+  const [draft, setDraft] = useState<string | null>(null);
   const formattedValue = `${Number.isInteger(step) ? value : value.toFixed(2)}${suffix}`;
   return (
     <div className="space-y-1">
@@ -160,7 +167,28 @@ function SliderRow({
         <label htmlFor={inputId} className="text-[#959FB3]">{label}</label>
         <div className="flex items-center gap-2">
           {action}
-          <span aria-hidden="true" className="font-mono tabular-nums text-[#E2E7F2]">{formattedValue}</span>
+          <span className="flex items-center gap-1 font-mono text-[11px] text-[#ABB6CE]">
+            <input type="number" min={min} max={max} step={step}
+              aria-label={t('{label} value', { label })}
+              className="w-16 rounded border border-[#31394D] bg-[#11141C] px-1 py-0.5 text-right text-[#E2E7F2] focus:border-[#5BC0EB]"
+              value={draft ?? Number(value.toFixed(4))}
+              onChange={(e) => setDraft(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.currentTarget.value = String(value);
+                  e.currentTarget.blur();
+                } else if (e.key === 'Enter') e.currentTarget.blur();
+              }}
+              onBlur={(e) => {
+                const next = e.currentTarget.valueAsNumber;
+                setDraft(null);
+                if (draft !== null && Number.isFinite(next) && next !== value) {
+                  const rounded = Number((min + Math.round((next - min) / step) * step).toFixed(6));
+                  onChange(Math.max(min, Math.min(max, rounded)));
+                }
+              }} />
+            {suffix}
+          </span>
         </div>
       </div>
       <input
@@ -506,6 +534,18 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
       <div className="flex-1 overflow-y-auto">
         {stage && (
           <>
+            <Section title={t('Built-in looks')}>
+              <div className="grid grid-cols-3 gap-1.5">
+                {([...LOOKS, ...(project.export.height > project.export.width ? ['Portrait glow'] : [])] as Look[]).map((look) => (
+                  <button key={look} type="button" onClick={() => updateProject((d) => applyLook(d.visual, look))}
+                    className="rounded-md border border-[#303A51] bg-[#1A2030] py-2 text-xs text-[#DEE6F5] hover:border-[#75C9EB]">
+                    <span className="mx-auto mb-1.5 block h-1 w-7 rounded-full"
+                      style={{ background: { Reading: '#72DEFF', Nocturne: '#B8A3FF', Minimal: '#CDD5E3', 'Portrait glow': '#FFBC88' }[look] }} />
+                    {t(look)}
+                  </button>
+                ))}
+              </div>
+            </Section>
             <Section title={t('Three-zone layout')}>
               <ToggleRow
                 label={t('Show score zone')}
@@ -1496,7 +1536,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               )}
             </Section>
 
-            <Section title={t('Note geometry & glow')}>
+            <Section title={t('Note geometry & glow')} onReset={() => updateProject((d) => resetNoteAppearance(d.visual))}>
               <ChoiceRow
                 label={t('Note style')}
                 value={v.waterfall.noteStyle}
@@ -1591,6 +1631,8 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   })
                 }
               />
+              <details className="space-y-2.5">
+                <summary className="cursor-pointer text-xs text-[#A9BAD4]">{t('Advanced glow')}</summary>
               <ToggleRow
                 label={t('Velocity-responsive glow')}
                 checked={v.waterfall.velocityResponsive}
@@ -1640,9 +1682,10 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   })
                 }
               />
+              </details>
             </Section>
 
-            <Section title={t('Keyboard & hit line')}>
+            <Section title={t('Keyboard appearance')} onReset={() => updateProject((d) => resetKeyboardAppearance(d.visual))}>
               <label className="flex items-center justify-between gap-2 text-xs">
                 <span className="text-[#959FB3]">{t('Key range')}</span>
                 <select
@@ -1714,6 +1757,12 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   })
                 }
               />
+            </Section>
+            <Section title={t('Beam settings')} onReset={() => updateProject(({ visual }) => {
+              const { contactStyle, contactIntensity, bandStyle, bandIntensity, bandHeightPx } = visual.waterfall.hitLine;
+              visual.waterfall.hitLine = { ...createDefaultVisualPreset().waterfall.hitLine,
+                contactStyle, contactIntensity, bandStyle, bandIntensity, bandHeightPx };
+            })}>
               <ToggleRow
                 label={t('Hit line beam')}
                 checked={v.waterfall.hitLine.enabled}
@@ -1779,7 +1828,10 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               )}
             </Section>
 
-            <Section title={t('Note contact effects')}>
+            <Section title={t('Note contact effects')} onReset={() => updateProject(({ visual }) => {
+              const { contactStyle, contactIntensity, bandStyle, bandIntensity, bandHeightPx } = createDefaultVisualPreset().waterfall.hitLine;
+              Object.assign(visual.waterfall.hitLine, { contactStyle, contactIntensity, bandStyle, bandIntensity, bandHeightPx });
+            })}>
               <ChoiceRow
                 label={t('Contact response')}
                 value={v.waterfall.hitLine.contactStyle}
@@ -1899,7 +1951,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
 
         {activeTab === 'fx' && (
           <>
-            <Section title={t('Deterministic particles')}>
+            <Section title={t('Deterministic particles')} onReset={() => updateProject((d) => { d.visual.particles = createDefaultVisualPreset().particles; })}>
               <ToggleRow
                 label={t('Enable particles')}
                 checked={v.particles.enabled}
@@ -2047,7 +2099,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
               />
             </Section>
 
-            <Section title={t('HDR Bloom')}>
+            <Section title={t('HDR Bloom')} onReset={() => updateProject((d) => { d.visual.bloom = createDefaultVisualPreset().bloom; })}>
               <ToggleRow
                 label={t('Enable HDR Bloom')}
                 checked={v.bloom.enabled}

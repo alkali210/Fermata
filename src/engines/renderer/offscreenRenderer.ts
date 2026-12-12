@@ -1,3 +1,4 @@
+import { chordGain } from '@core/model/looks';
 import type { PerformanceNoteEvent, TimelineIR } from '@core/model/timeline';
 import { getNotesInWindow, getPedalStateAt } from '@core/model/timeline';
 import { getNoteGradientColors, resolveTrackNoteGradient, type VisualPreset } from '@core/model/project';
@@ -1277,6 +1278,7 @@ export class WebGpuOffscreenRenderer {
       }
     }
 
+    const lightGain = (pitch: number) => chordGain(activeNoteByPitch, pitch);
     // Reserve a body and shadow per key, rail and pedal, plus at most one contact and band per pitch.
     const fixedRectBudget =
       (drawKeys ? 2 * this.cachedKeys.length + 2 : 0) +
@@ -1456,7 +1458,7 @@ export class WebGpuOffscreenRenderer {
             botC[2] * (1 - press * 0.48) + hitCol[2] * press * 0.48,
             1,
           ];
-          emissive += press * visual.waterfall.keyboard.activeKeyIntensity * 0.95;
+          emissive += press * visual.waterfall.keyboard.activeKeyIntensity * lightGain(k.midiPitch) * 0.95;
         }
 
         this.writeRectInstance(
@@ -1502,7 +1504,7 @@ export class WebGpuOffscreenRenderer {
             1,
           ];
           botC = topC;
-          emissive += press * visual.waterfall.keyboard.activeKeyIntensity;
+          emissive += press * visual.waterfall.keyboard.activeKeyIntensity * lightGain(k.midiPitch);
         }
 
         this.writeRectInstance(
@@ -1559,7 +1561,7 @@ export class WebGpuOffscreenRenderer {
           const gain = strikeDurationMicros
             ? Math.pow(1 - progress, shockwave ? 1.15 : 1.55)
             : heldGain * (0.26 + 0.9 * Math.exp(-ageSec * 17));
-          const intensity = gain * computeNoteVelocityScale(contactNote.velocity, velocityResponsive, velocityResponseAmount) * hitLine.contactIntensity;
+          const intensity = gain * computeNoteVelocityScale(contactNote.velocity, velocityResponsive, velocityResponseAmount) * hitLine.contactIntensity * lightGain(pitch);
           const flareW = current ? Math.max(170 * uiScale, w * 6.5) : shockwave ? Math.max(190 * uiScale, w * 6.4)
             : strikeDurationMicros ? Math.max(155 * uiScale, w * 5.6) : Math.max(62 * uiScale, w * 2.7);
           const flareH = current ? 25 * uiScale : shockwave ? Math.max(96 * uiScale, w * 2.6)
@@ -1577,7 +1579,7 @@ export class WebGpuOffscreenRenderer {
           const rise = 1 - 0.75 * Math.exp(-playedSec * 13);
           const bandH = maxBandH * rise * (heldNote ? 1 : 0.7 + glow * 0.3);
           const intensity = heldGain * computeNoteVelocityScale(sustainedNote.velocity, velocityResponsive, velocityResponseAmount) *
-            hitLine.bandIntensity;
+            hitLine.bandIntensity * lightGain(pitch);
           const bandW = bandKind === BAND_STYLE_KIND.streamline ? Math.max(72 * uiScale, w * 3.6)
             : bandKind === BAND_STYLE_KIND.aurora ? Math.max(48 * uiScale, w * 2.85)
               : Math.max(26 * uiScale, w * 2.25);

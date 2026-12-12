@@ -611,9 +611,10 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     let lipHighlight = exp(-(lipDist * lipDist)) * 0.25 * (1.0 - press * 0.5);
     rgb = mix(rgb, rgb * 0.68, lipFactor) + vec3f(lipHighlight);
 
+    let reflection = emissive / (1.0 + 0.42 * max(0.0, emissive - 0.55));
     let activeRgb = in.colorTop.rgb;
-    rgb = mix(rgb, activeRgb * (1.0 + emissive * 0.55), hitWash * 0.85);
-    rgb += activeRgb * emissive * exp(-vT * 4.5) * 0.65;
+    rgb = mix(rgb, activeRgb * (1.0 + reflection * 0.55), hitWash * 0.85);
+    rgb += activeRgb * reflection * exp(-vT * 4.5) * 0.65;
 
     return vec4f(rgb, fillAlpha * in.colorTop.a);
   }
@@ -634,9 +635,10 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
 
     var rgb = baseCol.rgb * (0.65 + 0.55 * plateau) + vec3f(keycapSheen + frontRamp + rimHi);
 
+    let reflection = emissive / (1.0 + 0.42 * max(0.0, emissive - 0.55));
     let glowColor = in.colorTop.rgb;
     let activeBoost = press * (0.45 + 0.55 * plateau) * (1.0 + emissive * 0.65);
-    rgb = mix(rgb, glowColor * (1.0 + emissive * 0.65), clamp(activeBoost, 0.0, 0.96));
+    rgb = mix(rgb, glowColor * (1.0 + reflection * 0.65), clamp(activeBoost, 0.0, 0.96));
     rgb += glowColor * press * smoothstep(0.82, 0.98, vT) * 0.45;
 
     let finalRgb = mix(glowColor * (0.4 + emissive * 0.6), rgb, fillAlpha);
