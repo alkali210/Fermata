@@ -81,7 +81,8 @@ export type BackgroundConfig =
   | { kind: 'linear-gradient'; angleDegrees: number; stops: GradientStop[] }
   | { kind: 'radial-gradient'; stops: GradientStop[] }
   | (MediaBackground & { kind: 'image'; bytesBase64?: string })
-  | (MediaBackground & { kind: 'video' });
+  | (MediaBackground & { kind: 'video' })
+  | (MediaBackground & { kind: 'scene'; sceneId: string });
 
 export interface ScoreVisualConfig {
   colorHex: string;

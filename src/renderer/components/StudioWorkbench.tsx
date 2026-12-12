@@ -174,6 +174,10 @@ export function StudioWorkbench({
         await new Promise((r) => setTimeout(r, 150));
         store.updateProject((d) => {
           d.visual.layout.gapPx = 16;
+          d.visual.background = {
+            kind: 'scene', sceneId: 'aurora-v1', sourcePath: '', fit: 'cover',
+            opacity: 1, blurPx: 0, colorHex: '#000000',
+          };
           d.visual.particles.style = 'mixed';
           d.visual.waterfall.noteStyle = 'flat';
           d.visual.waterfall.stageColor.mode = 'tracks';

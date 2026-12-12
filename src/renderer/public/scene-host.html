@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; worker-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<script>
+// Sandboxed opaque origin. Only this fixed bootstrap runs in the frame.
+// The scene runs in a dedicated worker with no DOM or application bridge.
+function runScene() {
+  let scene, canvas
+  self.onmessage = async ({data}) => {
+    const {id, source, width, height, frame} = data
+    try {
+      if (!canvas) {
+        canvas = new OffscreenCanvas(width, height)
+        const url = URL.createObjectURL(new Blob([source], {type:'text/javascript'}))
+        try { scene = await import(url) } finally { URL.revokeObjectURL(url) }
+        if (typeof scene.render !== 'function') throw Error('Missing render()')
+        await scene.init?.({canvas, width, height, seed:1})
+      }
+      await scene.render({...frame, canvas, width, height})
+      const bitmap = canvas.transferToImageBitmap()
+      self.postMessage({id, bitmap}, [bitmap])
+    } catch (error) {
+      self.postMessage({id, error:String(error).slice(0, 400)})
+    }
+  }
+}
+window.addEventListener('message', event => {
+  if (event.source !== parent || !event.ports[0]) return
+  const port = event.ports[0]
+  const url = URL.createObjectURL(new Blob(['(', runScene.toString(), ')()'], {type:'text/javascript'}))
+  const worker = new Worker(url)
+  URL.revokeObjectURL(url)
+  worker.onerror = () => port.postMessage({error:'Scene worker failed'})
+  worker.onmessage = ({data}) => {
+    if (data?.bitmap instanceof ImageBitmap) port.postMessage({id:data.id, bitmap:data.bitmap}, [data.bitmap])
+    else port.postMessage({error:typeof data?.error === 'string' ? data.error.slice(0,400) : 'Invalid scene response'})
+  }
+  port.onmessage = ({data}) => worker.postMessage(data)
+}, {once:true})
+</script>

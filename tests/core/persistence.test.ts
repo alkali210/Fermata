@@ -305,6 +305,24 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     expect(old.background).toMatchObject({ colorHex: '#000000', opacity: 0.7 });
   });
 
+  it('round-trips scene references without trusting embedded scripts or paths', () => {
+    const doc = createDefaultProjectDocument();
+    const background = {
+      kind: 'scene', sceneId: 'a'.repeat(64), sourcePath: 'orbit.mjs',
+      fit: 'cover', opacity: 0.7, blurPx: 4, colorHex: '#000000',
+    } as const;
+    doc.visual.background = background;
+    expect(parseVisualPreset(serializeVisualPreset(doc.visual)).background).toEqual(background);
+    expect(parseProjectDocument(serializeProjectDocument(doc)).visual.background).toEqual(background);
+    const visual = { ...doc.visual, background: { ...background, script: 'ignored' } };
+    expect(parseVisualPreset(JSON.stringify(visual)).background).toEqual(background);
+    for (const invalid of [{ sceneId: 'other' }, { sourcePath: '../file' }, { opacity: 2 }, { blurPx: -1 }]) {
+      const bad = { ...visual, background: { ...background, ...invalid } };
+      expect(() => parseVisualPreset(JSON.stringify(bad))).toThrow('background.');
+      expect(() => parseProjectDocument(JSON.stringify({ ...doc, visual: bad }))).toThrow('background.');
+    }
+  });
+
   it('round-trips video backgrounds as linked assets in projects and presets', () => {
     const doc = createDefaultProjectDocument('Video backdrop');
     const background = {

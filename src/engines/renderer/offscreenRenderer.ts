@@ -1041,7 +1041,7 @@ export class WebGpuOffscreenRenderer {
     this.bgUniformF32[2] = this.bgImageSize[0];
     this.bgUniformF32[3] = this.bgImageSize[1];
     const bg = visual.background;
-    const mediaBackground = bg.kind === 'image' || bg.kind === 'video';
+    const mediaBackground = bg.kind === 'image' || bg.kind === 'video' || bg.kind === 'scene';
     const hasMedia = mediaBackground && this.bgView !== null;
     const mediaVisible = hasMedia && bg.opacity > 0;
     if (bg.kind === 'solid') {

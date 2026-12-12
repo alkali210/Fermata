@@ -200,6 +200,22 @@ function validateBackground(raw: unknown, path: string): BackgroundConfig {
       stops,
     };
   }
+  if (kind === 'scene') {
+    const sceneId = expectString(obj['sceneId'], `${path}.sceneId`);
+    if (sceneId !== 'aurora-v1' && !/^[a-f0-9]{64}$/.test(sceneId)) {
+      throw new Error(`Invalid field "${path}.sceneId": unknown scene identifier`);
+    }
+    const name = expectString(obj['sourcePath'], `${path}.sourcePath`);
+    if (name.length > 255 || /[/\\\x00-\x1f]/.test(name) || (!name && sceneId !== 'aurora-v1')) {
+      throw new Error(`Invalid field "${path}.sourcePath": expected scene filename`);
+    }
+    return {
+      kind, sceneId, sourcePath: name, fit: expectChoice(obj['fit'], `${path}.fit`, ['cover'] as const),
+      colorHex: expectRgbHex(obj['colorHex'], `${path}.colorHex`),
+      opacity: expectNumber(obj['opacity'], `${path}.opacity`, { min: 0, max: 1 }),
+      blurPx: expectNumber(obj['blurPx'], `${path}.blurPx`, { min: 0, max: 64 }),
+    };
+  }
   if (kind === 'image' || kind === 'video') {
     const fit = obj['fit'];
     if (fit !== 'cover' && fit !== 'contain') {

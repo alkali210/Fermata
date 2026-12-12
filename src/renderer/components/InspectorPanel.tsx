@@ -46,6 +46,7 @@ import { resolveCompositionTiming } from '@core/model/timing';
 import { getVoiceTrackLayout } from '@core/model/timeline';
 import { PARTICLE_STYLES } from '@core/model/visualState';
 import { rationalToNumber } from '@core/time/rational';
+import { hasScene, registerScene } from '@engines/renderer/backgroundScene';
 import { probeExactExportConfig, type ExactExportProbeResult } from '@engines/export/codecProbe';
 import { formatTrackName, localizeDiagnostic, t } from '../locale';
 import { sharedAudioEngine, useProjectStore } from '../store/useProjectStore';
@@ -411,10 +412,13 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
   const startExport = useProjectStore((s) => s.startExport);
   const cancelExport = useProjectStore((s) => s.cancelExport);
 
-  const [videoPickerError, setVideoPickerError] = useState<string | null>(null);
+  const sceneRequest = useRef(0);
+  useEffect(() => () => { sceneRequest.current++; }, [activeTab, project.visual.background.kind, project.score]);
+  const [mediaPickerError, setMediaPickerError] = useState<string | null>(null);
   const [codecMatrix, setCodecMatrix] = useState<Partial<Record<ExportFormatKey, ExactExportProbeResult>>>({});
 
   const v = project.visual;
+  const missingScene = v.background.kind === 'scene' && !hasScene(v.background.sceneId);
   const tracks = getProjectTracks(project);
   const sourceTracks = activeTab === 'waterfall' && timeline
     ? (project.splitVoices ? getVoiceTrackLayout(timeline) : timeline).tracks
@@ -643,15 +647,15 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
             </Section>
 
             <Section title={t('Background')}>
-              <div className="grid grid-cols-5 gap-1 rounded-md bg-[#0B0D12] p-1 text-[11px]">
-                {(['solid', 'linear-gradient', 'radial-gradient', 'image', 'video'] as const).map((kind) => (
+              <div className="grid grid-cols-3 gap-1 rounded-md bg-[#0B0D12] p-1 text-[11px]">
+                {(['solid', 'linear-gradient', 'radial-gradient', 'image', 'video', 'scene'] as const).map((kind) => (
                   <button
                     key={kind}
                     type="button"
                     aria-pressed={v.background.kind === kind}
                     onClick={() => {
                       if (kind === v.background.kind) return;
-                      setVideoPickerError(null);
+                      setMediaPickerError(null);
                       updateProject((d) => {
                         if (kind === 'solid') {
                           d.visual.background = { kind: 'solid', colorHex: '#101521' };
@@ -671,6 +675,11 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                               { position: 0, colorHex: '#1A243B' },
                               { position: 1, colorHex: '#090B10' },
                             ],
+                          };
+                        } else if (kind === 'scene') {
+                          d.visual.background = {
+                            kind, sceneId: 'aurora-v1', sourcePath: '', fit: 'cover',
+                            colorHex: DEFAULT_MEDIA_BACKGROUND_COLOR, opacity: 1, blurPx: 0,
                           };
                         } else {
                           const previous = d.visual.background;
@@ -763,6 +772,53 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 </>
               )}
 
+              {v.background.kind === 'scene' && (
+                <div className="space-y-2">
+                  <div className="truncate text-xs text-[#C8D0E0]">
+                    {v.background.sceneId === 'aurora-v1' ? t('Aurora') : v.background.sourcePath}
+                  </div>
+                  <div className="flex gap-2 text-xs">
+                    <label className="cursor-pointer rounded border border-[#2B3346] bg-[#181C27] px-2.5 py-1 focus-within:ring-1">
+                      {t('Choose scene module')}
+                      <input type="file" className="sr-only" accept=".mjs,.js" onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        const request = ++sceneRequest.current;
+                        const previous = useProjectStore.getState().project;
+                        setMediaPickerError(null);
+                        try {
+                          const sceneId = await registerScene(file);
+                          if (request !== sceneRequest.current || previous !== useProjectStore.getState().project) return;
+                          updateProject(d => {
+                            const bg = d.visual.background;
+                            if (bg.kind === 'scene') {
+                              bg.sourcePath = file.name;
+                              bg.sceneId = sceneId;
+                            }
+                          });
+                        } catch (error) {
+                          if (request === sceneRequest.current) setMediaPickerError(localizeDiagnostic((error as Error).message));
+                        }
+                      }} />
+                    </label>
+                    <button type="button" className="text-[#7ADAF5] disabled:opacity-40"
+                      disabled={v.background.sceneId === 'aurora-v1'} onClick={() => {
+                        sceneRequest.current++;
+                        setMediaPickerError(null);
+                        updateProject(d => {
+                          const bg = d.visual.background;
+                          if (bg.kind === 'scene') {
+                            bg.sceneId = 'aurora-v1';
+                            bg.sourcePath = '';
+                          }
+                        });
+                      }}>{t('Use Aurora')}</button>
+                  </div>
+                  <p className="text-[11px] text-[#959FB3]">{t('Choose a trusted standalone .mjs file. Select it again after restarting Fermata.')}</p>
+                  {mediaPickerError && <p role="alert" className="text-xs text-rose-300">{mediaPickerError}</p>}
+                </div>
+              )}
               {(v.background.kind === 'image' || v.background.kind === 'video') && (
                 <>
                   <div className="flex items-center justify-between gap-2">
@@ -777,7 +833,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                       type="button"
                       onClick={async () => {
                         if (v.background.kind === 'video') {
-                          setVideoPickerError(null);
+                          setMediaPickerError(null);
                           try {
                             const filePath = await window.fermata.chooseBackgroundVideo();
                             if (filePath) updateProject((draft) => {
@@ -786,7 +842,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                               }
                             });
                           } catch (err) {
-                            setVideoPickerError(localizeDiagnostic((err as Error).message));
+                            setMediaPickerError(localizeDiagnostic((err as Error).message));
                           }
                         } else {
                           const file = await window.fermata.openFile('image');
@@ -801,8 +857,8 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   {v.background.kind === 'video' && (
                     <p className="text-[11px] text-[#8B94A8]">{t('Loops with the timeline. Video audio is not used.')}</p>
                   )}
-                  {v.background.kind === 'video' && videoPickerError && (
-                    <p role="alert" className="text-[11px] text-rose-300">{videoPickerError}</p>
+                  {v.background.kind === 'video' && mediaPickerError && (
+                    <p role="alert" className="text-[11px] text-rose-300">{mediaPickerError}</p>
                   )}
                   <div className="flex items-center justify-between text-xs">
                     <span className="text-[#959FB3]">{t('Media fit')}</span>
@@ -829,13 +885,17 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                       ))}
                     </div>
                   </div>
+                </>
+              )}
+              {(v.background.kind === 'image' || v.background.kind === 'video' || v.background.kind === 'scene') && (
+                <>
                   <ColorRow
                     label={t('Background color')}
                     value={v.background.colorHex}
                     onChange={(hex) =>
                       updateProject((d) => {
                         const bg = d.visual.background;
-                        if (bg.kind === 'image' || bg.kind === 'video') bg.colorHex = hex;
+                        if ('sourcePath' in bg) bg.colorHex = hex;
                       })
                     }
                   />
@@ -849,7 +909,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                     onChange={(val) =>
                       updateProject((d) => {
                         const bg = d.visual.background;
-                        if (bg.kind === 'image' || bg.kind === 'video') bg.opacity = val / 100;
+                        if ('sourcePath' in bg) bg.opacity = val / 100;
                       })
                     }
                   />
@@ -863,7 +923,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                     onChange={(val) =>
                       updateProject((d) => {
                         const bg = d.visual.background;
-                        if (bg.kind === 'image' || bg.kind === 'video') bg.blurPx = val;
+                        if ('sourcePath' in bg) bg.blurPx = val;
                       })
                     }
                   />
@@ -2303,10 +2363,13 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 </p>
               )}
 
+              {missingScene && (
+                <p className="text-xs text-amber-200">{t('Select the original scene module in Stage to enable it.')}</p>
+              )}
               {!isExporting ? (
                 <button
                   type="button"
-                  disabled={!timeline || activeCodecSupport?.supported === false}
+                  disabled={!timeline || missingScene || activeCodecSupport?.supported === false}
                   onClick={() => void handleStartExport()}
                   className="w-full rounded-md bg-[#5BC0EB] py-2 text-xs font-semibold text-[#0B0D12] transition hover:bg-[#77CCE0] disabled:opacity-40"
                 >

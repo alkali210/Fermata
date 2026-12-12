@@ -6,6 +6,7 @@ import { resolveCompositionTiming } from '@core/model/timing';
 import type { TimelineIR } from '@core/model/timeline';
 import { asCompositionMicros, asPerformanceMicros } from '@core/time/clock';
 import { rasterizeImageBytesToBitmap, rasterizeSvgToImageBitmap } from '@engines/export/exportCoordinator';
+import { hasScene, openScene } from '@engines/renderer/backgroundScene';
 import { openBackgroundVideo, type BackgroundVideo } from '@engines/renderer/backgroundVideo';
 import { WebGpuOffscreenRenderer } from '@engines/renderer/offscreenRenderer';
 import { initializeWebGpuContext, type WebGpuDeviceContext } from '@engines/renderer/webgpuContext';
@@ -31,8 +32,8 @@ const EMPTY_TIMELINE: TimelineIR = {
   repeatOccurrences: [],
 };
 
-interface PreviewBackgroundVideo {
-  video: BackgroundVideo;
+interface PreviewBackground {
+  media: BackgroundVideo | ReturnType<typeof openScene>;
   pending: boolean;
   requestedMicros: number;
 }
@@ -108,7 +109,7 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
   const systemBitmapCacheRef = useRef<Map<number, ImageBitmap>>(new Map());
   const pendingSystemLoadsRef = useRef<Set<number>>(new Set());
   const scoreEpochRef = useRef<number>(0);
-  const backgroundVideoRef = useRef<PreviewBackgroundVideo | null>(null);
+  const backgroundRef = useRef<PreviewBackground | null>(null);
 
   const [gpuError, setGpuError] = useState<string | null>(null);
   const [gpuErrorDismissed, setGpuErrorDismissed] = useState(false);
@@ -146,7 +147,10 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
 
   const backgroundKind = project.visual.background.kind;
   const backgroundVideoPath = backgroundKind === 'video' ? project.visual.background.sourcePath : '';
-  const hasBackgroundMedia = Boolean(backgroundVideoPath) || (backgroundKind === 'image' && Boolean(backgroundImageBytes));
+  const sceneId = backgroundKind === 'scene' ? project.visual.background.sceneId : '';
+  const sceneLoaded = hasScene(sceneId);
+  const sceneLead = sceneId ? resolveCompositionTiming(project, effectiveTimeline).leadInMicros : 0;
+  const hasBackgroundMedia = Boolean(sceneId) || Boolean(backgroundVideoPath) || (backgroundKind === 'image' && Boolean(backgroundImageBytes));
   const showGpuErrorNotice = Boolean(gpuError && !gpuErrorDismissed);
   const systemsPerPage = project.visual.score.systemsPerPage;
   const isPortrait = project.export.height > project.export.width;
@@ -294,14 +298,22 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
     renderer.setBackgroundImageBitmap(null);
     setBackgroundError(null);
 
-    if (backgroundVideoPath) {
+    if (sceneId) {
+      try {
+        const media = openScene(sceneId, previewW, previewH);
+        backgroundRef.current = { media, pending: false, requestedMicros: -1 };
+        setTextureReadyNonce((n) => n + 1);
+      } catch (error) {
+        setBackgroundError(localizeDiagnostic((error as Error).message));
+      }
+    } else if (backgroundVideoPath) {
       void openBackgroundVideo(backgroundVideoPath, window.fermata)
         .then((video) => {
           if (cancelled) {
             video.dispose();
             return;
           }
-          backgroundVideoRef.current = { video, pending: false, requestedMicros: -1 };
+          backgroundRef.current = { media: video, pending: false, requestedMicros: -1 };
           setTextureReadyNonce((n) => n + 1);
         })
         .catch((err) => {
@@ -324,40 +336,61 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
     }
     return () => {
       cancelled = true;
-      backgroundVideoRef.current?.video.dispose();
-      backgroundVideoRef.current = null;
+      backgroundRef.current?.media.dispose();
+      backgroundRef.current = null;
     };
-  }, [backgroundKind, backgroundVideoPath, backgroundImageBytes, backgroundBitmapVersion, gpuReadyNonce]);
+  }, [backgroundKind, backgroundVideoPath, backgroundImageBytes, backgroundBitmapVersion, gpuReadyNonce,
+    sceneId, sceneLoaded, sceneId ? previewW : 0, sceneId ? timeline : null, sceneId ? project.splitVoices : false, sceneLead]);
 
-  const requestVideoFrame = (renderer: WebGpuOffscreenRenderer, compMicros: number) => {
-    const playback = backgroundVideoRef.current;
-    if (!playback || playback.pending || playback.requestedMicros === compMicros) return;
+  const requestBackgroundFrame = (renderer: WebGpuOffscreenRenderer, compMicros: number, dtSeconds: number) => {
+    const playback = backgroundRef.current;
+    if (!playback) return false;
+    if (playback.pending) return Boolean(sceneId);
+    if (playback.requestedMicros === compMicros) return false;
     playback.pending = true;
     playback.requestedMicros = compMicros;
-    void playback.video.frameAt(compMicros)
+    void playback.media.frameAt(compMicros, effectiveTimeline, sceneLead)
       .then((frame) => {
-        if (backgroundVideoRef.current !== playback) return;
-        playback.pending = false;
-        if (frame) renderer.setBackgroundVideoFrame(frame);
-        else renderer.setBackgroundImageBitmap(null);
+        try {
+          if (backgroundRef.current !== playback) return;
+          playback.pending = false;
+          const state = useProjectStore.getState();
+          if (!state.isPlaying && state.currentMicros !== compMicros) {
+            setTextureReadyNonce((n) => n + 1);
+            return;
+          }
+          if (!frame || frame instanceof ImageBitmap) renderer.setBackgroundImageBitmap(frame);
+          else renderer.setBackgroundVideoFrame(frame);
+          // Pair moving scenes with the exact foreground timestamp they requested.
+          if (sceneId && state.isPlaying && state.previewSeekNonce === previewSeekNonce) {
+            renderAt(renderer, compMicros, dtSeconds);
+          }
+        } finally {
+          if (frame instanceof ImageBitmap) frame.close();
+        }
         if (!useProjectStore.getState().isPlaying) setTextureReadyNonce((n) => n + 1);
       })
       .catch((err) => {
-        if (backgroundVideoRef.current !== playback) return;
-        playback.video.dispose();
-        backgroundVideoRef.current = null;
+        if (backgroundRef.current !== playback) return;
+        playback.media.dispose();
+        backgroundRef.current = null;
         renderer.setBackgroundImageBitmap(null);
-        setBackgroundError(localizeDiagnostic((err as Error).message, 'Could not open background video'));
+        setBackgroundError(sceneId
+          ? t('Scene failed ({detail})', { detail: localizeDiagnostic((err as Error).message) })
+          : localizeDiagnostic((err as Error).message, 'Could not open background video'));
         setTextureReadyNonce((n) => n + 1);
       });
+    return Boolean(sceneId);
   };
 
   // Render helper shared for paused updates and rAF playback loop
   const drawFrameAt = (compMicros: number, dtSeconds: number) => {
     const renderer = rendererRef.current;
     if (!renderer) return;
-    requestVideoFrame(renderer, compMicros);
+    if (!requestBackgroundFrame(renderer, compMicros, dtSeconds)) renderAt(renderer, compMicros, dtSeconds);
+  };
 
+  const renderAt = (renderer: WebGpuOffscreenRenderer, compMicros: number, dtSeconds: number) => {
     if (lastSeedRef.current !== project.visual.particles.seed) {
       lastSeedRef.current = project.visual.particles.seed;
       particleStateRef.current = createParticleSystemState(project.visual.particles.seed);
