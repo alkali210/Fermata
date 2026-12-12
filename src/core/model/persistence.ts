@@ -6,6 +6,8 @@ import {
   EXPORT_FORMATS,
   HIT_LINE_BEAM_STYLES,
   LIGHT_BAND_STYLES,
+  MAX_SCORE_SYSTEMS_PER_PAGE,
+  MIN_SCORE_SYSTEMS_PER_PAGE,
   recommendVideoBitrate,
   SCHEMA_VERSION,
   SCORE_BACKPLATE_STYLES,
@@ -345,6 +347,18 @@ function validateVisualPresetObject(parsed: Record<string, unknown>, pathPrefix:
               'layer',
               d.score.layer,
               (v, p) => expectChoice(v, p, SCORE_LAYER_POSITIONS),
+              sp,
+            ),
+            systemsPerPage: readOptionalField(
+              sObj,
+              'systemsPerPage',
+              d.score.systemsPerPage,
+              (v, p) =>
+                expectNumber(v, p, {
+                  integer: true,
+                  min: MIN_SCORE_SYSTEMS_PER_PAGE,
+                  max: MAX_SCORE_SYSTEMS_PER_PAGE,
+                }),
               sp,
             ),
             preferEncodedSystemBreaks: readOptionalField(

@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import {
+  ChevronDown,
+  ChevronUp,
   Eye,
   EyeOff,
   Film,
@@ -22,6 +24,8 @@ import {
   getProjectTracks,
   HIT_LINE_BEAM_STYLES,
   LIGHT_BAND_STYLES,
+  MAX_SCORE_SYSTEMS_PER_PAGE,
+  MIN_SCORE_SYSTEMS_PER_PAGE,
   recommendVideoBitrate,
   resolveTrackNoteGradient,
   SCORE_BACKPLATE_STYLES,
@@ -202,6 +206,104 @@ function SliderRow({
       {hint && (
         <p id={hintId} className="text-[11px] text-[#737C90]">{hint}</p>
       )}
+    </div>
+  );
+}
+
+function NumberStepperRow({
+  label,
+  value,
+  min,
+  max,
+  step = 1,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  onChange: (next: number) => void;
+}) {
+  const inputId = useId();
+  const [draft, setDraft] = useState(String(value));
+
+  useEffect(() => {
+    setDraft(String(value));
+  }, [value]);
+
+  const commit = (raw: number) => {
+    if (!Number.isFinite(raw)) {
+      setDraft(String(value));
+      return;
+    }
+    const clamped = Math.max(min, Math.min(max, Math.round(raw)));
+    setDraft(String(clamped));
+    if (clamped !== value) {
+      onChange(clamped);
+    }
+  };
+
+  return (
+    <div className="flex items-center justify-between gap-2 text-xs">
+      <label htmlFor={inputId} className="text-[#959FB3]">{label}</label>
+      <div className="flex items-stretch overflow-hidden rounded border border-[#2B3346] bg-[#0B0D12] focus-within:border-[#5BC0EB]">
+        <input
+          id={inputId}
+          type="text"
+          inputMode="numeric"
+          role="spinbutton"
+          aria-valuemin={min}
+          aria-valuemax={max}
+          aria-valuenow={value}
+          value={draft}
+          onChange={(e) => {
+            const rawText = e.target.value;
+            if (!/^\d*$/.test(rawText)) return;
+            setDraft(rawText);
+            if (rawText !== '') {
+              const parsed = Number.parseInt(rawText, 10);
+              if (parsed >= min && parsed <= max && parsed !== value) {
+                onChange(parsed);
+              }
+            }
+          }}
+          onBlur={() => commit(Number.parseInt(draft, 10))}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              commit(value + step);
+            } else if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              commit(value - step);
+            } else if (e.key === 'Enter') {
+              e.preventDefault();
+              commit(Number.parseInt(draft, 10));
+            }
+          }}
+          className="w-10 bg-transparent px-2 py-1 text-center font-mono tabular-nums text-[#E2E7F2] outline-none"
+        />
+        <div className="flex flex-col border-l border-[#2B3346]">
+          <button
+            type="button"
+            disabled={value >= max}
+            aria-label={t('Increase {label}', { label })}
+            onClick={() => commit(value + step)}
+            className="flex flex-1 items-center justify-center px-1.5 text-[#959FB3] transition hover:bg-[#1E2433] hover:text-[#ECEFF7] disabled:cursor-default disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-[#959FB3]"
+          >
+            <ChevronUp className="h-2.5 w-2.5" />
+          </button>
+          <button
+            type="button"
+            disabled={value <= min}
+            aria-label={t('Decrease {label}', { label })}
+            onClick={() => commit(value - step)}
+            className="flex flex-1 items-center justify-center border-t border-[#2B3346] px-1.5 text-[#959FB3] transition hover:bg-[#1E2433] hover:text-[#ECEFF7] disabled:cursor-default disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-[#959FB3]"
+          >
+            <ChevronDown className="h-2.5 w-2.5" />
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -438,6 +540,10 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 onChange={(val) =>
                   updateProject((d) => {
                     d.visual.layout.waterfall.visible = val;
+                    if (!val && !d.visual.layout.keyboard.visible && d.visual.score.systemsPerPage > 1 && d.visual.layout.score.heightRatio < 0.85) {
+                      d.visual.layout.score.heightRatio = 0.96;
+                      d.visual.layout.score.offsetYRatio = 0;
+                    }
                   })
                 }
               />
@@ -447,6 +553,10 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 onChange={(val) => {
                   updateProject((d) => {
                     d.visual.layout.keyboard.visible = val;
+                    if (!val && !d.visual.layout.waterfall.visible && d.visual.score.systemsPerPage > 1 && d.visual.layout.score.heightRatio < 0.85) {
+                      d.visual.layout.score.heightRatio = 0.96;
+                      d.visual.layout.score.offsetYRatio = 0;
+                    }
                     clampKeyboardOffsets(d.visual.layout, d.export.width, d.export.height);
                   });
                   if (project.timing.autoLeadIn) {
@@ -837,6 +947,56 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   })
                 }
               />
+              <NumberStepperRow
+                label={t('Systems per page')}
+                value={v.score.systemsPerPage}
+                min={MIN_SCORE_SYSTEMS_PER_PAGE}
+                max={MAX_SCORE_SYSTEMS_PER_PAGE}
+                onChange={(nextCount) =>
+                  updateProject((d) => {
+                    d.visual.score.systemsPerPage = nextCount;
+                    if (
+                      nextCount > 1 &&
+                      !d.visual.layout.waterfall.visible &&
+                      !d.visual.layout.keyboard.visible &&
+                      d.visual.layout.score.heightRatio < 0.85
+                    ) {
+                      d.visual.layout.score.heightRatio = 0.96;
+                      d.visual.layout.score.offsetYRatio = 0;
+                    }
+                  })
+                }
+              />
+              <SliderRow
+                label={t('Score height')}
+                value={Math.round(v.layout.score.heightRatio * 100)}
+                min={15}
+                max={100}
+                step={1}
+                suffix="%"
+                action={
+                  Math.round(v.layout.score.heightRatio * 100) < 100 ? (
+                    <button
+                      type="button"
+                      title={t('Fill stage height with score')}
+                      onClick={() =>
+                        updateProject((d) => {
+                          d.visual.layout.score.heightRatio = 1;
+                          d.visual.layout.score.offsetYRatio = 0;
+                        })
+                      }
+                      className="rounded border border-[#2B3346] bg-[#181C27] px-1.5 py-0.5 text-[10px] text-[#C8D0E0] transition hover:bg-[#222838]"
+                    >
+                      {t('Full')}
+                    </button>
+                  ) : undefined
+                }
+                onChange={(val) =>
+                  updateProject((d) => {
+                    d.visual.layout.score.heightRatio = val / 100;
+                  })
+                }
+              />
               <SliderRow
                 label={t('Zoom scale')}
                 value={v.score.scale}
@@ -939,7 +1099,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }
               />
               <ToggleRow
-                label={t('Fade on line change')}
+                label={v.score.systemsPerPage > 1 ? t('Fade on page change') : t('Fade on line change')}
                 checked={v.score.smoothScroll}
                 onChange={(val) =>
                   updateProject((d) => {

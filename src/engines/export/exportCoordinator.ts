@@ -10,9 +10,10 @@ import { WebGpuOffscreenRenderer } from '@engines/renderer/offscreenRenderer';
 import { initializeWebGpuContext } from '@engines/renderer/webgpuContext';
 import { renderAndIndexProjectScore } from '@engines/score/museScoreSvg';
 import {
-  buildSingleSystemSvg,
+  buildScoreDisplayPageSvg,
   computeSystemBitmapSize,
   evaluateScoreStateAt,
+  getScoreDisplayPages,
   type ScoreLayoutIndex,
 } from '@engines/score/scoreFollower';
 import type { VerovioRenderResult } from '@engines/score/verovioEngine';
@@ -194,22 +195,28 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
   let backgroundVideo: BackgroundVideo | null = null;
   const disposeBackgroundVideo = () => backgroundVideo?.dispose();
   let scoreLayoutIndex: ScoreLayoutIndex | null = null;
-  const systemBitmaps = new BoundedBitmapCache<number, ImageBitmap>(4, 48 * 1024 * 1024);
+  const systemsPerPage = snapshotProject.visual.score.systemsPerPage;
+  const systemBitmaps = new BoundedBitmapCache<number, ImageBitmap>(
+    4,
+    (systemsPerPage > 1 ? 96 : 48) * 1024 * 1024,
+  );
   const systemBitmapMaxWidth = Math.max(1280, Math.min(4096, width));
 
-  const ensureExportSystemBitmap = async (sysIdx: number): Promise<ImageBitmap | null> => {
-    const existing = systemBitmaps.get(sysIdx);
+  const ensureExportDisplayPageBitmap = async (displayPageIdx: number): Promise<ImageBitmap | null> => {
+    const existing = systemBitmaps.get(displayPageIdx);
     if (existing) return existing;
     if (!vrvResult || !scoreLayoutIndex) return null;
-    const sys = scoreLayoutIndex.systems[sysIdx];
-    const pageSvg = sys ? vrvResult.svgs[sys.pageIndex] : vrvResult.svgs[0];
+    const displayPages = getScoreDisplayPages(scoreLayoutIndex, systemsPerPage);
+    const pageLayout = displayPages[displayPageIdx];
+    const pageSvg = pageLayout
+      ? buildScoreDisplayPageSvg(vrvResult.svgs, scoreLayoutIndex, displayPageIdx, systemsPerPage)
+      : vrvResult.svgs[0];
     if (!pageSvg) return null;
-    const singleSvg = sys ? buildSingleSystemSvg(pageSvg, sys) : pageSvg;
-    const sz = sys
-      ? computeSystemBitmapSize(sys.svgCrop, systemBitmapMaxWidth)
+    const sz = pageLayout
+      ? computeSystemBitmapSize(pageLayout.svgCrop, systemBitmapMaxWidth)
       : { width: systemBitmapMaxWidth, height: Math.round(systemBitmapMaxWidth * 0.25) };
-    const bmp = await rasterizeSvgToImageBitmap(singleSvg, sz.width, sz.height);
-    systemBitmaps.set(sysIdx, bmp);
+    const bmp = await rasterizeSvgToImageBitmap(pageSvg, sz.width, sz.height);
+    systemBitmaps.set(displayPageIdx, bmp);
     return bmp;
   };
 
@@ -232,10 +239,10 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
       throwIfExportAborted(params.signal);
       vrvResult = rendered.renderResult;
       scoreLayoutIndex = rendered.layoutIndex;
-      const firstSysBmp = await ensureExportSystemBitmap(0);
+      const firstPageBmp = await ensureExportDisplayPageBitmap(0);
       throwIfExportAborted(params.signal);
-      if (firstSysBmp) {
-        renderer.setScoreImageBitmap(firstSysBmp);
+      if (firstPageBmp) {
+        renderer.setScoreImageBitmap(firstPageBmp);
       }
     }
 
@@ -248,7 +255,7 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
     }
 
     const particleState = createParticleSystemState(snapshotProject.visual.particles.seed);
-    let lastSystemIdx = systemBitmaps.has(0) ? 0 : -1;
+    let lastDisplayPageIdx = systemBitmaps.has(0) ? 0 : -1;
 
     const exporter = new WebCodecsMediabunnyExporter({
       canvas: renderer.canvas,
@@ -273,14 +280,15 @@ export async function runFrozenExport(params: RunFrozenExportParams): Promise<Ex
               snapshotTimeline,
               perfMicros,
               snapshotProject.visual.score.smoothScroll,
+              systemsPerPage,
             )
           : undefined;
 
-        if (followState && followState.currentSystemIndex !== lastSystemIdx) {
-          const nextBmp = await ensureExportSystemBitmap(followState.currentSystemIndex);
+        if (followState && followState.displayPageIndex !== lastDisplayPageIdx) {
+          const nextBmp = await ensureExportDisplayPageBitmap(followState.displayPageIndex);
           if (nextBmp) {
             renderer.setScoreImageBitmap(nextBmp);
-            lastSystemIdx = followState.currentSystemIndex;
+            lastDisplayPageIdx = followState.displayPageIndex;
           }
         }
 

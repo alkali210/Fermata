@@ -5,10 +5,12 @@ import { MusicXmlImporter } from '@engines/score/musicXmlImporter';
 import { renderScoreWithVerovio } from '@engines/score/verovioEngine';
 import {
   applyActiveHighlightsToSvg,
+  buildScoreDisplayPageSvg,
   buildScoreLayoutIndex,
   buildSingleSystemSvg,
   computeSystemBitmapSize,
   evaluateScoreStateAt,
+  getScoreDisplayPages,
 } from '@engines/score/scoreFollower';
 
 const FIXTURES_DIR = resolve(process.cwd(), 'tests/fixtures/musicxml');
@@ -270,5 +272,81 @@ describe('Score follower & bounding-box index (SCO-05)', () => {
     expect(index.systems).toHaveLength(2);
     expect(index.systems[0]!.svgCrop.width).toBeCloseTo(index.systems[1]!.svgCrop.width, 4);
     expect(index.systems[0]!.svgCrop.height).toBeCloseTo(index.systems[1]!.svgCrop.height, 4);
+  });
+
+  it('stacks multiple systems per display page with uniform scale, page-only fade, and mapped cursor/highlight boxes', async () => {
+    let measures = '';
+    for (let m = 1; m <= 8; m++) {
+      const brk = m > 1 ? '<print new-system="yes"/>' : '';
+      const attrs = m === 1
+        ? '<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes>'
+        : '';
+      measures += `<measure number="${m}">${brk}${attrs}
+        <note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff></note>
+        <backup><duration>4</duration></backup>
+        <note><pitch><step>C</step><octave>3</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>2</staff></note>
+      </measure>`;
+    }
+    const xml = `<?xml version="1.0" encoding="UTF-8"?><score-partwise version="3.1"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">${measures}</part></score-partwise>`;
+    const importer = new MusicXmlImporter();
+    const res = await importer.importFromBytes(new TextEncoder().encode(xml), 'eight_lines.musicxml', {
+      includeVerovioTimemap: true,
+      preferEncodedBreaks: true,
+    });
+    const vrv = await renderScoreWithVerovio(res.scoreAsset.rawXml!, {
+      preferEncodedBreaks: true,
+      pageWidth: 1850,
+      scale: 48,
+    });
+    const index = buildScoreLayoutIndex(vrv);
+    expect(index.systems).toHaveLength(8);
+
+    // 8 systems at 3 per page -> 3 display pages: [0,1,2], [3,4,5], [6,7]
+    const pages = getScoreDisplayPages(index, 3);
+    expect(pages).toHaveLength(3);
+    expect(pages[0]!.slots).toHaveLength(3);
+    expect(pages[2]!.slots).toHaveLength(2);
+    // Final partial page keeps identical crop width & height so staff size never jumps
+    expect(pages[2]!.svgCrop.width).toBeCloseTo(pages[0]!.svgCrop.width, 4);
+    expect(pages[2]!.svgCrop.height).toBeCloseTo(pages[0]!.svgCrop.height, 4);
+
+    // Tall multi-line page bitmap preserves exact aspect ratio
+    const tallCrop = { x: 0, y: 0, width: 1000, height: 1800, innerW: 1000, innerH: 1800 };
+    const tallBmp = computeSystemBitmapSize(tallCrop, 2560);
+    expect(tallBmp.height).toBeLessThanOrEqual(4096);
+    expect(Math.abs(tallBmp.height / tallBmp.width - 1.8)).toBeLessThan(0.01);
+
+    // Composed page SVG embeds all 3 systems with scoped IDs
+    const page0Svg = buildScoreDisplayPageSvg(vrv.svgs, index, 0, 3);
+    expect(page0Svg).toContain(`s0_${index.systems[0]!.id}`);
+    expect(page0Svg).toContain(`s1_${index.systems[1]!.id}`);
+    expect(page0Svg).toContain(`s2_${index.systems[2]!.id}`);
+
+    // Each measure is 2s @ 120 BPM: sys 0=[0..2s], sys 1=[2..4s], sys 2=[4..6s], sys 3=[6..8s] (page 1)
+    const onLine0 = evaluateScoreStateAt(index, res.timelineIR, 200_000, true, 3);
+    const onLine1Start = evaluateScoreStateAt(index, res.timelineIR, 2_010_000, true, 3);
+    const onLine2 = evaluateScoreStateAt(index, res.timelineIR, 4_200_000, true, 3);
+    const onPage1Start = evaluateScoreStateAt(index, res.timelineIR, 6_010_000, true, 3);
+    const onPage1AfterFade = evaluateScoreStateAt(index, res.timelineIR, 6_250_000, true, 3);
+
+    expect(onLine0.displayPageIndex).toBe(0);
+    expect(onLine1Start.displayPageIndex).toBe(0);
+    expect(onLine2.displayPageIndex).toBe(0);
+    expect(onPage1Start.displayPageIndex).toBe(1);
+
+    // Moving from line 0 -> line 1 on the SAME page must NOT fade the page
+    expect(onLine1Start.systemFadeAlpha).toBe(1);
+    // Turning from page 0 -> page 1 MUST fade smoothly
+    expect(onPage1Start.systemFadeAlpha).toBeLessThan(0.5);
+    expect(onPage1AfterFade.systemFadeAlpha).toBe(1);
+
+    // Vertical cursor bounds & active note boxes progress cleanly from top slot -> middle -> bottom
+    expect(onLine0.cursorVMax).toBeLessThan(0.35);
+    expect(onLine1Start.cursorVMin).toBeGreaterThan(0.33);
+    expect(onLine1Start.cursorVMax).toBeLessThan(0.68);
+    expect(onLine2.cursorVMin).toBeGreaterThan(0.66);
+    expect(onLine0.activeNoteBoxes.length).toBeGreaterThan(0);
+    expect(onLine2.activeNoteBoxes.length).toBeGreaterThan(0);
+    expect(onLine2.activeNoteBoxes[0]!.y).toBeGreaterThan(onLine0.activeNoteBoxes[0]!.y + 0.5);
   });
 });

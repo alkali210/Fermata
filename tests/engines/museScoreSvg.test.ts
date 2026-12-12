@@ -3,7 +3,12 @@ import { createDefaultProjectDocument, type MuseScoreEngravingData } from '@core
 import type { TimelineIR } from '@core/model/timeline';
 import { asPerformanceMicros } from '@core/time/clock';
 import { renderAndIndexProjectScore, renderMuseScoreNativeScore } from '@engines/score/museScoreSvg';
-import { buildSingleSystemSvg, evaluateScoreStateAt } from '@engines/score/scoreFollower';
+import {
+  buildScoreDisplayPageSvg,
+  buildSingleSystemSvg,
+  evaluateScoreStateAt,
+  getScoreDisplayPages,
+} from '@engines/score/scoreFollower';
 
 function createSyntheticMuseScoreEngraving(): {
   engraving: MuseScoreEngravingData;
@@ -169,6 +174,24 @@ describe('MuseScore Studio native SVG engraving engine', () => {
     const endSys2 = evaluateScoreStateAt(layoutIndex, timeline, 8_000_000, false);
     expect(endSys2.currentSystemIndex).toBe(2);
     expect(endSys2.cursorNormalizedX).toBeCloseTo(layoutIndex.systems[2]!.staffEndNormX, 4);
+
+    // Multi-line display pages (2 systems per page -> page 0 has sys 0 & 1, page 1 has sys 2 at identical scale)
+    const pages = getScoreDisplayPages(layoutIndex, 2);
+    expect(pages).toHaveLength(2);
+    expect(pages[1]!.svgCrop.height).toBeCloseTo(pages[0]!.svgCrop.height, 4);
+    const page0Svg = buildScoreDisplayPageSvg(rendered.renderResult.svgs, layoutIndex, 0, 2);
+    expect(page0Svg).toContain('class="InstrumentName"');
+    expect(page0Svg).toContain('class="PedalSegment"');
+
+    const p0Top = evaluateScoreStateAt(layoutIndex, timeline, 200_000, true, 2);
+    const p0Bot = evaluateScoreStateAt(layoutIndex, timeline, 4_010_000, true, 2);
+    const p1Start = evaluateScoreStateAt(layoutIndex, timeline, 6_010_000, true, 2);
+    expect(p0Top.displayPageIndex).toBe(0);
+    expect(p0Bot.displayPageIndex).toBe(0);
+    expect(p0Bot.systemFadeAlpha).toBe(1);
+    expect(p0Bot.cursorVMin).toBeGreaterThan(p0Top.cursorVMax);
+    expect(p1Start.displayPageIndex).toBe(1);
+    expect(p1Start.systemFadeAlpha).toBeLessThan(0.5);
   });
 
   it('falls back cleanly to Verovio when native engraving has no usable systems', async () => {

@@ -10,9 +10,10 @@ import { openBackgroundVideo, type BackgroundVideo } from '@engines/renderer/bac
 import { WebGpuOffscreenRenderer } from '@engines/renderer/offscreenRenderer';
 import { initializeWebGpuContext, type WebGpuDeviceContext } from '@engines/renderer/webgpuContext';
 import {
-  buildSingleSystemSvg,
+  buildScoreDisplayPageSvg,
   computeSystemBitmapSize,
   evaluateScoreStateAt,
+  getScoreDisplayPages,
 } from '@engines/score/scoreFollower';
 import { localizeDiagnostic, t } from '../locale';
 import { sharedAudioEngine, useProjectStore } from '../store/useProjectStore';
@@ -147,6 +148,7 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
   const backgroundVideoPath = backgroundKind === 'video' ? project.visual.background.sourcePath : '';
   const hasBackgroundMedia = Boolean(backgroundVideoPath) || (backgroundKind === 'image' && Boolean(backgroundImageBytes));
   const showGpuErrorNotice = Boolean(gpuError && !gpuErrorDismissed);
+  const systemsPerPage = project.visual.score.systemsPerPage;
   const isPortrait = project.export.height > project.export.width;
   const previewW = isPortrait ? 1080 : 1920;
   const previewH = isPortrait ? 1920 : 1080;
@@ -196,33 +198,36 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
     rendererRef.current?.resize(previewW, previewH);
   }, [previewW, previewH, gpuReadyNonce]);
 
-  const requestSystemBitmap = (sysIdx: number, prewarm: boolean) => {
+  const requestDisplayPageBitmap = (displayPageIdx: number, perPage: number, prewarm: boolean) => {
     const renderer = rendererRef.current;
     if (!renderer || !verovioResult || !scoreLayoutIndex) return;
-    if (systemBitmapCacheRef.current.has(sysIdx) || pendingSystemLoadsRef.current.has(sysIdx)) {
+    if (systemBitmapCacheRef.current.has(displayPageIdx) || pendingSystemLoadsRef.current.has(displayPageIdx)) {
       return;
     }
-    const sys = scoreLayoutIndex.systems[sysIdx];
-    const pageSvg = sys ? verovioResult.svgs[sys.pageIndex] : verovioResult.svgs[0];
-    if (!pageSvg) return;
+    const displayPages = getScoreDisplayPages(scoreLayoutIndex, perPage);
+    const pageLayout = displayPages[displayPageIdx];
+    const svgToRasterize = pageLayout
+      ? buildScoreDisplayPageSvg(verovioResult.svgs, scoreLayoutIndex, displayPageIdx, perPage)
+      : verovioResult.svgs[0];
+    if (!svgToRasterize) return;
 
-    const svgToRasterize = sys ? buildSingleSystemSvg(pageSvg, sys) : pageSvg;
-    const targetSize = sys
-      ? computeSystemBitmapSize(sys.svgCrop, 2560)
+    const targetSize = pageLayout
+      ? computeSystemBitmapSize(pageLayout.svgCrop, 2560)
       : { width: 2560, height: 600 };
     const epoch = scoreEpochRef.current;
 
-    pendingSystemLoadsRef.current.add(sysIdx);
+    pendingSystemLoadsRef.current.add(displayPageIdx);
     void rasterizeSvgToImageBitmap(svgToRasterize, targetSize.width, targetSize.height)
       .then((bmp) => {
-        pendingSystemLoadsRef.current.delete(sysIdx);
+        pendingSystemLoadsRef.current.delete(displayPageIdx);
         const curRenderer = rendererRef.current;
         if (epoch !== scoreEpochRef.current || !curRenderer) {
           bmp.close();
           return;
         }
         const cache = systemBitmapCacheRef.current;
-        if (cache.size >= MAX_CACHED_SYSTEM_BITMAPS) {
+        const maxCached = perPage > 1 ? 8 : MAX_CACHED_SYSTEM_BITMAPS;
+        if (cache.size >= maxCached) {
           for (const [oldKey, oldBmp] of cache.entries()) {
             if (oldKey !== activeSystemIdxRef.current) {
               cache.delete(oldKey);
@@ -231,19 +236,19 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
             }
           }
         }
-        cache.set(sysIdx, bmp);
-        if (!prewarm || activeSystemIdxRef.current === sysIdx) {
+        cache.set(displayPageIdx, bmp);
+        if (!prewarm || activeSystemIdxRef.current === displayPageIdx) {
           curRenderer.setScoreImageBitmap(bmp);
-          activeSystemIdxRef.current = sysIdx;
+          activeSystemIdxRef.current = displayPageIdx;
           setTextureReadyNonce((n) => n + 1);
         }
       })
       .catch(() => {
-        pendingSystemLoadsRef.current.delete(sysIdx);
+        pendingSystemLoadsRef.current.delete(displayPageIdx);
       });
   };
 
-  // Reset per-system bitmap cache and decode active system whenever score or GPU initializes
+  // Reset display-page bitmap cache and decode active page whenever score, layout mode, or GPU initializes
   useEffect(() => {
     const renderer = rendererRef.current;
     if (!renderer) return;
@@ -261,23 +266,26 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
     }
 
     const latestState = useProjectStore.getState();
+    const perPage = latestState.project.visual.score.systemsPerPage;
+    const displayPages = getScoreDisplayPages(scoreLayoutIndex, perPage);
     const initialTiming = resolveCompositionTiming(latestState.project, timeline);
     const initialState = evaluateScoreStateAt(
       scoreLayoutIndex,
       timeline,
       asCompositionMicros(latestState.currentMicros - initialTiming.leadInMicros),
       latestState.project.visual.score.smoothScroll,
+      perPage,
     );
-    const sysIdx = initialState.currentSystemIndex;
-    activeSystemIdxRef.current = sysIdx;
-    requestSystemBitmap(sysIdx, false);
-    if (sysIdx + 1 < scoreLayoutIndex.systems.length) {
-      requestSystemBitmap(sysIdx + 1, true);
+    const pageIdx = initialState.displayPageIndex;
+    activeSystemIdxRef.current = pageIdx;
+    requestDisplayPageBitmap(pageIdx, perPage, false);
+    if (pageIdx + 1 < displayPages.length) {
+      requestDisplayPageBitmap(pageIdx + 1, perPage, true);
     }
-    if (sysIdx + 2 < scoreLayoutIndex.systems.length) {
-      requestSystemBitmap(sysIdx + 2, true);
+    if (perPage === 1 && pageIdx + 2 < displayPages.length) {
+      requestDisplayPageBitmap(pageIdx + 2, perPage, true);
     }
-  }, [verovioResult, scoreLayoutIndex, scoreBitmapVersion, gpuReadyNonce]);
+  }, [verovioResult, scoreLayoutIndex, scoreBitmapVersion, systemsPerPage, gpuReadyNonce]);
 
   useEffect(() => {
     const renderer = rendererRef.current;
@@ -362,37 +370,40 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
     }
 
     const timing = resolveCompositionTiming(project, effectiveTimeline);
+    const perPage = project.visual.score.systemsPerPage;
     const followState = scoreLayoutIndex
       ? evaluateScoreStateAt(
           scoreLayoutIndex,
           effectiveTimeline,
           asCompositionMicros(compMicros - timing.leadInMicros),
           project.visual.score.smoothScroll,
+          perPage,
         )
       : undefined;
 
     if (followState && scoreLayoutIndex && verovioResult) {
-      const targetSysIdx = followState.currentSystemIndex;
-      if (targetSysIdx !== activeSystemIdxRef.current) {
+      const displayPages = getScoreDisplayPages(scoreLayoutIndex, perPage);
+      const targetPageIdx = followState.displayPageIndex;
+      if (targetPageIdx !== activeSystemIdxRef.current) {
         const cache = systemBitmapCacheRef.current;
-        const cached = cache.get(targetSysIdx);
+        const cached = cache.get(targetPageIdx);
         if (cached) {
           // Refresh LRU position
-          cache.delete(targetSysIdx);
-          cache.set(targetSysIdx, cached);
+          cache.delete(targetPageIdx);
+          cache.set(targetPageIdx, cached);
           renderer.setScoreImageBitmap(cached);
-          activeSystemIdxRef.current = targetSysIdx;
+          activeSystemIdxRef.current = targetPageIdx;
         } else {
-          activeSystemIdxRef.current = targetSysIdx;
+          activeSystemIdxRef.current = targetPageIdx;
           renderer.setScoreImageBitmap(null);
-          requestSystemBitmap(targetSysIdx, false);
+          requestDisplayPageBitmap(targetPageIdx, perPage, false);
         }
       }
-      if (targetSysIdx + 1 < scoreLayoutIndex.systems.length) {
-        requestSystemBitmap(targetSysIdx + 1, true);
+      if (targetPageIdx + 1 < displayPages.length) {
+        requestDisplayPageBitmap(targetPageIdx + 1, perPage, true);
       }
-      if (targetSysIdx + 2 < scoreLayoutIndex.systems.length) {
-        requestSystemBitmap(targetSysIdx + 2, true);
+      if (perPage === 1 && targetPageIdx + 2 < displayPages.length) {
+        requestDisplayPageBitmap(targetPageIdx + 2, perPage, true);
       }
     }
 

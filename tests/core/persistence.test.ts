@@ -533,6 +533,27 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     });
   });
 
+  it('round-trips score.systemsPerPage, hydrates legacy presets/projects to 1, and rejects invalid counts', () => {
+    const legacyPreset = parseVisualPreset(JSON.stringify({ schemaVersion: 1, name: 'Legacy' }));
+    expect(legacyPreset.score.systemsPerPage).toBe(1);
+
+    const preset = createDefaultVisualPreset();
+    preset.score.systemsPerPage = 4;
+    const roundTrippedPreset = parseVisualPreset(serializeVisualPreset(preset));
+    expect(roundTrippedPreset.score.systemsPerPage).toBe(4);
+
+    const doc = createDefaultProjectDocument('Multi-Line');
+    doc.visual.score.systemsPerPage = 6;
+    const roundTrippedDoc = parseProjectDocument(serializeProjectDocument(doc));
+    expect(roundTrippedDoc.visual.score.systemsPerPage).toBe(6);
+
+    for (const bad of [0, 9, 2.5, '3']) {
+      expect(() =>
+        parseVisualPreset(JSON.stringify({ schemaVersion: 1, score: { systemsPerPage: bad } })),
+      ).toThrow(/systemsPerPage/);
+    }
+  });
+
   it('round-trips optional MuseScore native engraving data, hydrates legacy mscz projects, and rejects invalid payloads', () => {
     const doc = createDefaultProjectDocument('MuseScore Native');
     doc.score = {

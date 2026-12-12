@@ -90,6 +90,7 @@ export interface ScoreVisualConfig {
   scale: number;
   marginPx: number;
   layer: (typeof SCORE_LAYER_POSITIONS)[number];
+  systemsPerPage: number;
   preferEncodedSystemBreaks: boolean;
   highlightEnabled: boolean;
   highlightColorHex: string;
@@ -108,6 +109,8 @@ export interface ScoreVisualConfig {
   };
 }
 
+export const MIN_SCORE_SYSTEMS_PER_PAGE = 1;
+export const MAX_SCORE_SYSTEMS_PER_PAGE = 8;
 export const SCORE_BACKPLATE_STYLES = ['frosted', 'liquid-glass'] as const;
 export const SCORE_LAYER_POSITIONS = ['above-notes', 'below-notes'] as const;
 
@@ -321,6 +324,7 @@ export function createDefaultVisualPreset(): VisualPreset {
       scale: 1,
       marginPx: 8,
       layer: 'above-notes',
+      systemsPerPage: 1,
       preferEncodedSystemBreaks: true,
       highlightEnabled: true,
       highlightColorHex: '#7ADAF5',

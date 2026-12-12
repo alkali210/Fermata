@@ -1174,13 +1174,14 @@ export class WebGpuOffscreenRenderer {
     this.scoreUniformU32[27] = visual.score.highlightEnabled && hlCount > 0 ? 1 : 0;
     const scoreHlCol = parseHexToLinearRgba(visual.score.highlightColorHex, fadeAlpha);
     this.scoreUniformF32.set(scoreHlCol, 28);
+    const minHighlightHalfV = 0.012 / Math.max(1, visual.score.systemsPerPage);
     for (let i = 0; i < hlCount; i++) {
       const box = activeBoxes[i]!;
       const base = 32 + i * 4;
       this.scoreUniformF32[base] = box.x + box.width * 0.5;
       this.scoreUniformF32[base + 1] = box.y + box.height * 0.5;
       this.scoreUniformF32[base + 2] = Math.max(0.004, box.width * 0.58);
-      this.scoreUniformF32[base + 3] = Math.max(0.012, box.height * 0.58);
+      this.scoreUniformF32[base + 3] = Math.max(minHighlightHalfV, box.height * 0.58);
     }
     this.scoreUniformF32[96] = uiScale;
     this.scoreUniformU32[97] = Number(liquidBackplate);

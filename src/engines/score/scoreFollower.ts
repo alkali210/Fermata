@@ -1,3 +1,4 @@
+import { MAX_SCORE_SYSTEMS_PER_PAGE, MIN_SCORE_SYSTEMS_PER_PAGE } from '@core/model/project';
 import type { TimelineIR } from '@core/model/timeline';
 import type { VerovioRenderResult } from './verovioEngine';
 
@@ -69,8 +70,28 @@ export interface ScoreLayoutIndex {
   usePrebuiltCursorRuns?: boolean;
 }
 
+export interface ScoreDisplayPageSlot {
+  systemIndex: number;
+  slotIndex: number;
+  /** Normalized [0..1] placement of this system's svgCrop inside the display page bitmap. */
+  pageRect: NormalizedBox;
+  /** SVG-space X offset inside the display page viewBox. */
+  svgX: number;
+  /** SVG-space Y offset inside the display page viewBox. */
+  svgY: number;
+}
+
+export interface ScoreDisplayPageLayout {
+  displayPageIndex: number;
+  startSystemIndex: number;
+  endSystemIndex: number;
+  svgCrop: ScoreSvgCropRect;
+  slots: ScoreDisplayPageSlot[];
+}
+
 export interface ScoreFollowState {
   pageIndex: number;
+  displayPageIndex: number;
   currentSystemIndex: number;
   cursorNormalizedX: number;
   cursorVMin: number;
@@ -84,10 +105,22 @@ export interface ScoreFollowState {
 
 const SYSTEM_FADE_MS = 180;
 const SAME_SYSTEM_REPEAT_DROP_THRESHOLD = 0.12;
+const DISPLAY_PAGE_GAP_RATIO = 0.06;
 const customTimemapRunCache = new WeakMap<
   ScoreLayoutIndex,
   WeakMap<NonNullable<TimelineIR['timemap']>, CursorRun[]>
 >();
+const displayPagesCache = new WeakMap<ScoreLayoutIndex, Map<number, ScoreDisplayPageLayout[]>>();
+
+export function clampSystemsPerPage(systemsPerPage?: number): number {
+  if (typeof systemsPerPage !== 'number' || !Number.isFinite(systemsPerPage)) {
+    return MIN_SCORE_SYSTEMS_PER_PAGE;
+  }
+  return Math.max(
+    MIN_SCORE_SYSTEMS_PER_PAGE,
+    Math.min(MAX_SCORE_SYSTEMS_PER_PAGE, Math.round(systemsPerPage)),
+  );
+}
 
 function parseAttr(tag: string, name: string): string | undefined {
   const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i');
@@ -143,15 +176,24 @@ function extractPageTransformAndViewBox(svg: string): {
 }
 
 /**
- * Computes crisp target rasterization dimensions preserving a system's SVG crop aspect ratio.
+ * Computes crisp target rasterization dimensions preserving a system or multi-system page's
+ * exact SVG crop aspect ratio within WebGPU texture limits.
  */
 export function computeSystemBitmapSize(
   crop: ScoreSvgCropRect,
   maxWidth = 2560,
+  maxHeight?: number,
 ): { width: number; height: number } {
   const aspect = crop.height / Math.max(1, crop.width);
-  const width = Math.max(64, Math.round(maxWidth));
-  const height = Math.max(128, Math.min(2048, Math.round(width * aspect)));
+  const capW = Math.max(64, Math.min(4096, Math.round(maxWidth)));
+  const capH = Math.max(128, Math.min(4096, Math.round(maxHeight ?? Math.max(2048, capW * 1.5))));
+  let width = capW;
+  let height = Math.round(width * aspect);
+  if (height > capH) {
+    height = capH;
+    width = Math.max(64, Math.round(height / Math.max(1e-4, aspect)));
+  }
+  height = Math.max(64, height);
   return { width, height };
 }
 
@@ -229,6 +271,170 @@ g.system#${escapedId} { display: inline !important; }
   }
 
   return out;
+}
+
+/**
+ * Groups systems into uniform-scale display pages of `systemsPerPage` stacked lines.
+ * The last page keeps the same nominal vertical span as full pages so staff size never jumps.
+ */
+export function getScoreDisplayPages(
+  index: ScoreLayoutIndex,
+  systemsPerPage = 1,
+): ScoreDisplayPageLayout[] {
+  const perPage = clampSystemsPerPage(systemsPerPage);
+  let byCount = displayPagesCache.get(index);
+  const cached = byCount?.get(perPage);
+  if (cached) return cached;
+
+  const systems = index.systems;
+  const pages: ScoreDisplayPageLayout[] = [];
+
+  if (systems.length > 0) {
+    if (perPage === 1) {
+      for (let i = 0; i < systems.length; i++) {
+        const sys = systems[i]!;
+        pages.push({
+          displayPageIndex: i,
+          startSystemIndex: i,
+          endSystemIndex: i + 1,
+          svgCrop: sys.svgCrop,
+          slots: [
+            {
+              systemIndex: i,
+              slotIndex: 0,
+              pageRect: { x: 0, y: 0, width: 1, height: 1 },
+              svgX: 0,
+              svgY: 0,
+            },
+          ],
+        });
+      }
+    } else {
+      let refW = 1;
+      const heights: number[] = [];
+      for (const sys of systems) {
+        refW = Math.max(refW, sys.svgCrop.width);
+        heights.push(sys.svgCrop.height);
+      }
+      heights.sort((a, b) => a - b);
+      const refH = heights[Math.floor(heights.length / 2)] ?? 1000;
+      const slotGap = Math.round(refH * DISPLAY_PAGE_GAP_RATIO);
+      const nominalPageH = perPage * refH + (perPage - 1) * slotGap;
+
+      const pageCount = Math.ceil(systems.length / perPage);
+      for (let p = 0; p < pageCount; p++) {
+        const startIdx = p * perPage;
+        const endIdx = Math.min(systems.length, startIdx + perPage);
+        let rawH = 0;
+        for (let s = startIdx; s < endIdx; s++) {
+          if (s > startIdx) rawH += slotGap;
+          rawH += systems[s]!.svgCrop.height;
+        }
+        const pageH = Math.max(nominalPageH, rawH);
+        const slots: ScoreDisplayPageSlot[] = [];
+        let cursorY = 0;
+        for (let s = startIdx; s < endIdx; s++) {
+          const sys = systems[s]!;
+          slots.push({
+            systemIndex: s,
+            slotIndex: s - startIdx,
+            pageRect: {
+              x: 0,
+              y: cursorY / Math.max(1, pageH),
+              width: sys.svgCrop.width / Math.max(1, refW),
+              height: sys.svgCrop.height / Math.max(1, pageH),
+            },
+            svgX: 0,
+            svgY: cursorY,
+          });
+          cursorY += sys.svgCrop.height + slotGap;
+        }
+
+        pages.push({
+          displayPageIndex: p,
+          startSystemIndex: startIdx,
+          endSystemIndex: endIdx,
+          svgCrop: {
+            x: 0,
+            y: 0,
+            width: refW,
+            height: pageH,
+            innerW: refW,
+            innerH: pageH,
+          },
+          slots,
+        });
+      }
+    }
+  }
+
+  if (!byCount) {
+    byCount = new Map();
+    displayPagesCache.set(index, byCount);
+  }
+  byCount.set(perPage, pages);
+  return pages;
+}
+
+function scopeSvgIds(svg: string, prefix: string): string {
+  if (!/\bid\s*=/i.test(svg)) return svg;
+  return svg
+    .replace(/\bid\s*=\s*(["'])([^"']+)\1/gi, (_m, q: string, id: string) => `id=${q}${prefix}${id}${q}`)
+    .replace(
+      /\b((?:xlink:)?href)\s*=\s*(["'])#([^"']+)\2/gi,
+      (_m, attr: string, q: string, id: string) => `${attr}=${q}#${prefix}${id}${q}`,
+    )
+    .replace(/url\(\s*#([^)\s"']+)\s*\)/gi, (_m, id: string) => `url(#${prefix}${id})`);
+}
+
+/**
+ * Builds a single-system SVG when `systemsPerPage === 1`, or composes multiple sliced
+ * systems vertically into one self-contained display-page SVG when `systemsPerPage > 1`.
+ */
+export function buildScoreDisplayPageSvg(
+  pageSvgs: readonly string[],
+  index: ScoreLayoutIndex,
+  displayPageIndex: number,
+  systemsPerPage = 1,
+): string {
+  const perPage = clampSystemsPerPage(systemsPerPage);
+  const pages = getScoreDisplayPages(index, perPage);
+  const pageLayout = pages[displayPageIndex];
+  if (!pageLayout || pageLayout.slots.length === 0) {
+    return pageSvgs[0] ?? '';
+  }
+
+  if (perPage === 1) {
+    const sys = index.systems[pageLayout.startSystemIndex]!;
+    const pageSvg = pageSvgs[sys.pageIndex] ?? pageSvgs[0] ?? '';
+    return buildSingleSystemSvg(pageSvg, sys);
+  }
+
+  const children: string[] = [];
+  for (const slot of pageLayout.slots) {
+    const sys = index.systems[slot.systemIndex];
+    if (!sys) continue;
+    const rawPageSvg = pageSvgs[sys.pageIndex] ?? pageSvgs[0];
+    if (!rawPageSvg) continue;
+
+    let child = buildSingleSystemSvg(rawPageSvg, sys)
+      .replace(/^\s*<\?xml[\s\S]*?\?>\s*/i, '')
+      .replace(/^\s*<!DOCTYPE[\s\S]*?>\s*/i, '');
+    child = scopeSvgIds(child, `s${slot.slotIndex}_`);
+    child = child.replace(/<svg\b([^>]*)>/i, (_full, attrs: string) => {
+      const cleaned = attrs
+        .replace(/\s+x\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+        .replace(/\s+y\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+        .replace(/\s+width\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+        .replace(/\s+height\s*=\s*(?:"[^"]*"|'[^']*')/gi, '');
+      return `<svg${cleaned} x="${slot.svgX.toFixed(2)}" y="${slot.svgY.toFixed(2)}" width="${sys.svgCrop.width.toFixed(2)}" height="${sys.svgCrop.height.toFixed(2)}">`;
+    });
+    children.push(child);
+  }
+
+  const pageW = pageLayout.svgCrop.width.toFixed(2);
+  const pageH = pageLayout.svgCrop.height.toFixed(2);
+  return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 ${pageW} ${pageH}" width="${pageW}" height="${pageH}" preserveAspectRatio="xMidYMid meet" style="background: transparent !important;">\n${children.join('\n')}\n</svg>`;
 }
 
 interface TimemapLikeEntry {
@@ -865,7 +1071,9 @@ export function evaluateScoreStateAt(
   timeline: TimelineIR,
   performanceMicros: number,
   fadeOnSystemChange: boolean,
+  systemsPerPage = 1,
 ): ScoreFollowState {
+  const perPage = clampSystemsPerPage(systemsPerPage);
   const rawPerfMs = performanceMicros / 1000;
   const perfMs = Math.max(0, rawPerfMs);
   const timemap = timeline.timemap ?? [];
@@ -938,7 +1146,9 @@ export function evaluateScoreStateAt(
 
     if (fadeOnSystemChange && activeRunIdx > 0) {
       const prevRun = runs[activeRunIdx - 1]!;
-      if (prevRun.systemIndex !== run.systemIndex) {
+      const prevDisplayPage = Math.floor(prevRun.systemIndex / perPage);
+      const curDisplayPage = Math.floor(run.systemIndex / perPage);
+      if (prevDisplayPage !== curDisplayPage) {
         const elapsed = Math.max(0, perfMs - run.startMs);
         const t = Math.min(1, elapsed / SYSTEM_FADE_MS);
         systemFadeAlpha = t * t * (3 - 2 * t);
@@ -949,25 +1159,63 @@ export function evaluateScoreStateAt(
     cursorNormalizedX = sys.box.x;
   }
 
-  // Highlight active notes belonging to the currently displayed single system using systemLocalBox
+  const displayPageIndex = Math.floor(currentSystemIndex / perPage);
+  const displayPages = getScoreDisplayPages(index, perPage);
+  const displayPage = displayPages[displayPageIndex];
+  const currentSlot = displayPage?.slots[currentSystemIndex - displayPage.startSystemIndex];
+
+  // Highlight active notes visible on the current display page mapped into page UV space
   const activeNoteBoxes: NormalizedBox[] = [];
   for (const nid of activeNotatedNoteIds) {
     const nb = index.notesById.get(nid);
-    if (nb && nb.systemIndex === currentSystemIndex) {
-      activeNoteBoxes.push(nb.systemLocalBox);
+    if (!nb) continue;
+    if (perPage === 1) {
+      if (nb.systemIndex === currentSystemIndex) {
+        activeNoteBoxes.push(nb.systemLocalBox);
+      }
+    } else if (
+      displayPage &&
+      nb.systemIndex >= displayPage.startSystemIndex &&
+      nb.systemIndex < displayPage.endSystemIndex
+    ) {
+      const slot = displayPage.slots[nb.systemIndex - displayPage.startSystemIndex];
+      if (slot) {
+        const b = nb.systemLocalBox;
+        activeNoteBoxes.push({
+          x: slot.pageRect.x + b.x * slot.pageRect.width,
+          y: slot.pageRect.y + b.y * slot.pageRect.height,
+          width: b.width * slot.pageRect.width,
+          height: b.height * slot.pageRect.height,
+        });
+      }
     }
   }
 
   const currentSys = index.systems[currentSystemIndex];
+  const localVMin = currentSys?.cursorVMin ?? 0.06;
+  const localVMax = currentSys?.cursorVMax ?? 0.94;
+  const mappedCursorX =
+    perPage > 1 && currentSlot
+      ? currentSlot.pageRect.x + cursorNormalizedX * currentSlot.pageRect.width
+      : cursorNormalizedX;
+  const mappedVMin =
+    perPage > 1 && currentSlot
+      ? currentSlot.pageRect.y + localVMin * currentSlot.pageRect.height
+      : localVMin;
+  const mappedVMax =
+    perPage > 1 && currentSlot
+      ? currentSlot.pageRect.y + localVMax * currentSlot.pageRect.height
+      : localVMax;
   const scrollOffsetNormY = currentSys?.box.y ?? 0;
   const visibleWindowNormHeight = currentSys?.box.height ?? 1;
 
   return {
     pageIndex,
+    displayPageIndex,
     currentSystemIndex,
-    cursorNormalizedX,
-    cursorVMin: currentSys?.cursorVMin ?? 0.06,
-    cursorVMax: currentSys?.cursorVMax ?? 0.94,
+    cursorNormalizedX: mappedCursorX,
+    cursorVMin: mappedVMin,
+    cursorVMax: mappedVMax,
     scrollOffsetNormY,
     visibleWindowNormHeight,
     systemFadeAlpha,
