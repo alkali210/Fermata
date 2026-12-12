@@ -11,6 +11,7 @@ import {
   EXPORT_FORMATS,
   getProjectTracks,
   recommendVideoBitrate,
+  RESOLUTION_PRESETS,
   resolveProjectTimeline,
   type ExportFormatKey,
   type ProjectDocument,
@@ -45,8 +46,7 @@ let documentLoadSeq = 0;
 let verovioRenderSeq = 0;
 let externalAudioSeq = 0;
 let nextContinuousEditId = 0;
-let activeContinuousEditId: number | null = null;
-let continuousEditRecorded = false;
+let continuousEdit: { id: number; initialProject: ProjectDocument; recorded: boolean } | null = null;
 
 type PreparedExternalAudio = Awaited<ReturnType<PlaybackAudioEngine['decodeAudioToPrepared']>>;
 
@@ -289,11 +289,20 @@ function trackMutesDiffer(a: ProjectDocument, b: ProjectDocument): boolean {
 }
 
 function resetContinuousEdit(): void {
-  activeContinuousEditId = null;
-  continuousEditRecorded = false;
+  continuousEdit = null;
 }
 
 export const useProjectStore = create<ProjectStoreState>((set, get) => {
+  // Multiple layout controls can move the waterfall start. Restart audio only
+  // when the effective lead-in changes, once per drag or preset application.
+  const resyncAutoLeadIn = (previous: ProjectDocument) => {
+    const { isPlaying, timeline, project, resyncLiveAudio } = get();
+    if (!isPlaying || !timeline || !project.timing.autoLeadIn || !previous.timing.autoLeadIn) return;
+    if (resolveCompositionTiming(previous, timeline).leadInMicros !== resolveCompositionTiming(project, timeline).leadInMicros) {
+      void resyncLiveAudio();
+    }
+  };
+
   const restoreHistoryEntry = (
     state: ProjectStoreState,
     target: HistoryEntry,
@@ -563,15 +572,15 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
 
   beginContinuousEdit: () => {
     const id = ++nextContinuousEditId;
-    activeContinuousEditId = id;
-    continuousEditRecorded = false;
+    continuousEdit = { id, initialProject: get().project, recorded: false };
     return id;
   },
 
   endContinuousEdit: (editId) => {
-    if (editId === undefined || activeContinuousEditId === editId) {
-      resetContinuousEdit();
-    }
+    if (!continuousEdit || (editId !== undefined && continuousEdit.id !== editId)) return;
+    const { initialProject } = continuousEdit;
+    resetContinuousEdit();
+    resyncAutoLeadIn(initialProject);
   },
 
   updateProject: (updater, recordHistory = true) => {
@@ -580,17 +589,15 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
     const next = cloneProjectForEdit(state.project);
     updater(next);
     const clampedMicros = clampProjectTrimAndCursor(next, state.timeline, state.currentMicros);
-    const shouldPushHistory =
-      recordHistory && (activeContinuousEditId === null || !continuousEditRecorded);
-    if (shouldPushHistory && activeContinuousEditId !== null) {
-      continuousEditRecorded = true;
-    }
+    const shouldPushHistory = recordHistory && !continuousEdit?.recorded;
+    if (shouldPushHistory && continuousEdit) continuousEdit.recorded = true;
     set((s) => ({
       project: next,
       currentMicros: clampedMicros,
       past: shouldPushHistory ? [...s.past.slice(-(MAX_UNDO_HISTORY - 1)), prevEntry] : s.past,
       future: shouldPushHistory ? [] : s.future,
     }));
+    if (!continuousEdit) resyncAutoLeadIn(state.project);
   },
 
   setProjectDocument: async (doc) => {
@@ -915,32 +922,28 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
     });
   },
 
-  setAspectRatioPreset: (aspect, resTier = '1080p') => {
-    const prevProj = get().project;
-    const wasPortrait = prevProj.export.height > prevProj.export.width;
-    const dims =
-      aspect === '16:9'
-        ? resTier === '4K'
-          ? { w: 3840, h: 2160 }
-          : resTier === '1440p'
-            ? { w: 2560, h: 1440 }
-            : { w: 1920, h: 1080 }
-        : resTier === '4K'
-          ? { w: 2160, h: 3840 }
-          : { w: 1080, h: 1920 };
-    if (prevProj.export.width === dims.w && prevProj.export.height === dims.h) return;
+  setAspectRatioPreset: (aspect, resTier) => {
+    const current = get().project.export;
+    const wasPortrait = current.height > current.width;
+    if (!resTier && wasPortrait === (aspect === '9:16')) return;
+    // The toolbar only changes orientation. Portrait has no 1440p preset.
+    const shortEdge = resTier
+      ? { '1080p': 1080, '1440p': 1440, '4K': 2160 }[resTier]
+      : Math.min(current.width, current.height);
+    const presets = RESOLUTION_PRESETS.filter((preset) => preset.aspectRatio === aspect);
+    const { width, height } = presets.find((preset) => Math.min(preset.width, preset.height) === shortEdge)
+      ?? presets[0]!;
+    if (current.width === width && current.height === height) return;
     get().updateProject((draft) => {
-      draft.export.width = dims.w;
-      draft.export.height = dims.h;
-      draft.export.videoBitrate = recommendVideoBitrate(draft.export);
-      clampKeyboardOffsets(draft.visual.layout, dims.w, dims.h);
+      draft.export.width = width;
+      draft.export.height = height;
+      if (current.width !== height || current.height !== width) {
+        draft.export.videoBitrate = recommendVideoBitrate(draft.export);
+      }
+      clampKeyboardOffsets(draft.visual.layout, width, height);
     });
-    const isNowPortrait = dims.h > dims.w;
-    if (isNowPortrait !== wasPortrait) {
+    if ((height > width) !== wasPortrait) {
       void get().rerenderVerovioScore();
-    }
-    if (get().isPlaying && get().project.timing.autoLeadIn) {
-      void get().resyncLiveAudio();
     }
   },
 

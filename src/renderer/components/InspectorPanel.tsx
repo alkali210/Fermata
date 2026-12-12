@@ -138,7 +138,6 @@ function SliderRow({
   hint,
   action,
   onChange,
-  onCommit,
 }: {
   label: string;
   value: number;
@@ -149,22 +148,10 @@ function SliderRow({
   hint?: string;
   action?: ReactNode;
   onChange: (next: number) => void;
-  onCommit?: () => void;
 }) {
   const inputId = useId();
   const hintId = useId();
   const { begin, end } = useContinuousHistoryEdit();
-  const draggingRef = useRef(false);
-  const dirtyRef = useRef(false);
-  const onCommitRef = useRef(onCommit);
-  onCommitRef.current = onCommit;
-  const finishDrag = () => {
-    const shouldCommit = draggingRef.current && dirtyRef.current;
-    draggingRef.current = false;
-    dirtyRef.current = false;
-    end();
-    if (shouldCommit) onCommitRef.current?.();
-  };
   const formattedValue = `${Number.isInteger(step) ? value : value.toFixed(2)}${suffix}`;
   return (
     <div className="space-y-1">
@@ -185,22 +172,13 @@ function SliderRow({
         aria-valuetext={formattedValue}
         aria-describedby={hint ? hintId : undefined}
         value={value}
-        onPointerDown={() => {
-          draggingRef.current = true;
-          dirtyRef.current = false;
+        onPointerDown={(e) => {
+          e.currentTarget.setPointerCapture(e.pointerId);
           begin();
-          window.addEventListener('pointerup', finishDrag, { once: true });
-          window.addEventListener('pointercancel', finishDrag, { once: true });
         }}
-        onBlur={finishDrag}
-        onChange={(e) => {
-          onChange(Number(e.target.value));
-          if (draggingRef.current) {
-            dirtyRef.current = true;
-          } else {
-            onCommit?.();
-          }
-        }}
+        onLostPointerCapture={end}
+        onBlur={end}
+        onChange={(e) => onChange(Number(e.target.value))}
         className="h-1 w-full cursor-pointer accent-[#5BC0EB] disabled:cursor-default disabled:opacity-50"
       />
       {hint && (
@@ -559,9 +537,6 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                     }
                     clampKeyboardOffsets(d.visual.layout, d.export.width, d.export.height);
                   });
-                  if (project.timing.autoLeadIn) {
-                    void resyncLiveAudio();
-                  }
                 }}
               />
               {v.layout.keyboard.visible && (
@@ -577,11 +552,6 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                       clampKeyboardOffsets(d.visual.layout, d.export.width, d.export.height);
                     })
                   }
-                  onCommit={() => {
-                    if (project.timing.autoLeadIn) {
-                      void resyncLiveAudio();
-                    }
-                  }}
                 />
               )}
               <SliderRow
@@ -641,14 +611,10 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                     d.visual.layout.keyboard.offsetYPx = val;
                   })
                 }
-                onCommit={() => {
-                  if (project.timing.autoLeadIn) {
-                    void resyncLiveAudio();
-                  }
-                }}
               />
               <SliderRow
                 label={t('Zone gap')}
+                hint={t('At 0 px the zones can overlap. Higher values leave space below the score before notes appear.')}
                 value={v.layout.gapPx}
                 min={0}
                 max={32}
@@ -673,11 +639,6 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                     clampKeyboardOffsets(d.visual.layout, d.export.width, d.export.height);
                   })
                 }
-                onCommit={() => {
-                  if (project.timing.autoLeadIn) {
-                    void resyncLiveAudio();
-                  }
-                }}
               />
             </Section>
 
@@ -1519,11 +1480,6 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                     d.visual.waterfall.speedPxPerSecond = val;
                   })
                 }
-                onCommit={() => {
-                  if (project.timing.autoLeadIn) {
-                    void resyncLiveAudio();
-                  }
-                }}
               />
               <SliderRow
                 label={t('Note gap')}

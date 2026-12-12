@@ -17,6 +17,7 @@ export const inspectorMessages = {
   'Center keyboard horizontally': '水平居中键盘',
   'Reduce keyboard width or add stage padding to shift horizontally.': '减小键盘宽度或增加舞台内边距后可水平偏移。',
   'Zone gap': '区域间距',
+  'At 0 px the zones can overlap. Higher values leave space below the score before notes appear.': '0 px 允许音符与乐谱重叠。设为正值可在乐谱区和瀑布起点之间留出间距。',
   'Stage padding': '舞台内边距',
   Background: '背景',
   solid: '纯色',

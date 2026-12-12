@@ -22,12 +22,21 @@ export function resolveStageLayout(layout: LayoutConfig, width: number, height: 
   ));
   const keyboardLeft = Math.max(0, (paddingPx + offsetXPx) * uiScale);
   const keyboardTop = Math.max(0, h - (paddingPx + offsetYPx) * uiScale - keyboardHeight);
-  const waterfallTop = Math.min(keyboardTop, pad + Math.max(0, layout.waterfall.offsetYRatio) * innerH);
+  const scoreTop = pad + layout.score.offsetYRatio * innerH;
+  const scoreHeight = layout.score.visible ? innerH * layout.score.heightRatio : 0;
+  const showScore = scoreHeight > 12 * uiScale;
+  // Zero keeps the original overlay. A positive gap sets a minimum clearance
+  // below the score zone, without overriding a lower custom waterfall start.
+  const start = pad + Math.max(0, layout.waterfall.offsetYRatio) * innerH;
+  const belowScore = showScore && layout.waterfall.visible && layout.gapPx > 0
+    ? scoreTop + scoreHeight + layout.gapPx * uiScale
+    : start;
+  const waterfallTop = Math.min(keyboardTop, Math.max(start, belowScore));
   return {
     uiScale, pad, innerW, innerH,
     keyboardLeft, keyboardTop, keyboardWidth, keyboardHeight,
     minOffsetPx, maxOffsetXPx, maxOffsetYPx, offsetXPx, offsetYPx,
-    waterfallTop,
+    scoreTop, scoreHeight, showScore, waterfallTop,
   };
 }
 

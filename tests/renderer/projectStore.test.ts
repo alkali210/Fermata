@@ -534,6 +534,55 @@ describe('Project store concurrency, playback request isolation & bitmap cache',
     expect(useProjectStore.getState().project.tracks[1]?.noteGradient?.style).toBe('custom');
   });
 
+  it('keeps 4K and the chosen bitrate on toolbar rotation and ignores repeated clicks', async () => {
+    const store = useProjectStore.getState();
+    await store.setProjectDocument(createDefaultProjectDocument());
+    store.setAspectRatioPreset('16:9', '4K');
+    store.updateProject((d) => { d.export.videoBitrate = 37_000_000; });
+    const landscape = useProjectStore.getState();
+    store.setAspectRatioPreset('16:9');
+    expect(useProjectStore.getState()).toBe(landscape);
+    store.setAspectRatioPreset('9:16');
+    const portrait = useProjectStore.getState();
+    expect(portrait.project.export).toMatchObject({ width: 2160, height: 3840, videoBitrate: 37_000_000 });
+    store.setAspectRatioPreset('9:16');
+    expect(useProjectStore.getState()).toBe(portrait);
+    store.undo();
+    expect(useProjectStore.getState().project.export).toEqual(landscape.project.export);
+    store.redo();
+    expect(useProjectStore.getState().project.export).toEqual(portrait.project.export);
+    store.setAspectRatioPreset('16:9');
+    expect(useProjectStore.getState().project.export).toEqual(landscape.project.export);
+    store.setAspectRatioPreset('16:9', '1440p');
+    store.setAspectRatioPreset('16:9');
+    expect(useProjectStore.getState().project.export.width).toBe(2560);
+    store.setAspectRatioPreset('9:16');
+    expect(useProjectStore.getState().project.export).toMatchObject({ width: 1080, height: 1920 });
+  });
+
+  it('resyncs a changed automatic lead-in once per gap drag and on score visibility changes', async () => {
+    const store = useProjectStore.getState();
+    await store.setProjectDocument(createDefaultProjectDocument());
+    await store.loadDemoScore();
+    const play = vi.spyOn(sharedAudioEngine, 'play').mockResolvedValue(undefined);
+    await store.togglePlay();
+    try {
+      const edit = store.beginContinuousEdit();
+      store.updateProject((d) => { d.visual.layout.gapPx = 8; });
+      store.updateProject((d) => { d.visual.layout.gapPx = 16; });
+      expect(play).toHaveBeenCalledTimes(1);
+      store.endContinuousEdit(edit);
+      expect(play).toHaveBeenCalledTimes(2);
+      expect(play.mock.calls[1]![0].leadInMicros).toBe(1_671_250);
+      store.updateProject((d) => { d.visual.layout.score.visible = false; });
+      expect(play.mock.calls[2]![0].leadInMicros).toBe(2_868_750);
+      store.updateProject((d) => { d.visual.layout.gapPx = 24; });
+      expect(play).toHaveBeenCalledTimes(3);
+    } finally {
+      store.pausePlayback();
+    }
+  });
+
   it('clamps keyboard offsets when switching aspect ratio presets', async () => {
     const store = useProjectStore.getState();
     await store.setProjectDocument(createDefaultProjectDocument('Aspect Clamp'));

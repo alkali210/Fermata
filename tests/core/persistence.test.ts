@@ -277,6 +277,19 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     expect(project.visual.waterfall.hitLine).toMatchObject(expected);
   });
 
+  it('keeps the zone gap in projects and presets and defaults legacy layouts to overlap', () => {
+    const doc = createDefaultProjectDocument();
+    doc.visual.layout.gapPx = 16;
+    expect(parseProjectDocument(serializeProjectDocument(doc)).visual.layout.gapPx).toBe(16);
+    expect(parseVisualPreset(serializeVisualPreset(doc.visual)).layout.gapPx).toBe(16);
+    const legacy = { schemaVersion: 1, layout: {} };
+    expect(parseVisualPreset(JSON.stringify(legacy)).layout.gapPx).toBe(0);
+    expect(parseProjectDocument(JSON.stringify({ schemaVersion: 1, visual: legacy })).visual.layout.gapPx).toBe(0);
+    const invalid = { schemaVersion: 1, layout: { gapPx: -1 } };
+    expect(() => parseVisualPreset(JSON.stringify(invalid))).toThrow('layout.gapPx');
+    expect(() => parseProjectDocument(JSON.stringify({ schemaVersion: 1, visual: invalid }))).toThrow('layout.gapPx');
+  });
+
   it('round-trips keyboard placement and keeps older presets at full width', () => {
     const doc = createDefaultProjectDocument();
     Object.assign(doc.visual.layout.keyboard, { widthRatio: 0.72, offsetXPx: -20, offsetYPx: 182 });

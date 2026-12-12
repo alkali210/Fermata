@@ -1023,15 +1023,12 @@ export class WebGpuOffscreenRenderer {
     const W = this.width;
     const H = this.height;
     const {
-      uiScale, pad, innerW, innerH, waterfallTop,
+      uiScale, pad, innerW, scoreTop, scoreHeight: scoreH, showScore, waterfallTop,
       keyboardLeft: kbdLeft, keyboardTop: kbdTop, keyboardWidth: kbdW, keyboardHeight: kbdH,
     } = resolveStageLayout(visual.layout, W, H);
 
-    // 1. Layout 3 zones — waterfall enters from top edge smoothly behind transparent score
-    const scoreH = visual.layout.score.visible ? innerH * visual.layout.score.heightRatio : 0;
-    const showScore = visual.layout.score.visible && scoreH > 12 * uiScale;
+    // 1. The shared stage layout also drives automatic lead-in timing.
     const kbdRight = kbdLeft + kbdW;
-    const scoreTop = pad + visual.layout.score.offsetYRatio * innerH;
     const waterfallBottom = kbdTop;
     const waterfallH = waterfallBottom - waterfallTop;
     const waterfallVisible = visual.layout.waterfall.visible;

@@ -498,13 +498,15 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
       }}
       onDragLeave={() => setIsDragging(false)}
       onDrop={(e) => void handleDrop(e)}
-      className="relative flex flex-1 items-center justify-center overflow-hidden bg-[#0B0D12] p-5"
+      className="relative flex flex-1 items-center justify-center overflow-hidden bg-[#0B0D12] p-5 [container-type:size]"
     >
       <section
         aria-label={t('Score preview')}
         tabIndex={-1}
-        className={`relative flex items-center justify-center overflow-hidden rounded-lg border border-[#222838] bg-black shadow-2xl transition ${
-          isPortrait ? 'h-full max-h-[82vh] aspect-[9/16]' : 'w-full max-w-[1160px] max-h-full aspect-video'
+        className={`relative flex shrink-0 items-center justify-center overflow-hidden rounded-lg bg-black shadow-2xl ring-1 ring-[#222838] transition ${
+          isPortrait
+            ? 'h-[min(100cqh,82vh,100cqw*16/9)] aspect-[9/16]'
+            : 'w-[min(100cqw,1160px,100cqh*16/9)] aspect-video'
         }`}
       >
         <canvas ref={canvasRef} className="h-full w-full block" />

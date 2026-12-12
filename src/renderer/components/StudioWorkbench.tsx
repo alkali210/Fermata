@@ -74,11 +74,11 @@ export function StudioWorkbench({
           target.isContentEditable ||
           Boolean(target.closest('select')))
       ) {
-        if (e.code === 'Space' && target.tagName === 'INPUT' && (target as HTMLInputElement).type === 'range') {
-          // Allow Space to control transport instead of slider toggle
-        } else {
-          return;
-        }
+        // Sliders edit project history. Keep native Home/arrow behavior and
+        // leave text input undo to the focused editor.
+        const slider = target instanceof HTMLInputElement && target.type === 'range';
+        const historyKey = (e.ctrlKey || e.metaKey) && ['z', 'y'].includes(e.key.toLowerCase());
+        if (!slider || (e.code !== 'Space' && !historyKey)) return;
       }
 
       if (e.code === 'Space') {
@@ -157,14 +157,6 @@ export function StudioWorkbench({
           serializeProjectDocument(useProjectStore.getState().project),
         );
 
-        // Trim exact 1.000s range so both video and audio match cleanly without overrides
-        store.updateProject((d) => {
-          d.trim = {
-            startMicros: asCompositionMicros(0),
-            endMicros: asCompositionMicros(1_000_000),
-          };
-        }, false);
-
         // Seek into active note range so StageCanvas draws active frames across new GPU styles
         store.updateProject((d) => {
           d.visual.particles.style = 'stardust';
@@ -181,6 +173,7 @@ export function StudioWorkbench({
         }, false);
         await new Promise((r) => setTimeout(r, 150));
         store.updateProject((d) => {
+          d.visual.layout.gapPx = 16;
           d.visual.particles.style = 'mixed';
           d.visual.waterfall.noteStyle = 'flat';
           d.visual.waterfall.stageColor.mode = 'tracks';
@@ -188,17 +181,22 @@ export function StudioWorkbench({
         store.seekToMicros(500_000);
         await new Promise((r) => setTimeout(r, 150));
 
-        // 16:9 export smoke (trimmed 1.000s = 60 frames)
-        store.setAspectRatioPreset('16:9', '1080p');
-        const res16x9 = await useProjectStore
-          .getState()
-          .startExport('ui-smoke-16x9.mp4');
-
-        // 9:16 vertical export smoke (trimmed 1.000s = 60 frames)
-        useProjectStore.getState().setAspectRatioPreset('9:16', '1080p');
-        const res9x16 = await useProjectStore
-          .getState()
-          .startExport('ui-smoke-9x16.mp4');
+        // Cover the first strike in both exports, accounting for their different lead-ins.
+        const exportStrike = async (aspect: '16:9' | '9:16', file: string) => {
+          store.setAspectRatioPreset(aspect, '1080p');
+          const { project, timeline } = useProjectStore.getState();
+          const { leadInMicros } = resolveCompositionTiming(project, timeline);
+          const start = Math.max(0, leadInMicros - 250_000);
+          store.updateProject((d) => {
+            d.trim = {
+              startMicros: asCompositionMicros(start),
+              endMicros: asCompositionMicros(start + 1_000_000),
+            };
+          }, false);
+          return store.startExport(file);
+        };
+        const res16x9 = await exportStrike('16:9', 'ui-smoke-16x9.mp4');
+        const res9x16 = await exportStrike('9:16', 'ui-smoke-9x16.mp4');
 
         const passed = Boolean(
           useProjectStore.getState().timeline &&

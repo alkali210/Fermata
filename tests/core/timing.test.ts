@@ -55,6 +55,47 @@ describe('Composition timing, auto lead-in, and outro tail', () => {
     },
   );
 
+  it.each([[1920, 1080], [3840, 2160], [1080, 1920], [2160, 3840]])(
+    'uses the same scaled gap for the waterfall and auto lead-in at %ix%i',
+    (width, height) => {
+      const doc = createDefaultProjectDocument();
+      const { layout } = doc.visual;
+      Object.assign(doc.export, { width, height });
+      layout.paddingPx = 20;
+      layout.gapPx = 12;
+      layout.score.heightRatio = 0.3;
+      layout.score.offsetYRatio = 0.1;
+      const scale = Math.min(width, height) / 1080;
+      const innerHeight = height - 40 * scale;
+      const stage = resolveStageLayout(layout, width, height);
+      expect(stage.waterfallTop).toBeCloseTo(32 * scale + 0.4 * innerHeight);
+      expect(stage.keyboardTop).toBeCloseTo(20 * scale + 0.85 * innerHeight);
+      const seconds = (stage.keyboardTop - stage.waterfallTop) / (320 * scale);
+      expect(resolveCompositionTiming(doc, null).leadInMicros).toBe(Math.round(seconds * 1e6));
+      doc.timing.autoLeadIn = false;
+      expect(resolveCompositionTiming(doc, null).leadInMicros).toBe(2_000_000);
+    },
+  );
+
+  it('keeps overlays, hidden zones and custom starts intact and clamps to the hit line', () => {
+    const { visual } = createDefaultProjectDocument();
+    const { layout } = visual;
+    const stage = () => resolveStageLayout(layout, 1920, 1080);
+    expect(stage().waterfallTop).toBe(0);
+    layout.gapPx = 16;
+    layout.score.visible = false;
+    expect(stage().waterfallTop).toBe(0);
+    layout.score.visible = true;
+    layout.waterfall.visible = false;
+    expect(stage().waterfallTop).toBe(0);
+    layout.waterfall.visible = true;
+    layout.waterfall.offsetYRatio = 0.5;
+    expect(stage().waterfallTop).toBe(540);
+    layout.score.heightRatio = 1;
+    expect(stage().waterfallTop).toBe(stage().keyboardTop);
+    expect(computeWaterfallFallSeconds(visual, 1920, 1080)).toBe(0);
+  });
+
   it('does not let an unpadded full-width keyboard shift sideways or down', () => {
     const { visual } = createDefaultProjectDocument();
     visual.layout.keyboard.offsetXPx = 18;
