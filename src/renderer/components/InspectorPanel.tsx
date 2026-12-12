@@ -1492,6 +1492,21 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 checked={v.waterfall.darkenBlackKeyNotes}
                 onChange={(checked) => updateProject((d) => { d.visual.waterfall.darkenBlackKeyNotes = checked; })}
               />
+              {v.waterfall.darkenBlackKeyNotes && (
+                <SliderRow
+                  label={t('Black-key darkening')}
+                  value={Math.round(v.waterfall.blackKeyDarkenAmount * 100)}
+                  min={5}
+                  max={85}
+                  step={1}
+                  suffix="%"
+                  onChange={(val) =>
+                    updateProject((d) => {
+                      d.visual.waterfall.blackKeyDarkenAmount = val / 100;
+                    })
+                  }
+                />
+              )}
               <SliderRow
                 label={t('Fall speed')}
                 value={v.waterfall.speedPxPerSecond}
@@ -1569,6 +1584,21 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   })
                 }
               />
+              {v.waterfall.velocityResponsive && (
+                <SliderRow
+                  label={t('Velocity response')}
+                  value={Math.round(v.waterfall.velocityResponseAmount * 100)}
+                  min={10}
+                  max={200}
+                  step={5}
+                  suffix="%"
+                  onChange={(val) =>
+                    updateProject((d) => {
+                      d.visual.waterfall.velocityResponseAmount = val / 100;
+                    })
+                  }
+                />
+              )}
               <SliderRow
                 label={t('Held-note brightness')}
                 value={v.waterfall.heldNoteHighlightIntensity}

@@ -130,10 +130,12 @@ export interface WaterfallVisualConfig {
   noteOpacity: number;
   noteStyle: WaterfallNoteStyle;
   darkenBlackKeyNotes: boolean;
+  blackKeyDarkenAmount: number;
   noteGradient: NoteGradientConfig;
   stageColor: StageColorConfig;
   emissiveIntensity: number;
   velocityResponsive: boolean;
+  velocityResponseAmount: number;
   heldNoteHighlightIntensity: number;
   releaseDecaySeconds: number;
   keyboard: {
@@ -344,10 +346,12 @@ export function createDefaultVisualPreset(): VisualPreset {
       noteOpacity: 1,
       noteStyle: 'flat',
       darkenBlackKeyNotes: false,
+      blackKeyDarkenAmount: 0.22,
       noteGradient: { style: 'track', ...NOTE_GRADIENT_PALETTES.ocean },
       stageColor: createDefaultStageColorConfig(),
       emissiveIntensity: 0.7,
       velocityResponsive: true,
+      velocityResponseAmount: 1,
       heldNoteHighlightIntensity: 1,
       releaseDecaySeconds: 0.18,
       keyboard: {

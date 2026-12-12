@@ -16,6 +16,8 @@ import {
   type StardustNoteSource,
 } from '@core/model/stardust';
 import {
+  computeBlackKeyDarkenFactor,
+  computeNoteVelocityScale,
   evaluateDeterministicParticlesAt,
   PARTICLE_FLOATS_PER_INSTANCE,
   stageParticleRibbon,
@@ -60,13 +62,6 @@ const CONTACT_STYLE_KIND = {
 const BAND_STYLE_KIND = {
   off: 0, glow: 5, aurora: 11, laser: 12, streamline: 15,
 } satisfies Record<VisualPreset['waterfall']['hitLine']['bandStyle'], number>;
-
-function noteVelocityScale(velocity: number, responsive: boolean): number {
-  if (!responsive) return 1;
-  const v = Math.max(0, Math.min(127, velocity)) / 127;
-  // Modulate linear light before tone mapping; the useful p–f range must still read on screen.
-  return 0.16 + 1.96 * Math.pow(v, 1.65);
-}
 
 interface KeyGeometry {
   midiPitch: number;
@@ -1040,7 +1035,7 @@ export class WebGpuOffscreenRenderer {
     const waterfallBottom = kbdTop;
     const waterfallH = waterfallBottom - waterfallTop;
     const waterfallVisible = visual.layout.waterfall.visible;
-    const { hitLine, velocityResponsive, releaseDecaySeconds: decaySec } = visual.waterfall;
+    const { hitLine, velocityResponsive, velocityResponseAmount, releaseDecaySeconds: decaySec } = visual.waterfall;
     const drawHitLine = waterfallVisible && hitLine.enabled && hitLine.glowIntensity > 0;
 
     // 2. Background uniforms
@@ -1194,7 +1189,7 @@ export class WebGpuOffscreenRenderer {
     let rectCount = 0;
 
     // 5a. Track lookup + stage gradient + keyboard geometry + history-independent release glow
-    const { darkenBlackKeyNotes, noteGradient, noteOpacity, stageColor } = visual.waterfall;
+    const { darkenBlackKeyNotes, blackKeyDarkenAmount, noteGradient, noteOpacity, stageColor } = visual.waterfall;
     const useStageGradient = stageColor.mode === 'stage-gradient';
     const stageAngle = stageColor.angleDegrees;
     const stageStopsSrgb: SrgbTriple[] = useStageGradient
@@ -1357,7 +1352,7 @@ export class WebGpuOffscreenRenderer {
       if (waterfallBottom - clampedBottom < 24 * uiScale) spillNoteCount = rectCount - noteStartIdx + 1;
 
       const heldBoost = perfMicros >= note.startMicros && perfMicros < note.endMicros ? heldNoteBoost : 0;
-      const velScale = noteVelocityScale(note.velocity, velocityResponsive);
+      const velScale = computeNoteVelocityScale(note.velocity, velocityResponsive, velocityResponseAmount);
 
       let topCol: LinearRgba;
       let bottomCol: LinearRgba;
@@ -1389,7 +1384,7 @@ export class WebGpuOffscreenRenderer {
         }
       }
 
-      const shadeBlackKey = darkenBlackKeyNotes && key.isBlack;
+      const blackKeyDarken = computeBlackKeyDarkenFactor(key.isBlack, darkenBlackKeyNotes, blackKeyDarkenAmount);
       this.writeRectInstance(
         rectCount++,
         x,
@@ -1405,9 +1400,9 @@ export class WebGpuOffscreenRenderer {
         noteStyleKind,
         velScale,
         heldBoost,
-        // Glossy already shades the body and halo independently of its specular highlights.
-        opal ? pearlPhase + note.midiPitch * 2.39996 : Number(glossy && shadeBlackKey),
-        shadeBlackKey && !glossy ? 0.78 : 1,
+        // Glossy shades the body and halo independently of its specular highlights using styleInfo.w.
+        opal ? pearlPhase + note.midiPitch * 2.39996 : (glossy ? blackKeyDarken : 0),
+        !glossy ? 1 - blackKeyDarken : 1,
       );
     }
     const noteInstanceCount = rectCount - noteStartIdx;
@@ -1567,7 +1562,7 @@ export class WebGpuOffscreenRenderer {
           const gain = strikeDurationMicros
             ? Math.pow(1 - progress, shockwave ? 1.15 : 1.55)
             : heldGain * (0.26 + 0.9 * Math.exp(-ageSec * 17));
-          const intensity = gain * noteVelocityScale(contactNote.velocity, velocityResponsive) * hitLine.contactIntensity;
+          const intensity = gain * computeNoteVelocityScale(contactNote.velocity, velocityResponsive, velocityResponseAmount) * hitLine.contactIntensity;
           const flareW = current ? Math.max(170 * uiScale, w * 6.5) : shockwave ? Math.max(190 * uiScale, w * 6.4)
             : strikeDurationMicros ? Math.max(155 * uiScale, w * 5.6) : Math.max(62 * uiScale, w * 2.7);
           const flareH = current ? 25 * uiScale : shockwave ? Math.max(96 * uiScale, w * 2.6)
@@ -1584,7 +1579,7 @@ export class WebGpuOffscreenRenderer {
           const playedSec = (Math.min(perfMicros, sustainedNote.endMicros) - sustainedNote.startMicros) / 1_000_000;
           const rise = 1 - 0.75 * Math.exp(-playedSec * 13);
           const bandH = maxBandH * rise * (heldNote ? 1 : 0.7 + glow * 0.3);
-          const intensity = heldGain * noteVelocityScale(sustainedNote.velocity, velocityResponsive) *
+          const intensity = heldGain * computeNoteVelocityScale(sustainedNote.velocity, velocityResponsive, velocityResponseAmount) *
             hitLine.bandIntensity;
           const bandW = bandKind === BAND_STYLE_KIND.streamline ? Math.max(72 * uiScale, w * 3.6)
             : bandKind === BAND_STYLE_KIND.aurora ? Math.max(48 * uiScale, w * 2.85)
@@ -1944,7 +1939,7 @@ export class WebGpuOffscreenRenderer {
 
         const ageSec = (perfMicros - note.startMicros) / 1_000_000;
         const envelope = held ? 0.38 + 1.36 * Math.exp(-ageSec * 12) : releaseGlowByPitch[pitch]! * 0.38;
-        const gain = envelope * noteVelocityScale(note.velocity, velocityResponsive);
+        const gain = envelope * computeNoteVelocityScale(note.velocity, velocityResponsive, velocityResponseAmount);
         const keyCenterXNorm = key.xNorm + key.wNorm * 0.5;
         const color = resolveRailColor(note.trackId, keyCenterXNorm);
         const center = keyCenterXNorm * lastSample;

@@ -7,6 +7,8 @@ import {
   type StardustNoteSource,
 } from '../../src/core/model/stardust';
 import {
+  computeBlackKeyDarkenFactor,
+  computeNoteVelocityScale,
   createParticleSystemState,
   createSeededRng,
   evaluateDeterministicParticlesAt,
@@ -221,5 +223,32 @@ describe('seeded particles', () => {
     const capped = packStardustEmitters(chord, 1.8, 2.0, cfg, f32A, u32A, 64, 500);
     expect(capped.particleCount).toBe(500);
     expect(capped.emitterCount).toBeGreaterThan(0);
+  });
+
+  it('scales velocity glow contrast smoothly around 1.0 and bounds black-key darkening', () => {
+    expect(computeNoteVelocityScale(32, false, 1.5)).toBe(1);
+    expect(computeNoteVelocityScale(127, true, 0)).toBe(1);
+
+    const softDefault = computeNoteVelocityScale(40, true, 1);
+    const loudDefault = computeNoteVelocityScale(120, true, 1);
+    const softSubtle = computeNoteVelocityScale(40, true, 0.4);
+    const loudSubtle = computeNoteVelocityScale(120, true, 0.4);
+    const softStrong = computeNoteVelocityScale(40, true, 1.8);
+    const loudStrong = computeNoteVelocityScale(120, true, 1.8);
+
+    expect(softDefault).toBeCloseTo(0.16 + 1.96 * Math.pow(40 / 127, 1.65), 6);
+    expect(loudDefault).toBeCloseTo(0.16 + 1.96 * Math.pow(120 / 127, 1.65), 6);
+    expect(softSubtle).toBeGreaterThan(softDefault);
+    expect(softSubtle).toBeLessThan(1);
+    expect(loudSubtle).toBeGreaterThan(1);
+    expect(loudSubtle).toBeLessThan(loudDefault);
+    expect(softStrong).toBeGreaterThan(0);
+    expect(softStrong).toBeLessThan(softDefault);
+    expect(loudStrong).toBeGreaterThan(loudDefault);
+
+    expect(computeBlackKeyDarkenFactor(false, true, 0.5)).toBe(0);
+    expect(computeBlackKeyDarkenFactor(true, false, 0.5)).toBe(0);
+    expect(computeBlackKeyDarkenFactor(true, true, 0.22)).toBeCloseTo(0.22, 6);
+    expect(computeBlackKeyDarkenFactor(true, true, 0.95)).toBe(0.85);
   });
 });

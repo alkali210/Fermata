@@ -645,8 +645,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
 
   // Style 6: Glossy 3D jewel waterfall bar (optional style)
   if (styleKind == 6u) {
-    let isBlackKey = step(0.5, in.styleInfo.w);
-    let pitchShade = mix(1.0, 0.78, isBlackKey);
+    let pitchShade = 1.0 - clamp(in.styleInfo.w, 0.0, 0.9);
     let ridgeDist = (uT - 0.24) * 4.2;
     let glassRidge = exp(-(ridgeDist * ridgeDist)) * 0.28;
     let softCore = (1.0 - pow(abs(uT - 0.5) * 2.0, 1.8)) * 0.14;

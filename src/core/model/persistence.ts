@@ -565,6 +565,13 @@ function validateVisualPresetObject(parsed: Record<string, unknown>, pathPrefix:
               // Older Glossy 3D presets always shaded black-key notes.
               noteStyle === 'glossy', expectBoolean, wp,
             ),
+            blackKeyDarkenAmount: readOptionalField(
+              wObj,
+              'blackKeyDarkenAmount',
+              d.waterfall.blackKeyDarkenAmount,
+              (v, p) => expectNumber(v, p, { min: 0, max: 0.85 }),
+              wp,
+            ),
             noteGradient: wObj['noteGradient'] === undefined
               ? {
                   ...d.waterfall.noteGradient,
@@ -589,6 +596,13 @@ function validateVisualPresetObject(parsed: Record<string, unknown>, pathPrefix:
               'velocityResponsive',
               d.waterfall.velocityResponsive,
               expectBoolean,
+              wp,
+            ),
+            velocityResponseAmount: readOptionalField(
+              wObj,
+              'velocityResponseAmount',
+              d.waterfall.velocityResponseAmount,
+              (v, p) => expectNumber(v, p, { min: 0, max: 2 }),
               wp,
             ),
             heldNoteHighlightIntensity: readOptionalField(

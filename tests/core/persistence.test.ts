@@ -554,6 +554,36 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     }
   });
 
+  it('round-trips blackKeyDarkenAmount and velocityResponseAmount, hydrates legacy files, and rejects invalid ranges', () => {
+    const legacy = parseVisualPreset(JSON.stringify({ schemaVersion: 1, name: 'Legacy' }));
+    expect(legacy.waterfall.blackKeyDarkenAmount).toBe(0.22);
+    expect(legacy.waterfall.velocityResponseAmount).toBe(1);
+
+    const doc = createDefaultProjectDocument('Shading Amounts');
+    doc.visual.waterfall.darkenBlackKeyNotes = true;
+    doc.visual.waterfall.blackKeyDarkenAmount = 0.45;
+    doc.visual.waterfall.velocityResponseAmount = 1.6;
+
+    const restoredDoc = parseProjectDocument(serializeProjectDocument(doc));
+    expect(restoredDoc.visual.waterfall.blackKeyDarkenAmount).toBe(0.45);
+    expect(restoredDoc.visual.waterfall.velocityResponseAmount).toBe(1.6);
+
+    const restoredPreset = parseVisualPreset(serializeVisualPreset(doc.visual));
+    expect(restoredPreset.waterfall.blackKeyDarkenAmount).toBe(0.45);
+    expect(restoredPreset.waterfall.velocityResponseAmount).toBe(1.6);
+
+    for (const bad of [-0.05, 0.9, '0.2']) {
+      expect(() =>
+        parseVisualPreset(JSON.stringify({ schemaVersion: 1, waterfall: { blackKeyDarkenAmount: bad } })),
+      ).toThrow(/blackKeyDarkenAmount/);
+    }
+    for (const bad of [-0.1, 2.1, '1']) {
+      expect(() =>
+        parseVisualPreset(JSON.stringify({ schemaVersion: 1, waterfall: { velocityResponseAmount: bad } })),
+      ).toThrow(/velocityResponseAmount/);
+    }
+  });
+
   it('round-trips optional MuseScore native engraving data, hydrates legacy mscz projects, and rejects invalid payloads', () => {
     const doc = createDefaultProjectDocument('MuseScore Native');
     doc.score = {

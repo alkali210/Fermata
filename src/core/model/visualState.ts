@@ -669,3 +669,33 @@ export function evaluateDeterministicParticlesAt(
   }
   return particles;
 }
+
+/**
+ * Computes linear light modulation from MIDI note velocity.
+ * At `amount = 1`, matches the reference `0.16 + 1.96 * v^1.65` curve;
+ * `amount < 1` softens contrast toward 1.0 and `amount > 1` amplifies dynamic contrast
+ * while staying strictly positive across all velocities.
+ */
+export function computeNoteVelocityScale(
+  velocity: number,
+  responsive: boolean,
+  amount = 1,
+): number {
+  const clampedAmount = Math.max(0, Math.min(2, Number.isFinite(amount) ? amount : 1));
+  if (!responsive || clampedAmount <= 0) return 1;
+  const v = Math.max(0, Math.min(127, velocity)) / 127;
+  const baseScale = 0.16 + 1.96 * Math.pow(v, 1.65);
+  return clampedAmount === 1 ? baseScale : Math.pow(baseScale, clampedAmount);
+}
+
+/**
+ * Returns the black-key darkening factor in `[0, 0.85]` (`0` = no darkening, `0.22` = default 22% darker).
+ */
+export function computeBlackKeyDarkenFactor(
+  isBlack: boolean,
+  darkenEnabled: boolean,
+  darkenAmount: number,
+): number {
+  if (!isBlack || !darkenEnabled) return 0;
+  return Math.max(0, Math.min(0.85, Number.isFinite(darkenAmount) ? darkenAmount : 0.22));
+}
