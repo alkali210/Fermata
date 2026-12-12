@@ -8,6 +8,7 @@ import { useProjectStore } from '../store/useProjectStore';
 import { InspectorPanel, type InspectorTabId } from './InspectorPanel';
 import { StageCanvas } from './StageCanvas';
 import { TopBar } from './TopBar';
+import { markTrim, stepFrame } from './transportActions';
 import { TransportBar } from './TransportBar';
 
 function buildSmokeWavBytes(durationSec = 1.5, sampleRate = 48000): Uint8Array {
@@ -78,10 +79,14 @@ export function StudioWorkbench({
         // leave text input undo to the focused editor.
         const slider = target instanceof HTMLInputElement && target.type === 'range';
         const historyKey = (e.ctrlKey || e.metaKey) && ['z', 'y'].includes(e.key.toLowerCase());
-        if (!slider || (e.code !== 'Space' && !historyKey)) return;
+        if (!slider || (!['Space', 'KeyI', 'KeyO'].includes(e.code) && !historyKey)) return;
       }
 
-      if (e.code === 'Space') {
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && ['ArrowLeft', 'ArrowRight', 'KeyI', 'KeyO'].includes(e.code)) {
+        e.preventDefault();
+        if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') stepFrame(e.code === 'ArrowLeft' ? -1 : 1);
+        else if (!e.repeat) markTrim(e.code === 'KeyI' ? 'in' : 'out');
+      } else if (e.code === 'Space') {
         const button = target?.closest('button');
         if (button?.matches(':focus-visible')) return;
         e.preventDefault();
@@ -179,6 +184,7 @@ export function StudioWorkbench({
             opacity: 1, blurPx: 0, colorHex: '#000000',
           };
           d.visual.particles.style = 'mixed';
+          d.visual.particles.overlayStyle = 'mist';
           d.visual.waterfall.noteStyle = 'flat';
           d.visual.waterfall.stageColor.mode = 'tracks';
         }, false);

@@ -115,6 +115,7 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
   const [gpuErrorDismissed, setGpuErrorDismissed] = useState(false);
   const [backgroundError, setBackgroundError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [guides, setGuides] = useState(false);
   const [showWelcome, setShowWelcome] = useState(true);
   const welcomeHeadingId = useId();
   const [gpuReadyNonce, setGpuReadyNonce] = useState(0);
@@ -489,6 +490,13 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
       const dtSec = Math.min(0.05, Math.max(0.001, (nowMs - lastWallMs) / 1000));
       lastWallMs = nowMs;
       const compMicros = sharedAudioEngine.getCurrentCompositionMicros();
+      const state = useProjectStore.getState();
+      if (state.loopEnabled && (compMicros < project.trim.startMicros ||
+        compMicros >= (project.trim.endMicros ?? totalDurationMicros))) {
+        state.seekToMicros(project.trim.startMicros);
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
       syncPlaybackMicros(compMicros);
       drawFrameAt(compMicros, dtSec);
 
@@ -543,6 +551,9 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
         }`}
       >
         <canvas ref={canvasRef} className="h-full w-full block" />
+        {isPortrait && guides && (
+          <div aria-hidden="true" className="pointer-events-none absolute inset-x-[5%] inset-y-[10%] border border-dashed border-white/70 shadow-[0_0_0_100vmax_#0002]" />
+        )}
 
         {!timeline && showWelcome && !showGpuErrorNotice && (
           <div className={`absolute inset-0 flex flex-col items-center justify-center px-6 text-center ${hasBackgroundMedia ? 'bg-[#0B0D12]/30' : 'bg-[#0B0D12]/90'}`}>
@@ -657,6 +668,12 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
           </button>
         )}
       </section>
+      {isPortrait && (
+        <button type="button" aria-pressed={guides} onClick={() => setGuides(value => !value)}
+          className="absolute bottom-3 left-3 rounded-md border border-[#354058] bg-[#151A26] px-2 py-1.5 text-xs text-[#BEC9DB] aria-pressed:border-[#5BC0EB] aria-pressed:text-[#5BC0EB]">
+          {t('Portrait safe area')}
+        </button>
+      )}
     </div>
   );
 }

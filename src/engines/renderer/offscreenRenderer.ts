@@ -1709,6 +1709,7 @@ export class WebGpuOffscreenRenderer {
           const companionConfig: ParticleSimConfig = {
             ...visual.particles,
             style: 'ribbon',
+            overlayStyle: 'off',
             maxParticles: Math.min(MAX_PARTICLE_INSTANCES, 56),
             particlesPerTrigger: Math.min(visual.particles.particlesPerTrigger, 16),
             size: [visual.particles.size[0] * uiScale, visual.particles.size[1] * uiScale],

@@ -65,6 +65,7 @@ export interface TimedParticleTrigger extends ParticleTrigger {
 export const PARTICLE_STYLES = [
   'mixed', 'spark', 'bokeh', 'glint', 'mist', 'comet', 'ribbon', 'cinder', 'firefly', 'stardust',
 ] as const;
+export const OVERLAY_STYLES = ['off', 'spark', 'glint', 'mist', 'firefly'] as const;
 type ParticleStyle = (typeof PARTICLE_STYLES)[number];
 interface ParticleProfile {
   spread: number;
@@ -301,6 +302,7 @@ function ribbonSway(age: number, amplitude: number, frequency: number, phase: nu
 
 export interface ParticleSimConfig {
   style: ParticleStyle;
+  overlayStyle?: typeof OVERLAY_STYLES[number];
   maxParticles: number;
   particlesPerTrigger: number;
   velocityResponsive: boolean;
@@ -389,6 +391,10 @@ function hashTriggerSeed(baseSeed: number, trigger: TimedParticleTrigger): numbe
 }
 
 export function getParticleMaxLifeSeconds(config: ParticleSimConfig): number {
+  if (config.overlayStyle && config.overlayStyle !== 'off' && config.style !== 'stardust') {
+    const single = { ...config, overlayStyle: 'off' as const };
+    return Math.max(getParticleMaxLifeSeconds(single), getParticleMaxLifeSeconds({ ...single, style: config.overlayStyle }));
+  }
   const index = PARTICLE_STYLES.indexOf(config.style) - 1;
   // Mist is the longest-lived particle in the original mixed effect.
   return config.lifeSeconds[1] * PROFILES[index < 0 ? 3 : index]!.life;
@@ -515,6 +521,18 @@ export function evaluateDeterministicParticlesAt(
     return [];
   }
 
+  if (config.overlayStyle && config.overlayStyle !== 'off' && config.style !== 'stardust' && capacity > 1) {
+    // Stage the accent first so long ribbon meshes cannot crowd it out.
+    const budget = Math.max(1, Math.floor(capacity / 3));
+    const accent = evaluateDeterministicParticlesAt(triggers, currentTimeSec, seed ^ 0x6d2b79f5, {
+      ...config, style: config.overlayStyle, overlayStyle: 'off', maxParticles: budget,
+      particlesPerTrigger: config.particlesPerTrigger / 3,
+    });
+    const main = evaluateDeterministicParticlesAt(triggers, currentTimeSec, seed, {
+      ...config, overlayStyle: 'off', maxParticles: capacity - accent.length,
+    });
+    return accent.concat(main);
+  }
   const ordered = [...triggers].sort(
     (a, b) => a.timeSec - b.timeSec || a.triggerSeed - b.triggerSeed,
   );
@@ -525,6 +543,8 @@ export function evaluateDeterministicParticlesAt(
   const selectedStyle = PARTICLE_STYLES.indexOf(config.style) - 1;
   const maxAge = getParticleMaxLifeSeconds(config);
 
+  // Retain the most recent living particles without allocating an unbounded array for chords.
+  let nextSlot = 0;
   let ribbonStrikes = 0;
   let ribbonHolds = 0;
   for (let j = 0; j < ordered.length; ++j) {
@@ -645,7 +665,7 @@ export function evaluateDeterministicParticlesAt(
         else ++ribbonStrikes;
       }
 
-      particles.push({
+      particles[nextSlot] = {
         x,
         y,
         vx,
@@ -660,14 +680,13 @@ export function evaluateDeterministicParticlesAt(
         twinkle,
         ...(trigger.customColor ? { customColor: trigger.customColor } : {}),
         ...(ribbonData ? { ribbon: ribbonData } : {}),
-      });
+      };
+      nextSlot = (nextSlot + 1) % capacity;
     }
   }
-
-  if (particles.length > capacity) {
-    return particles.slice(particles.length - capacity);
-  }
-  return particles;
+  return particles.length === capacity && nextSlot > 0
+    ? particles.slice(nextSlot).concat(particles.slice(0, nextSlot))
+    : particles;
 }
 
 /**

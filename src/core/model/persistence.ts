@@ -28,7 +28,7 @@ import {
 import { asCompositionMicros } from '../time/clock';
 import type { RationalFps } from '../time/rational';
 import type { TrackInfo } from './timeline';
-import { PARTICLE_STYLES } from './visualState';
+import { OVERLAY_STYLES, PARTICLE_STYLES } from './visualState';
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -244,46 +244,49 @@ function validateBackground(raw: unknown, path: string): BackgroundConfig {
 function validateVisualPresetObject(parsed: Record<string, unknown>, pathPrefix: string): VisualPreset {
   const d = createDefaultVisualPreset();
 
-  const layout =
-    parsed['layout'] === undefined
-      ? d.layout
-      : (() => {
-          const lObj = assertObject(parsed['layout'], `${pathPrefix}.layout`);
-          const lp = `${pathPrefix}.layout`;
-          return {
-            score:
-              lObj['score'] === undefined
-                ? d.layout.score
-                : validateLayoutZone(lObj['score'], d.layout.score, `${lp}.score`),
-            waterfall:
-              lObj['waterfall'] === undefined
-                ? d.layout.waterfall
-                : validateLayoutZone(lObj['waterfall'], d.layout.waterfall, `${lp}.waterfall`),
-            keyboard:
-              lObj['keyboard'] === undefined
-                ? d.layout.keyboard
-                : (() => {
-                    const kp = `${lp}.keyboard`;
-                    const kObj = assertObject(lObj['keyboard'], kp);
-                    return {
-                      ...validateLayoutZone(kObj, d.layout.keyboard, kp),
-                      widthRatio: readOptionalField(kObj, 'widthRatio', d.layout.keyboard.widthRatio,
-                        (v, p) => expectNumber(v, p, { exclusiveMin: 0, max: 1 }), kp),
-                      offsetXPx: readOptionalField(kObj, 'offsetXPx', d.layout.keyboard.offsetXPx, expectNumber, kp),
-                      offsetYPx: readOptionalField(kObj, 'offsetYPx', undefined, expectNumber, kp),
-                    };
-                  })(),
-            gapPx: readOptionalField(lObj, 'gapPx', d.layout.gapPx, (v, p) => expectNumber(v, p, { min: 0 }), lp),
-            paddingPx: readOptionalField(
-              lObj,
-              'paddingPx',
-              d.layout.paddingPx,
-              (v, p) => expectNumber(v, p, { min: 0 }),
-              lp,
-            ),
-          };
-        })();
-
+  function readLayout(value: unknown, lp: string) {
+    const lObj = assertObject(value, lp);
+    return {
+      score:
+        lObj['score'] === undefined
+          ? d.layout.score
+          : validateLayoutZone(lObj['score'], d.layout.score, `${lp}.score`),
+      waterfall:
+        lObj['waterfall'] === undefined
+          ? d.layout.waterfall
+          : validateLayoutZone(lObj['waterfall'], d.layout.waterfall, `${lp}.waterfall`),
+      keyboard:
+        lObj['keyboard'] === undefined
+          ? d.layout.keyboard
+          : (() => {
+              const kp = `${lp}.keyboard`;
+              const kObj = assertObject(lObj['keyboard'], kp);
+              return {
+                ...validateLayoutZone(kObj, d.layout.keyboard, kp),
+                widthRatio: readOptionalField(kObj, 'widthRatio', d.layout.keyboard.widthRatio,
+                  (v, p) => expectNumber(v, p, { exclusiveMin: 0, max: 1 }), kp),
+                offsetXPx: readOptionalField(kObj, 'offsetXPx', d.layout.keyboard.offsetXPx, expectNumber, kp),
+                offsetYPx: readOptionalField(kObj, 'offsetYPx', undefined, expectNumber, kp),
+              };
+            })(),
+      gapPx: readOptionalField(lObj, 'gapPx', d.layout.gapPx, (v, p) => expectNumber(v, p, { min: 0 }), lp),
+      paddingPx: readOptionalField(
+        lObj,
+        'paddingPx',
+        d.layout.paddingPx,
+        (v, p) => expectNumber(v, p, { min: 0 }),
+        lp,
+      ),
+    };
+  }
+  const layout = readOptionalField(parsed, 'layout', d.layout, readLayout, pathPrefix);
+  const alternateLayout = readOptionalField(parsed, 'alternateLayout', undefined, (value, path) => {
+    const other = assertObject(value, path);
+    return {
+      portrait: expectBoolean(other['portrait'], path + '.portrait'),
+      layout: readLayout(other['layout'], path + '.layout'),
+    };
+  }, pathPrefix);
   const background =
     parsed['background'] === undefined
       ? d.background
@@ -661,6 +664,9 @@ function validateVisualPresetObject(parsed: Record<string, unknown>, pathPrefix:
             style: readOptionalField(
               pObj, 'style', d.particles.style, (v, p) => expectChoice(v, p, PARTICLE_STYLES), pp,
             ),
+            overlayStyle: readOptionalField(
+              pObj, 'overlayStyle', d.particles.overlayStyle, (v, p) => expectChoice(v, p, OVERLAY_STYLES), pp,
+            ),
             streamStrength: readOptionalField(
               pObj, 'streamStrength', d.particles.streamStrength,
               (v, p) => expectNumber(v, p, { min: 0, max: 2 }), pp,
@@ -768,6 +774,7 @@ function validateVisualPresetObject(parsed: Record<string, unknown>, pathPrefix:
     schemaVersion: SCHEMA_VERSION,
     name: readOptionalField(parsed, 'name', d.name, expectString, pathPrefix),
     layout,
+    ...(alternateLayout && { alternateLayout }),
     background,
     score,
     waterfall,

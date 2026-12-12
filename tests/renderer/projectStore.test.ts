@@ -2,6 +2,8 @@ import { readFile } from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseProjectDocument, serializeProjectDocument } from '@core/model/persistence';
 import { createDefaultProjectDocument, getProjectTracks, resolveProjectTimeline } from '@core/model/project';
+import { applyLook } from '@core/model/looks';
+import { stepFrame, markTrim } from '../../src/renderer/components/transportActions';
 import { BoundedBitmapCache } from '@engines/export/exportCoordinator';
 import { createMinimalTestSf2 } from '../helpers/minimalSf2';
 import { DEMO_PIANO_MUSICXML } from '../../src/renderer/demo/demoScore';
@@ -581,6 +583,49 @@ describe('Project store concurrency, playback request isolation & bitmap cache',
     } finally {
       store.pausePlayback();
     }
+  });
+
+  it('steps on frame boundaries, marks a loop and starts inside its selection', async () => {
+    const store = useProjectStore.getState();
+    await store.loadDemoScore();
+    store.setFpsPreset(60);
+    store.seekToMicros(10001);
+    stepFrame(1);
+    expect(useProjectStore.getState().currentMicros).toBe(16667);
+    stepFrame(1);
+    stepFrame(-1);
+    expect(useProjectStore.getState().currentMicros).toBe(16667);
+    markTrim('in');
+    markTrim('out', 500000);
+    store.seekToMicros(900000);
+    useProjectStore.setState({ loopEnabled: true });
+    const play = vi.spyOn(sharedAudioEngine, 'play').mockResolvedValue(undefined);
+    await store.togglePlay();
+    expect(play.mock.calls[0]?.[0].startCompMicros).toBe(16667);
+    store.pausePlayback();
+    useProjectStore.setState({ loopEnabled: false });
+  });
+
+  it('keeps both orientations through project and preset round trips, with single-step look undo', async () => {
+    const store = useProjectStore.getState();
+    await store.setProjectDocument(createDefaultProjectDocument());
+    const visual = () => useProjectStore.getState().project.visual;
+    store.updateProject(d => { d.visual.layout.gapPx = 17; });
+    store.setAspectRatioPreset('9:16');
+    store.updateProject(d => { d.visual.layout.gapPx = 39; });
+    const before = structuredClone(visual());
+    store.updateProject(d => applyLook(d.visual, 'Nocturne'));
+    store.undo();
+    expect(visual()).toEqual(before);
+    const saved = parseProjectDocument(serializeProjectDocument(useProjectStore.getState().project));
+    await store.setProjectDocument(saved);
+    store.setAspectRatioPreset('16:9');
+    expect(visual().layout.gapPx).toBe(17);
+    store.applyVisualPreset(saved.visual);
+    expect(visual().layout.gapPx).toBe(17);
+    store.setAspectRatioPreset('9:16');
+    expect(visual().layout.gapPx).toBe(39);
+    await store.setProjectDocument(createDefaultProjectDocument());
   });
 
   it('clamps keyboard offsets when switching aspect ratio presets', async () => {

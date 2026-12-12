@@ -13,6 +13,32 @@ import {
 } from '@core/model/persistence';
 
 describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
+  it('validates alternate layouts and particle overlays in projects and standalone presets', () => {
+    const project = createDefaultProjectDocument();
+    const v = project.visual;
+    v.alternateLayout = { portrait: true, layout: { ...structuredClone(v.layout), gapPx: 28 } };
+    v.particles.overlayStyle = 'mist';
+    for (const read of [
+      () => parseProjectDocument(serializeProjectDocument(project)).visual,
+      () => parseVisualPreset(serializeVisualPreset(v)),
+    ]) {
+      expect(read().alternateLayout).toEqual(v.alternateLayout);
+      expect(read().particles.overlayStyle).toBe('mist');
+      v.alternateLayout.layout.keyboard.widthRatio = 2;
+      expect(read).toThrow(/widthRatio/);
+      v.alternateLayout.layout.keyboard.widthRatio = 1;
+      Object.assign(v.particles, { overlayStyle: 'invalid' });
+      expect(read).toThrow(/overlayStyle/);
+      v.particles.overlayStyle = 'mist';
+    }
+    delete v.particles.overlayStyle;
+    delete v.alternateLayout;
+    for (const old of [parseProjectDocument(serializeProjectDocument(project)).visual, parseVisualPreset(serializeVisualPreset(v))]) {
+      expect(old.particles.overlayStyle).toBe('off');
+      expect(old.alternateLayout).toBeUndefined();
+    }
+  });
+
   it.each([
     ['neon', 'floating', 'sunset'],
     ['opal', 'filament', 'custom'],

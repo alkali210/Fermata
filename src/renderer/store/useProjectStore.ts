@@ -75,6 +75,7 @@ export interface ProjectStoreState {
   past: HistoryEntry[];
   future: HistoryEntry[];
 
+  loopEnabled: boolean;
   isPlaying: boolean;
   currentMicros: number;
   previewSeekNonce: number;
@@ -177,6 +178,14 @@ function computeSynthCacheKey(project: ProjectDocument, sfName: string): string 
   const muteKey = getProjectTracks(project).map((t) => `${t.id}:${t.muted ? 1 : 0}`).join(',');
   const tailTenths = Math.round(Math.max(0.6, Math.min(5, project.timing.tailSeconds)) * 10);
   return `${project.title}|${sfName}|${muteKey}|t${tailTenths}`;
+}
+
+function switchLayout(visual: VisualPreset, portrait: boolean) {
+  const previous = visual.layout;
+  visual.layout = visual.alternateLayout?.portrait === portrait
+    ? structuredClone(visual.alternateLayout.layout)
+    : structuredClone(previous);
+  visual.alternateLayout = { portrait: !portrait, layout: previous };
 }
 
 function cloneVisualPresetForEdit(visual: VisualPreset): VisualPreset {
@@ -381,6 +390,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
   past: [],
   future: [],
 
+  loopEnabled: false,
   isPlaying: false,
   currentMicros: 0,
   previewSeekNonce: 0,
@@ -523,6 +533,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
         audioError: null,
         assetWarnings: warnings,
         isLoadingScore: false,
+        loopEnabled: false,
         isPlaying: false,
         currentMicros: 0,
         previewSeekNonce: s.previewSeekNonce + 1,
@@ -795,6 +806,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
         audioError: null,
         assetWarnings: warnings,
         isLoadingScore: false,
+        loopEnabled: false,
         isPlaying: false,
         past: [],
         future: [],
@@ -818,6 +830,9 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
   applyVisualPreset: (preset) => {
     get().updateProject((draft) => {
       draft.visual = structuredClone(preset);
+      const portrait = draft.export.height > draft.export.width;
+      if (draft.visual.alternateLayout?.portrait === portrait) switchLayout(draft.visual, portrait);
+      clampKeyboardOffsets(draft.visual.layout, draft.export.width, draft.export.height);
     });
     void get().rerenderVerovioScore();
   },
@@ -935,6 +950,7 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
       ?? presets[0]!;
     if (current.width === width && current.height === height) return;
     get().updateProject((draft) => {
+      if (wasPortrait !== (height > width)) switchLayout(draft.visual, height > width);
       draft.export.width = width;
       draft.export.height = height;
       if (current.width !== height || current.height !== width) {
@@ -1109,7 +1125,10 @@ export const useProjectStore = create<ProjectStoreState>((set, get) => {
 
     const reqSeq = ++playActionSeq;
     const timing = resolveCompositionTiming(project, effective);
-    const startUs = currentMicros >= timing.totalDurationMicros ? 0 : currentMicros;
+    const startUs = get().loopEnabled
+      ? (currentMicros < project.trim.startMicros || currentMicros >= (project.trim.endMicros ?? timing.totalDurationMicros)
+        ? project.trim.startMicros : currentMicros)
+      : currentMicros >= timing.totalDurationMicros ? 0 : currentMicros;
     set({ isPlaying: true, currentMicros: startUs, audioError: null });
     try {
       await sharedAudioEngine.play({

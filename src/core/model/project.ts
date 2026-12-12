@@ -234,6 +234,7 @@ export interface VisualPreset {
   schemaVersion: typeof SCHEMA_VERSION;
   name: string;
   layout: LayoutConfig;
+  alternateLayout?: { portrait: boolean; layout: LayoutConfig };
   background: BackgroundConfig;
   score: ScoreVisualConfig;
   waterfall: WaterfallVisualConfig;
@@ -384,6 +385,7 @@ export function createDefaultVisualPreset(): VisualPreset {
       seed: 1,
       palette: ['#7ADAF5', '#B9A5FF'],
       style: 'mixed',
+      overlayStyle: 'off',
       streamStrength: 1,
       maxParticles: 3_072,
       particlesPerTrigger: 22,

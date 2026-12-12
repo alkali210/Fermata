@@ -1,4 +1,12 @@
 export const inspectorMessages = {
+  'Portrait safe area': '竖屏安全区',
+  'Particle overlay': '叠加粒子',
+  'Previous frame (←)': '上一帧 (←)',
+  'Next frame (→)': '下一帧 (→)',
+  'Loop selection': '循环播放选区',
+  'First note': '首音',
+  'Drag recording to align': '拖动波形对齐外录',
+  'Note density': '音符密度',
   'Built-in looks': '内置风格',
   'Reading': '读谱',
   'Nocturne': '夜曲',

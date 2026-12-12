@@ -46,7 +46,7 @@ import { resolveStageGradientStops } from '@core/model/stageColor';
 import { clampKeyboardOffsets, resolveStageLayout } from '@core/model/stageLayout';
 import { resolveCompositionTiming } from '@core/model/timing';
 import { getVoiceTrackLayout } from '@core/model/timeline';
-import { PARTICLE_STYLES } from '@core/model/visualState';
+import { OVERLAY_STYLES, PARTICLE_STYLES } from '@core/model/visualState';
 import { rationalToNumber } from '@core/time/rational';
 import { hasScene, registerScene } from '@engines/renderer/backgroundScene';
 import { probeExactExportConfig, type ExactExportProbeResult } from '@engines/export/codecProbe';
@@ -168,7 +168,7 @@ function SliderRow({
         <div className="flex items-center gap-2">
           {action}
           <span className="flex items-center gap-1 font-mono text-[11px] text-[#ABB6CE]">
-            <input type="number" min={min} max={max} step={step}
+            <input type="number" disabled={min === max} min={min} max={max} step={step}
               aria-label={t('{label} value', { label })}
               className="w-16 rounded border border-[#31394D] bg-[#11141C] px-1 py-0.5 text-right text-[#E2E7F2] focus:border-[#5BC0EB]"
               value={draft ?? Number(value.toFixed(4))}
@@ -531,12 +531,12 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
         ))}
       </nav>
 
-      <div className="flex-1 overflow-y-auto">
+      <div key={activeTab} className="flex-1 overflow-y-auto">
         {stage && (
           <>
             <Section title={t('Built-in looks')}>
-              <div className="grid grid-cols-3 gap-1.5">
-                {([...LOOKS, ...(project.export.height > project.export.width ? ['Portrait glow'] : [])] as Look[]).map((look) => (
+              <div className={isPortrait ? 'grid grid-cols-2 gap-1.5' : 'grid grid-cols-3 gap-1.5'}>
+                {([...LOOKS, ...(isPortrait ? ['Portrait glow'] : [])] as Look[]).map((look) => (
                   <button key={look} type="button" onClick={() => updateProject((d) => applyLook(d.visual, look))}
                     className="rounded-md border border-[#303A51] bg-[#1A2030] py-2 text-xs text-[#DEE6F5] hover:border-[#75C9EB]">
                     <span className="mx-auto mb-1.5 block h-1 w-7 rounded-full"
@@ -1098,7 +1098,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 value={v.score.marginPx}
                 min={0}
                 max={48}
-                step={2}
+                step={1}
                 suffix=" px"
                 onChange={(val) =>
                   updateProject((d) => {
@@ -1259,6 +1259,155 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
 
         {activeTab === 'waterfall' && (
           <>
+            <Section title={t('Note geometry & glow')} onReset={() => updateProject((d) => resetNoteAppearance(d.visual))}>
+              <ChoiceRow
+                label={t('Note style')}
+                value={v.waterfall.noteStyle}
+                options={WATERFALL_NOTE_STYLES}
+                labels={{
+                  flat: 'Flat', glossy: 'Glossy 3D', neon: 'Neon', outline: 'Outline',
+                  opal: 'Opal glass', acrylic: 'Acrylic', 'liquid-glass': 'Liquid glass',
+                  'glass-capsule': 'Glass capsule', crystal: 'Faceted crystal',
+                }}
+                onChange={(noteStyle) => updateProject((d) => { d.visual.waterfall.noteStyle = noteStyle; })}
+              />
+              <ToggleRow
+                label={t('Darken black-key notes')}
+                checked={v.waterfall.darkenBlackKeyNotes}
+                onChange={(checked) => updateProject((d) => { d.visual.waterfall.darkenBlackKeyNotes = checked; })}
+              />
+              {v.waterfall.darkenBlackKeyNotes && (
+                <SliderRow
+                  label={t('Black-key darkening')}
+                  value={Math.round(v.waterfall.blackKeyDarkenAmount * 100)}
+                  min={5}
+                  max={85}
+                  step={1}
+                  suffix="%"
+                  onChange={(val) =>
+                    updateProject((d) => {
+                      d.visual.waterfall.blackKeyDarkenAmount = val / 100;
+                    })
+                  }
+                />
+              )}
+              <SliderRow
+                label={t('Fall speed')}
+                value={v.waterfall.speedPxPerSecond}
+                min={120}
+                max={720}
+                step={1}
+                suffix=" px/s"
+                onChange={(val) =>
+                  updateProject((d) => {
+                    d.visual.waterfall.speedPxPerSecond = val;
+                  })
+                }
+              />
+              <SliderRow
+                label={t('Note gap')}
+                value={v.waterfall.noteGapPx}
+                min={0}
+                max={8}
+                step={0.5}
+                suffix=" px"
+                onChange={(val) =>
+                  updateProject((d) => {
+                    d.visual.waterfall.noteGapPx = val;
+                  })
+                }
+              />
+              <SliderRow
+                label={t('Corner radius')}
+                value={v.waterfall.noteCornerRadiusPx}
+                min={0}
+                max={12}
+                step={0.5}
+                suffix=" px"
+                onChange={(val) =>
+                  updateProject((d) => {
+                    d.visual.waterfall.noteCornerRadiusPx = val;
+                  })
+                }
+              />
+              <SliderRow
+                label={t('Note opacity')}
+                value={v.waterfall.noteOpacity}
+                min={0.2}
+                max={1}
+                step={0.02}
+                onChange={(val) =>
+                  updateProject((d) => {
+                    d.visual.waterfall.noteOpacity = val;
+                  })
+                }
+              />
+              <SliderRow
+                label={t('Emissive glow')}
+                value={v.waterfall.emissiveIntensity}
+                min={0}
+                max={2}
+                step={0.05}
+                onChange={(val) =>
+                  updateProject((d) => {
+                    d.visual.waterfall.emissiveIntensity = val;
+                  })
+                }
+              />
+              <details className="space-y-2.5">
+                <summary className="cursor-pointer text-xs text-[#A9BAD4]">{t('Advanced glow')}</summary>
+                <ToggleRow
+                  label={t('Velocity-responsive glow')}
+                  checked={v.waterfall.velocityResponsive}
+                  onChange={(val) =>
+                    updateProject((d) => {
+                      d.visual.waterfall.velocityResponsive = val;
+                    })
+                  }
+                />
+                {v.waterfall.velocityResponsive && (
+                  <SliderRow
+                    label={t('Velocity response')}
+                    value={Math.round(v.waterfall.velocityResponseAmount * 100)}
+                    min={10}
+                    max={200}
+                    step={1}
+                    suffix="%"
+                    onChange={(val) =>
+                      updateProject((d) => {
+                        d.visual.waterfall.velocityResponseAmount = val / 100;
+                      })
+                    }
+                  />
+                )}
+                <SliderRow
+                  label={t('Held-note brightness')}
+                  value={v.waterfall.heldNoteHighlightIntensity}
+                  min={0}
+                  max={2.5}
+                  step={0.05}
+                  onChange={(val) =>
+                    updateProject((d) => {
+                      d.visual.waterfall.heldNoteHighlightIntensity = val;
+                    })
+                  }
+                />
+                <SliderRow
+                  label={t('Release decay')}
+                  value={v.waterfall.releaseDecaySeconds}
+                  min={0.02}
+                  max={0.6}
+                  step={0.02}
+                  suffix=" s"
+                  onChange={(val) =>
+                    updateProject((d) => {
+                      d.visual.waterfall.releaseDecaySeconds = val;
+                    })
+                  }
+                />
+              </details>
+            </Section>
+
             <Section title={t('Stage color')}>
               <ChoiceRow
                 label={t('Color mode')}
@@ -1534,155 +1683,6 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   })}
                 </div>
               )}
-            </Section>
-
-            <Section title={t('Note geometry & glow')} onReset={() => updateProject((d) => resetNoteAppearance(d.visual))}>
-              <ChoiceRow
-                label={t('Note style')}
-                value={v.waterfall.noteStyle}
-                options={WATERFALL_NOTE_STYLES}
-                labels={{
-                  flat: 'Flat', glossy: 'Glossy 3D', neon: 'Neon', outline: 'Outline',
-                  opal: 'Opal glass', acrylic: 'Acrylic', 'liquid-glass': 'Liquid glass',
-                  'glass-capsule': 'Glass capsule', crystal: 'Faceted crystal',
-                }}
-                onChange={(noteStyle) => updateProject((d) => { d.visual.waterfall.noteStyle = noteStyle; })}
-              />
-              <ToggleRow
-                label={t('Darken black-key notes')}
-                checked={v.waterfall.darkenBlackKeyNotes}
-                onChange={(checked) => updateProject((d) => { d.visual.waterfall.darkenBlackKeyNotes = checked; })}
-              />
-              {v.waterfall.darkenBlackKeyNotes && (
-                <SliderRow
-                  label={t('Black-key darkening')}
-                  value={Math.round(v.waterfall.blackKeyDarkenAmount * 100)}
-                  min={5}
-                  max={85}
-                  step={1}
-                  suffix="%"
-                  onChange={(val) =>
-                    updateProject((d) => {
-                      d.visual.waterfall.blackKeyDarkenAmount = val / 100;
-                    })
-                  }
-                />
-              )}
-              <SliderRow
-                label={t('Fall speed')}
-                value={v.waterfall.speedPxPerSecond}
-                min={120}
-                max={720}
-                step={10}
-                suffix=" px/s"
-                onChange={(val) =>
-                  updateProject((d) => {
-                    d.visual.waterfall.speedPxPerSecond = val;
-                  })
-                }
-              />
-              <SliderRow
-                label={t('Note gap')}
-                value={v.waterfall.noteGapPx}
-                min={0}
-                max={8}
-                step={0.5}
-                suffix=" px"
-                onChange={(val) =>
-                  updateProject((d) => {
-                    d.visual.waterfall.noteGapPx = val;
-                  })
-                }
-              />
-              <SliderRow
-                label={t('Corner radius')}
-                value={v.waterfall.noteCornerRadiusPx}
-                min={0}
-                max={12}
-                step={0.5}
-                suffix=" px"
-                onChange={(val) =>
-                  updateProject((d) => {
-                    d.visual.waterfall.noteCornerRadiusPx = val;
-                  })
-                }
-              />
-              <SliderRow
-                label={t('Note opacity')}
-                value={v.waterfall.noteOpacity}
-                min={0.2}
-                max={1}
-                step={0.02}
-                onChange={(val) =>
-                  updateProject((d) => {
-                    d.visual.waterfall.noteOpacity = val;
-                  })
-                }
-              />
-              <SliderRow
-                label={t('Emissive glow')}
-                value={v.waterfall.emissiveIntensity}
-                min={0}
-                max={2}
-                step={0.05}
-                onChange={(val) =>
-                  updateProject((d) => {
-                    d.visual.waterfall.emissiveIntensity = val;
-                  })
-                }
-              />
-              <details className="space-y-2.5">
-                <summary className="cursor-pointer text-xs text-[#A9BAD4]">{t('Advanced glow')}</summary>
-              <ToggleRow
-                label={t('Velocity-responsive glow')}
-                checked={v.waterfall.velocityResponsive}
-                onChange={(val) =>
-                  updateProject((d) => {
-                    d.visual.waterfall.velocityResponsive = val;
-                  })
-                }
-              />
-              {v.waterfall.velocityResponsive && (
-                <SliderRow
-                  label={t('Velocity response')}
-                  value={Math.round(v.waterfall.velocityResponseAmount * 100)}
-                  min={10}
-                  max={200}
-                  step={5}
-                  suffix="%"
-                  onChange={(val) =>
-                    updateProject((d) => {
-                      d.visual.waterfall.velocityResponseAmount = val / 100;
-                    })
-                  }
-                />
-              )}
-              <SliderRow
-                label={t('Held-note brightness')}
-                value={v.waterfall.heldNoteHighlightIntensity}
-                min={0}
-                max={2.5}
-                step={0.05}
-                onChange={(val) =>
-                  updateProject((d) => {
-                    d.visual.waterfall.heldNoteHighlightIntensity = val;
-                  })
-                }
-              />
-              <SliderRow
-                label={t('Release decay')}
-                value={v.waterfall.releaseDecaySeconds}
-                min={0.02}
-                max={0.6}
-                step={0.02}
-                suffix=" s"
-                onChange={(val) =>
-                  updateProject((d) => {
-                    d.visual.waterfall.releaseDecaySeconds = val;
-                  })
-                }
-              />
-              </details>
             </Section>
 
             <Section title={t('Keyboard appearance')} onReset={() => updateProject((d) => resetKeyboardAppearance(d.visual))}>
@@ -1972,6 +1972,15 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 }}
                 onChange={(style) => updateProject((d) => { d.visual.particles.style = style; })}
               />
+              {v.particles.style !== 'stardust' && (
+                <ChoiceRow
+                  label={t('Particle overlay')}
+                  value={v.particles.overlayStyle ?? 'off'}
+                  options={OVERLAY_STYLES}
+                  labels={{ off: 'Off', spark: 'Sparks', glint: 'Glints', mist: 'Mist', firefly: 'Fireflies' }}
+                  onChange={(style) => updateProject((d) => { d.visual.particles.overlayStyle = style; })}
+                />
+              )}
               {(v.particles.style === 'stardust' || v.particles.style === 'ribbon') && (
                 <>
                   <SliderRow
@@ -2047,7 +2056,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 value={v.particles.speed[1]}
                 min={40}
                 max={400}
-                step={10}
+                step={1}
                 suffix=" px/s"
                 onChange={(val) =>
                   updateProject((d) => {
@@ -2060,7 +2069,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 value={v.particles.gravity}
                 min={-240}
                 max={320}
-                step={10}
+                step={1}
                 onChange={(val) =>
                   updateProject((d) => {
                     d.visual.particles.gravity = val;
