@@ -85,6 +85,17 @@ fn filamentRay(x: f32, rise: f32, span: f32) -> vec3f {
 }
 
 // Scattered light is composited after the keys, not multiplied by their opacity.
+// Light spreads across nearby keys with depth. Sample in logical pixels so the
+// reflected fan has the same shape at preview and export resolutions.
+fn reflectedLight(x: f32, below: f32) -> vec3f {
+  if (below <= 0.0) { return vec3f(0.0); }
+  let depth = below / uHit.logicalScale;
+  let radius = (8.0 + 0.34 * depth) * uHit.logicalScale / (uHit.xRange.y - uHit.xRange.x);
+  let sides = (beamResponseAt(x - radius) + beamResponseAt(x + radius)) * 0.5;
+  let fade = smoothstep(0.0, 9.0, depth) * exp2(-depth / 34.0) * (1.0 - smoothstep(60.0, 96.0, depth));
+  return beamNoteTint(sides) * (beamActivity(sides) * fade * 1.05);
+}
+
 fn keyboardWash(below: f32, activity: f32, overhang: f32) -> vec2f {
   let depth = below / uHit.logicalScale;
   let reach = 15.0 + 17.0 * activity + 0.22 * uHit.motion.z / uHit.logicalScale;
@@ -94,7 +105,7 @@ fn keyboardWash(below: f32, activity: f32, overhang: f32) -> vec2f {
     let side = overhang / (6.0 * uHit.logicalScale + 0.27 * below + 0.12 * uHit.motion.z);
     falloff *= exp2(-side * side);
   }
-  return falloff * vec2f(0.36, 1.65 * activity); // carrier, note response
+  return falloff * vec2f(0.13, 0.92 * activity); // carrier, note response
 }
 
 // Neighbouring segments share the same moving endpoint. Interpolate linearly in
@@ -130,7 +141,7 @@ fn filamentLight(pos: vec2f, overhang: f32, cap: f32) -> vec3f {
   let core = (1.0 - smoothstep(max(0.0, w - 0.5), w + 0.65, d)) * cap;
   let response = beamResponseAt(x);
   let activity = beamActivity(response);
-  let rim = uHit.color.rgb;
+  let rim = beamTint(response);
   let hot = mix(rim, vec3f(max(rim.r, max(rim.g, rim.b))), 0.23);
   let noteTint = beamNoteTint(response);
   let strike = mix(noteTint, vec3f(max(noteTint.r, max(noteTint.g, noteTint.b))), 0.43);
@@ -148,20 +159,24 @@ fn filamentLight(pos: vec2f, overhang: f32, cap: f32) -> vec3f {
     let drift = sin(along * 0.023 - phase * 0.5);
     let broad = foldedEdge((along + 7.0 * drift) / 53.0, turns * 4.0, 63u);
     let fine = foldedEdge((along - 3.0 * drift + 11.0) / 16.5, turns * 8.0 + 0.37, 127u);
-    let lift = (6.4 * broad + 3.6 * fine - 1.0) * scale * (1.0 + 0.16 * activity);
+    let ripple = foldedEdge((along + 2.5 * drift) / 7.0, turns * 12.0, 63u);
+    let lift = (5.6 * broad + 3.8 * fine + 1.6 * ripple - 1.0) * scale * (1.0 + 0.46 * activity);
     let edgeDist = abs(axis - lift);
     let width = max(0.65, 0.58 * w + 0.50 * scale);
     let ridge = exp2(-edgeDist * edgeDist / (width * width));
     // The dimmer translucent span joins the two edges even when they separate.
     let spanDist = max(min(0.0, lift) - axis, axis - max(0.0, lift));
     let ribbon = 1.0 - smoothstep(0.0, max(0.75, scale), spanDist);
-    fold = 1.12 * ridge + 0.27 * ribbon;
+    let split = (axis + 0.54 * lift - ripple * scale) / width;
+    fold = ridge * (0.86 + 0.36 * fine) + 0.14 * ribbon
+      + exp2(-split * split) * (0.20 + 0.46 * activity);
   }
   let wash = keyboardWash(below, activity, overhang);
   // Keep the continuous ribbon independent of the local light from sounding notes.
-  let carrier = hot * (core * 1.05 + fold * cap) + rim * (0.66 * sheath + 0.31 * pool * topFade + wash.x);
-  return carrier + strike * (core * 4.2 * activity)
-    + noteTint * (2.1 * activity * pool * topFade + wash.y) + ray * topFade;
+  let carrier = hot * (core * 1.05 + fold * cap) + rim * (0.48 * sheath + 0.16 * pool * topFade + wash.x);
+  return carrier + strike * (core * 3.5 * activity)
+    + noteTint * (1.58 * activity * pool * topFade + wash.y) + ray * topFade
+    + reflectedLight(x, below) * cap;
 }
 
 @fragment
@@ -184,7 +199,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
   let activity = beamActivity(response);
   let motion = beamMotion(clamp(x, 0.0, 1.0));
   let tint = beamTint(response);
-  let hot = mix(tint, vec3f(1.0), 0.37 + 0.42 * activity);
+  let hot = mix(tint, vec3f(1.0), 0.22 + 0.26 * activity);
   let scale = uHit.logicalScale;
   let below = max(0.0, signedDistance);
   let width = (3.5 + 5.5 * activity) * scale + uHit.motion.z * motion * 0.46;
@@ -193,6 +208,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     * smoothstep(0.0, 3.0 * scale, in.pos.y - uHit.motion.w);
   let wash = keyboardWash(below, activity, overhang);
   let energy = hot * core * (0.64 + 0.14 * motion + 2.9 * activity)
-    + tint * (halo * (0.13 + 0.10 * motion + 1.0 * activity) + wash.x + wash.y);
+    + tint * (halo * (0.13 + 0.10 * motion + 1.0 * activity) + wash.x + wash.y)
+    + reflectedLight(x, below) * cap;
   return vec4f(energy * intensity, 1.0);
 }

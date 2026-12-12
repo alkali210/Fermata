@@ -53,11 +53,20 @@ export function applyLook(v: VisualPreset, look: Look) {
   };
 }
 
+// Fast strike, then a softer shoulder that connects the flash to the sustained glow.
+// Release attenuation is supplied by the note's timestamp-based decay.
+export function keyLightEnvelope(ageSeconds: number, release: number): number {
+  const age = Math.max(0, ageSeconds);
+  return release * (0.32 + 0.94 * Math.exp(-age * 22) + 0.52 * Math.exp(-age * 5.8));
+}
+
 // Reduce additive peaks only where several nearby pitches sound together.
-export function chordGain(active: readonly unknown[], pitch: number): number {
+export function chordGain(active: readonly unknown[], pitch: number, release?: Float32Array): number {
   let neighbors = 0;
   for (let p = pitch - 5; p <= pitch + 5; p++) {
-    if (p !== pitch && active[p]) neighbors++;
+    if (p === pitch) continue;
+    const strength = active[p] ? 1 : (release?.[p] ?? 0);
+    neighbors += strength * (Math.abs(p - pitch) <= 2 ? 1 : 0.62);
   }
-  return 1 / Math.sqrt(1 + Math.max(0, neighbors - 1) * 0.32);
+  return 1 / (1 + neighbors * 0.4);
 }

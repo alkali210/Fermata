@@ -152,10 +152,19 @@ fn vsMain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) ->
   let isMist = rand01(pSeed, 13u) < select(0.068, 0.024, isOnset);
   // Most grains form a coherent silk sheet across the key width; a smaller fraction scatters as dust.
   let isScatter = !isMist && (rand01(pSeed, 12u) > 0.72);
+  // Two fine branches peel away from a denser spine. Shared phase keeps
+  // neighbouring grains together while different notes open at different angles.
+  let phase = rand01(em.span.w ^ baseSeed, 17u) * 6.2831853;
+  let fork = rand01(pSeed, 14u);
+  let branch = select(select(-1.0, 1.0, fork > 0.5), 0.0, abs(fork - 0.5) < 0.26);
+  let turbulence = max(0.0, uDust.fluid.x);
+  let bend = min(turbulence, 1.5) * (0.31 + 0.16 * sin(phase + 6.0 * (spawnTime - em.geom.w)));
+  // Slow embers at the root outlast the leading burst without emitting after note-off.
+  let drift = select(1.0, mix(0.16, 0.84, rand01(pSeed, 15u)), isScatter);
   let rxUniform = rand01(pSeed, 2u) - 0.5;
   let rxTri = (rand01(pSeed, 3u) + rand01(pSeed, 4u)) * 0.5 - 0.5;
   let spawnOffsetX = select(
-    mix(rxUniform, rxTri, select(0.22, 0.10, isScatter)) * keyWidthLogical * 1.25,
+    mix(rxUniform, rxTri, select(0.22, 0.10, isScatter)) * keyWidthLogical * select(0.88, 1.42, isScatter),
     rxTri * keyWidthLogical * 1.65,
     isMist,
   );
@@ -171,14 +180,14 @@ fn vsMain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) ->
     isMist,
   );
   let launchSpeed = meanSpeed * speedJitter * (0.58 + 0.42 * velGain) * select(0.84, 1.18, isOnset);
-  let spreadAngle = (rand01(pSeed, 7u) - 0.5) * select(0.16, 0.42, isScatter || isOnset);
-  var vel = vec2f(sin(spreadAngle) * launchSpeed, -cos(spreadAngle) * launchSpeed);
+  let spreadAngle = branch * bend + (rand01(pSeed, 7u) - 0.5) * select(0.13, 1.6, isScatter);
+  var vel = vec2f(sin(spreadAngle), -cos(spreadAngle)) * launchSpeed * vec2f(sqrt(drift), drift);
 
   // Sustained buoyant rise keeps the silk plume climbing high up the stage even under damping.
-  let steadyRise = -meanSpeed * 0.62 * (0.65 + 0.35 * velGain);
-  let gravity = uDust.kinematics.z;
+  let steadyRise = -meanSpeed * 0.57 * (0.65 + 0.35 * velGain) * drift;
+  let gravity = uDust.kinematics.z * drift;
   let damping = max(0.0, uDust.kinematics.w);
-  let turbulenceSpeed = 235.0 * max(0.0, uDust.fluid.x) * select(select(1.0, 1.28, isScatter), 0.86, isMist);
+  let turbulenceSpeed = 222.0 * turbulence * sqrt(drift) * select(1.0, 0.75, isMist);
   let swirlScale = max(0.2, uDust.fluid.y);
 
   // Fixed-step advection in logical 1080p space guarantees C1 trajectories and preview/export parity.
@@ -194,7 +203,7 @@ fn vsMain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) ->
       break;
     }
     let simTime = spawnTime + tCur;
-    let curlRamp = smoothUnit(tCur / 0.16);
+    let curlRamp = smoothUnit(tCur / 0.23);
     let swirl = curlField(pos, simTime, swirlScale, baseSeed) * (turbulenceSpeed * curlRamp);
     vel = vel * stepDrag + vec2f(0.0, gravity) * fixedDt;
     flowVel = vel + vec2f(0.0, steadyRise) + swirl;
@@ -204,7 +213,7 @@ fn vsMain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) ->
 
   if (remDt > 0.0001) {
     let simTime = spawnTime + tCur;
-    let curlRamp = smoothUnit(tCur / 0.16);
+    let curlRamp = smoothUnit(tCur / 0.23);
     let swirl = curlField(pos, simTime, swirlScale, baseSeed) * (turbulenceSpeed * curlRamp);
     let remDrag = exp(-damping * remDt);
     vel = vel * remDrag + vec2f(0.0, gravity) * remDt;
@@ -220,7 +229,9 @@ fn vsMain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) ->
     mix(1.65, 2.35, (sizeRoll - 0.95) / 0.05),
     sizeRoll >= 0.95,
   );
-  let grainRadius = clamp(uDust.lifeSize.w * 0.29, 1.0, 4.2) * sizeTier * (0.76 + 0.24 * velGain);
+  let crystal = !isMist && sizeRoll >= 0.95;
+  let grainSize = mix(uDust.lifeSize.z, uDust.lifeSize.w, 0.56 + 0.44 * sizeRoll);
+  let grainRadius = clamp(grainSize * 0.32, 0.85, 4.2) * sizeTier * (0.76 + 0.24 * velGain);
   let mistRadius = mix(26.0, 64.0, smoothUnit(progress)) * mix(0.75, 1.35, sizeRoll) * (0.78 + 0.22 * velGain);
   let radiusLogical = select(grainRadius, mistRadius, isMist);
 
@@ -228,10 +239,16 @@ fn vsMain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) ->
   let fade = pow(max(0.0, 1.0 - progress), select(1.35, 1.42, isMist));
   let twinkleFreq = mix(5.0, 12.0, rand01(pSeed, 9u));
   let twinklePhase = rand01(pSeed, 10u) * 6.2831853;
-  let twinkle = select(0.78 + 0.22 * sin(age * twinkleFreq + twinklePhase), 1.0, isMist);
-  let sparkleBoost = select(1.0, 1.55, !isMist && sizeRoll >= 0.95);
-  let grainBaseAlpha = select(0.42, 0.52, isOnset) * (0.5 + 0.5 * velGain) * sparkleBoost * select(1.0, 0.65, isScatter);
-  let mistBaseAlpha = select(0.028, 0.012, isOnset) * (0.45 + 0.55 * velGain);
+  let pulse = 0.5 + 0.5 * sin(age * twinkleFreq + twinklePhase);
+  let glint = pulse * pulse * pulse;
+  let twinkle = select(0.53 + 0.47 * pulse, 1.0, isMist);
+  let sparkleBoost = select(1.0, 0.72 + 2.25 * glint * glint, crystal);
+  // Loud strikes already emit more grains. Compress the additional radiance
+  // near their common origin, leaving the dispersed highlights intact.
+  let crowded = smoothstep(0.56, 1.0, velGain) * (1.0 - smoothstep(0.10, 0.6, age));
+  let grainBaseAlpha = select(0.46, 0.42, isOnset) * (0.5 + 0.5 * velGain)
+    * sparkleBoost * select(1.0, 0.84, isScatter) * (1.0 - 0.55 * crowded);
+  let mistBaseAlpha = select(0.022, 0.009, isOnset) * (0.45 + 0.55 * velGain);
   let alpha = attack * fade * twinkle * select(grainBaseAlpha, mistBaseAlpha, isMist);
   if (alpha < 0.001) {
     return out;
@@ -241,7 +258,7 @@ fn vsMain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) ->
   let dir = select(vec2f(0.0, -1.0), flowVel / max(flowSpeed, 0.0001), flowSpeed > 0.001);
   let ortho = vec2f(-dir.y, dir.x);
   let stretch = select(
-    clamp(1.0 + flowSpeed * 0.0035, 1.0, 2.2),
+    clamp(1.0 + flowSpeed * select(0.0018, 0.0005, crystal), 1.0, 1.95),
     clamp(1.0 + flowSpeed * 0.0015, 1.0, 1.48),
     isMist,
   );
@@ -256,6 +273,8 @@ fn vsMain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) ->
   // Subtle per-grain tint variation plus hot onset core.
   let tintShift = (rand01(pSeed, 11u) - 0.5) * 0.14;
   let grainTint = max(vec3f(0.0), em.color.rgb * (1.0 + tintShift));
+  let peak = max(grainTint.r, max(grainTint.g, grainTint.b));
+  let chroma = max(vec3f(0.0), grainTint + (grainTint - vec3f(peak)) * 0.34);
   let heat = (1.0 - smoothUnit(progress / 0.52)) * select(0.55, 0.95, isOnset) + select(0.0, 0.4, !isMist && sizeRoll >= 0.95);
 
   out.pos = vec4f(
@@ -265,7 +284,7 @@ fn vsMain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) ->
     1.0,
   );
   out.localUv = c;
-  out.colorAlpha = vec4f(grainTint, alpha);
+  out.colorAlpha = vec4f(chroma, alpha);
   out.heat = heat;
   out.isMist = select(0.0, 1.0, isMist);
   return out;
@@ -300,7 +319,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
   let halo = exp(-r2 * 2.3);
   let shape = (core * 0.62 + halo * 0.38) * edge;
 
-  let color = mix(tint, vec3f(1.0), core * clamp(0.32 + 0.42 * in.heat, 0.0, 0.85));
+  let color = mix(tint, vec3f(1.0), core * clamp(0.14 + 0.38 * in.heat, 0.0, 0.74));
   let gain = 1.75 + 1.45 * core + 0.55 * in.heat;
   return vec4f(color * gain, in.colorAlpha.a * shape * bottomFade);
 }

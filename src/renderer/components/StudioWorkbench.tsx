@@ -165,6 +165,7 @@ export function StudioWorkbench({
         // Seek into active note range so StageCanvas draws active frames across new GPU styles
         store.updateProject((d) => {
           d.visual.particles.style = 'stardust';
+          d.visual.waterfall.hitLine.beamStyle = 'filament';
           d.visual.waterfall.noteStyle = 'glass-capsule';
           d.visual.waterfall.stageColor.mode = 'stage-gradient';
         }, false);
@@ -172,6 +173,7 @@ export function StudioWorkbench({
         await new Promise((r) => setTimeout(r, 150));
         store.updateProject((d) => {
           d.visual.particles.style = 'ribbon';
+          d.visual.waterfall.hitLine.beamStyle = 'steady';
           d.visual.waterfall.noteStyle = 'crystal';
           d.visual.waterfall.stageColor.preset = 'sapphire-ruby';
           d.visual.waterfall.stageColor.angleDegrees = 35;
@@ -194,6 +196,13 @@ export function StudioWorkbench({
         // Cover the first strike in both exports, accounting for their different lead-ins.
         const exportStrike = async (aspect: '16:9' | '9:16', file: string) => {
           store.setAspectRatioPreset(aspect, '1080p');
+          if (aspect === '9:16') {
+            store.updateProject(({ visual }) => {
+              visual.waterfall.hitLine.beamStyle = 'filament';
+              visual.particles.style = 'stardust';
+              visual.particles.overlayStyle = 'off';
+            }, false);
+          }
           const { project, timeline } = useProjectStore.getState();
           const { leadInMicros } = resolveCompositionTiming(project, timeline);
           const start = Math.max(0, leadInMicros - 250_000);

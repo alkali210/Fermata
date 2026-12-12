@@ -251,10 +251,15 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
       return vec4f(energy * (edge * in.params.y), 1.0);
     }
 
-    let bloomShape = exp(-p.x * p.x * 3.5 - abs(p.y) * 5.0);
-    let hot = (1.0 - smoothstep(0.0, 0.67, progress)) * needle;
-    let energy = colored * (bloomShape * 1.35 + needle * 0.64)
-      + mix(colored, vec3f(1.0), 0.48) * hot * 2.75;
+    // Soft contact: the glint spreads along the rail as its vertical spike recedes.
+    let flash = 1.0 - smoothstep(0.0, 1.0, progress);
+    let reach = 0.58 + 0.36 * (1.0 - flash);
+    let streak = exp2(-dx * 2.5 / reach - abs(p.y) * 14.0);
+    let spike = exp2(-dx * 33.0 - abs(p.y) * 4.2);
+    let shoulder = exp2(-dx * dx * 11.0 - abs(p.y) * 7.0);
+    let hot = mix(colored, vec3f(1.0), 0.42);
+    let energy = colored * (shoulder * 0.42 + streak * 1.95)
+      + hot * (spike * (0.74 + 2.6 * flash) + needle * flash);
     return vec4f(energy * (edge * in.params.y), 1.0);
   }
 
@@ -596,7 +601,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     if (fillAlpha < 0.002) {
       discard;
     }
-    let hitWash = exp(-vT * 3.0) * press;
+    let hitWash = exp(-vT * 4.0) * press;
     let bodyBase = mix(in.colorTop.rgb, in.colorBottom.rgb, vT * 0.9);
     let centerShine = (1.0 - pow(abs(uT - 0.5) * 2.0, 1.6)) * 0.05;
     let sideEdge = smoothstep(0.0, 0.08, uT) * smoothstep(1.0, 0.92, uT);
@@ -614,7 +619,8 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     let reflection = emissive / (1.0 + 0.42 * max(0.0, emissive - 0.55));
     let activeRgb = in.colorTop.rgb;
     rgb = mix(rgb, activeRgb * (1.0 + reflection * 0.55), hitWash * 0.85);
-    rgb += activeRgb * reflection * exp(-vT * 4.5) * 0.65;
+    let stripe = exp2(-22.0 * (uT - 0.5) * (uT - 0.5));
+    rgb += activeRgb * reflection * (0.42 + 0.78 * stripe) * exp2(-vT * 6.5);
 
     return vec4f(rgb, fillAlpha * in.colorTop.a);
   }
@@ -637,9 +643,11 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
 
     let reflection = emissive / (1.0 + 0.42 * max(0.0, emissive - 0.55));
     let glowColor = in.colorTop.rgb;
-    let activeBoost = press * (0.45 + 0.55 * plateau) * (1.0 + emissive * 0.65);
-    rgb = mix(rgb, glowColor * (1.0 + reflection * 0.65), clamp(activeBoost, 0.0, 0.96));
-    rgb += glowColor * press * smoothstep(0.82, 0.98, vT) * 0.45;
+    let activeBoost = press * (0.18 + 0.52 * plateau) * exp2(-vT * 2.8);
+    rgb = mix(rgb * (1.0 - 0.42 * press), glowColor, activeBoost);
+    let bevel = 1.0 - plateauX;
+    rgb += glowColor * reflection * (0.24 + 0.74 * bevel) * exp2(-vT * 5.8);
+    rgb += glowColor * press * smoothstep(0.82, 0.98, vT) * 0.16;
 
     let finalRgb = mix(glowColor * (0.4 + emissive * 0.6), rgb, fillAlpha);
     return vec4f(finalRgb, alpha);

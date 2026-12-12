@@ -1,4 +1,4 @@
-import { chordGain } from '@core/model/looks';
+import { chordGain, keyLightEnvelope } from '@core/model/looks';
 import type { PerformanceNoteEvent, TimelineIR } from '@core/model/timeline';
 import { getNotesInWindow, getPedalStateAt } from '@core/model/timeline';
 import { getNoteGradientColors, resolveTrackNoteGradient, type VisualPreset } from '@core/model/project';
@@ -275,6 +275,7 @@ export class WebGpuOffscreenRenderer {
   private readonly activeNoteByPitch = new Array<PerformanceNoteEvent | undefined>(128);
   private readonly releasedNoteByPitch = new Array<PerformanceNoteEvent | undefined>(128);
   private readonly strikeNoteByPitch = new Array<PerformanceNoteEvent | undefined>(128);
+  private readonly keyLight = new Float32Array(128);
   private readonly releaseGlowByPitch = new Float32Array(128);
 
   constructor(
@@ -1278,7 +1279,18 @@ export class WebGpuOffscreenRenderer {
       }
     }
 
-    const lightGain = (pitch: number) => chordGain(activeNoteByPitch, pitch);
+    // Use one response for the rail, soft contact, band and reflected key light.
+    // Rebuild it on every seek, including when an older strike is still decaying.
+    const keyLight = this.keyLight;
+    keyLight.fill(0);
+    for (const { midiPitch: pitch } of this.cachedKeys) {
+      const note = activeNoteByPitch[pitch] ?? releasedNoteByPitch[pitch];
+      if (!note) continue;
+      const release = activeNoteByPitch[pitch] ? 1 : releaseGlowByPitch[pitch]!;
+      const env = keyLightEnvelope((perfMicros - note.startMicros) / 1e6, release);
+      const strength = env * computeNoteVelocityScale(note.velocity, velocityResponsive, velocityResponseAmount);
+      keyLight[pitch] = chordGain(activeNoteByPitch, pitch, releaseGlowByPitch) * strength / (1 + 0.55 * Math.max(0, strength - 1));
+    }
     // Reserve a body and shadow per key, rail and pedal, plus at most one contact and band per pitch.
     const fixedRectBudget =
       (drawKeys ? 2 * this.cachedKeys.length + 2 : 0) +
@@ -1431,7 +1443,7 @@ export class WebGpuOffscreenRenderer {
         const activeNote = activeNoteByPitch[k.midiPitch];
         const litNote = activeNote ?? releasedNoteByPitch[k.midiPitch];
         const glow = releaseGlowByPitch[k.midiPitch] ?? 0;
-        const press = activeNote ? 1 : glow * 0.72;
+        const press = activeNote ? 1 : glow;
         const pressOffsetY = press * 2.0 * uiScale;
         const kh = kbdH - pressOffsetY;
 
@@ -1458,7 +1470,7 @@ export class WebGpuOffscreenRenderer {
             botC[2] * (1 - press * 0.48) + hitCol[2] * press * 0.48,
             1,
           ];
-          emissive += press * visual.waterfall.keyboard.activeKeyIntensity * lightGain(k.midiPitch) * 0.95;
+          emissive += keyLight[k.midiPitch]! * visual.waterfall.keyboard.activeKeyIntensity * 0.95;
         }
 
         this.writeRectInstance(
@@ -1487,7 +1499,7 @@ export class WebGpuOffscreenRenderer {
         const activeNote = activeNoteByPitch[k.midiPitch];
         const litNote = activeNote ?? releasedNoteByPitch[k.midiPitch];
         const glow = releaseGlowByPitch[k.midiPitch] ?? 0;
-        const press = activeNote ? 1 : glow * 0.72;
+        const press = activeNote ? 1 : glow;
         const pressOffsetY = press * 1.5 * uiScale;
         const kh = kbdH * 0.62;
 
@@ -1503,8 +1515,14 @@ export class WebGpuOffscreenRenderer {
             topC[2] * (1 - press) + hitCol[2] * press,
             1,
           ];
-          botC = topC;
-          emissive += press * visual.waterfall.keyboard.activeKeyIntensity * lightGain(k.midiPitch);
+          // Let the ebony show through at the front edge, even on a very bright strike.
+          botC = [
+            blackBase[0] * (1 - press) + hitCol[0] * press * 0.28,
+            blackBase[1] * (1 - press) + hitCol[1] * press * 0.28,
+            blackBase[2] * (1 - press) + hitCol[2] * press * 0.28,
+            1,
+          ];
+          emissive += keyLight[k.midiPitch]! * visual.waterfall.keyboard.activeKeyIntensity;
         }
 
         this.writeRectInstance(
@@ -1545,7 +1563,6 @@ export class WebGpuOffscreenRenderer {
         const pitch = key.midiPitch;
         const heldNote = activeNoteByPitch[pitch];
         const glow = releaseGlowByPitch[pitch] ?? 0;
-        const heldGain = heldNote ? 1 : glow * 0.72;
         const sustainedNote = heldNote ?? (glow > 0.02 ? releasedNoteByPitch[pitch] : undefined);
         const contactNote = strikeDurationMicros ? strikeNoteByPitch[pitch] : sustainedNote;
         if (!contactNote && !sustainedNote) continue;
@@ -1559,13 +1576,14 @@ export class WebGpuOffscreenRenderer {
             ? (perfMicros - contactNote.startMicros) / strikeDurationMicros
             : Math.min(1, ageSec * 7.5);
           const gain = strikeDurationMicros
-            ? Math.pow(1 - progress, shockwave ? 1.15 : 1.55)
-            : heldGain * (0.26 + 0.9 * Math.exp(-ageSec * 17));
-          const intensity = gain * computeNoteVelocityScale(contactNote.velocity, velocityResponsive, velocityResponseAmount) * hitLine.contactIntensity * lightGain(pitch);
+            ? Math.pow(1 - progress, shockwave ? 1.15 : 1.55) * chordGain(activeNoteByPitch, pitch, releaseGlowByPitch) *
+              computeNoteVelocityScale(contactNote.velocity, velocityResponsive, velocityResponseAmount)
+            : keyLight[pitch]! * 0.72;
+          const intensity = gain * hitLine.contactIntensity;
           const flareW = current ? Math.max(170 * uiScale, w * 6.5) : shockwave ? Math.max(190 * uiScale, w * 6.4)
-            : strikeDurationMicros ? Math.max(155 * uiScale, w * 5.6) : Math.max(62 * uiScale, w * 2.7);
+            : strikeDurationMicros ? Math.max(155 * uiScale, w * 5.6) : Math.max(186 * uiScale, w * 6.8);
           const flareH = current ? 25 * uiScale : shockwave ? Math.max(96 * uiScale, w * 2.6)
-            : strikeDurationMicros ? Math.max(48 * uiScale, w * 1.8) : Math.max(45 * uiScale, w * 1.5);
+            : strikeDurationMicros ? Math.max(48 * uiScale, w * 1.8) : Math.max(84 * uiScale, w * 2.8);
           const phase = current ? (ageSec * 12.5 + pitch * 0.73) % (2 * Math.PI) : 0;
           this.writeRectInstance(
             rectCount++, cx - flareW * 0.5, contactCenterY - flareH * 0.5, flareW, flareH,
@@ -1578,8 +1596,7 @@ export class WebGpuOffscreenRenderer {
           const playedSec = (Math.min(perfMicros, sustainedNote.endMicros) - sustainedNote.startMicros) / 1_000_000;
           const rise = 1 - 0.75 * Math.exp(-playedSec * 13);
           const bandH = maxBandH * rise * (heldNote ? 1 : 0.7 + glow * 0.3);
-          const intensity = heldGain * computeNoteVelocityScale(sustainedNote.velocity, velocityResponsive, velocityResponseAmount) *
-            hitLine.bandIntensity * lightGain(pitch);
+          const intensity = 1.12 * Math.pow(keyLight[pitch]!, 0.72) * hitLine.bandIntensity;
           const bandW = bandKind === BAND_STYLE_KIND.streamline ? Math.max(72 * uiScale, w * 3.6)
             : bandKind === BAND_STYLE_KIND.aurora ? Math.max(48 * uiScale, w * 2.85)
               : Math.max(26 * uiScale, w * 2.25);
@@ -1937,15 +1954,13 @@ export class WebGpuOffscreenRenderer {
         const note = held ?? releasedNoteByPitch[pitch];
         if (!note) continue;
 
-        const ageSec = (perfMicros - note.startMicros) / 1_000_000;
-        const envelope = held ? 0.38 + 1.36 * Math.exp(-ageSec * 12) : releaseGlowByPitch[pitch]! * 0.38;
-        const gain = envelope * computeNoteVelocityScale(note.velocity, velocityResponsive, velocityResponseAmount);
+        const gain = keyLight[pitch]!;
         const keyCenterXNorm = key.xNorm + key.wNorm * 0.5;
         const color = resolveRailColor(note.trackId, keyCenterXNorm);
         const center = keyCenterXNorm * lastSample;
         // Keep adjacent filament strikes distinct, even on the black keys of a chord.
         const sigma = filament ? Math.max(1, key.wNorm * 0.58 * lastSample)
-          : Math.max(43 * uiScale / kbdW, key.wNorm * 1.55) * lastSample;
+          : Math.max(18 * uiScale / kbdW, key.wNorm * 0.92) * lastSample;
         const from = Math.max(0, Math.ceil(center - sigma * 3));
         const to = Math.min(lastSample, Math.floor(center + sigma * 3));
         for (let sample = from; sample <= to; sample++) {

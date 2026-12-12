@@ -590,11 +590,15 @@ export function evaluateDeterministicParticlesAt(
         ? (styleRoll < 0.38 ? 0 : styleRoll < 0.7 ? 1 : styleRoll < 0.85 ? 2 : 3)
         : selectedStyle;
       const profile = PROFILES[style]!;
-      const angle = rng.nextRange(-Math.PI * (0.5 + profile.spread), -Math.PI * (0.5 - profile.spread));
+      // In the mixed effect the initial sparks fan out, then the held stream
+      // narrows to slower grains. Keep the same RNG draws at every timestamp.
+      const stream = selectedStyle < 0 && held;
+      const spread = profile.spread * (stream ? 0.52 : 1);
+      const angle = rng.nextRange(-Math.PI * (0.5 + spread), -Math.PI * (0.5 - spread));
       const speedMul = rng.nextRange(...profile.speed);
-      const speed = rng.nextRange(...config.speed) * speedMul * impact;
+      const speed = rng.nextRange(...config.speed) * speedMul * impact * (stream ? 0.64 : 1);
       const maxLife = rng.nextRange(...config.lifeSeconds) * profile.life;
-      const size = rng.nextRange(...config.size) * (0.46 + impact * 0.54) * profile.size;
+      const size = rng.nextRange(...config.size) * (0.46 + impact * 0.54) * profile.size * (stream && style !== 3 ? 0.72 : 1);
       const swayAmp = speed * rng.nextRange(...profile.sway);
       const swayFreq = rng.nextRange(...profile.frequency);
       const swayPhase = rng.nextRange(0, Math.PI * 2);
@@ -653,7 +657,8 @@ export function evaluateDeterministicParticlesAt(
       const attack = smoothUnit(age / Math.min(maxLife * 0.35, profile.attack));
       let twinkle = 1;
       if (style === 1 || style === 2) {
-        twinkle = 0.66 + 0.34 * Math.sin(age * twinkleFreq + swayPhase);
+        const pulse = 0.5 + 0.5 * Math.sin(age * twinkleFreq + swayPhase);
+        twinkle = style === 2 ? 0.28 + 1.35 * pulse ** 4 : 0.32 + 0.68 * pulse;
       } else if (style === 6) {
         twinkle = (1 - progress) * (0.83 + 0.17 * Math.sin(age * twinkleFreq * 2 + swayPhase));
       } else if (style === 7) {
