@@ -201,6 +201,7 @@ function cloneVisualPresetForEdit(visual: VisualPreset): VisualPreset {
     layout: {
       ...visual.layout,
       score: { ...visual.layout.score },
+      media: { ...visual.layout.media },
       waterfall: { ...visual.layout.waterfall },
       keyboard: { ...visual.layout.keyboard },
     },

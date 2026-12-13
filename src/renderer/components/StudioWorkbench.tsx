@@ -185,6 +185,11 @@ export function StudioWorkbench({
         await new Promise((r) => setTimeout(r, 150));
         store.updateProject((d) => {
           d.visual.layout.gapPx = 16;
+          Object.assign(d.visual.layout.score, { widthRatio: 0.55, offsetXRatio: 0.02 });
+          Object.assign(d.visual.layout.media, { widthRatio: 0.43, offsetXRatio: 0.57, heightRatio: 0.78 });
+          d.visual.layout.media.fadeEdge = 'left';
+          d.visual.layout.waterfall.measureLines = true;
+          d.visual.layout.waterfall.keyGroupLines = true;
           d.visual.background = {
             kind: 'scene', sceneId: 'aurora-v1', sourcePath: '', fit: 'cover',
             opacity: 1, blurPx: 0, colorHex: '#000000',
@@ -269,6 +274,7 @@ export function StudioWorkbench({
       />
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <StageCanvas
+          editScore={activeTab === 'score'}
           onGpuReady={(ctx) => {
             ctx.device.addEventListener('uncapturederror', (event) => {
               gpuUncapturedErrorsRef.current.push(event.error.message);

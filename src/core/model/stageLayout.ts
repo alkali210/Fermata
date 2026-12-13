@@ -22,6 +22,8 @@ export function resolveStageLayout(layout: LayoutConfig, width: number, height: 
   ));
   const keyboardLeft = Math.max(0, (paddingPx + offsetXPx) * uiScale);
   const keyboardTop = Math.max(0, h - (paddingPx + offsetYPx) * uiScale - keyboardHeight);
+  const scoreLeft = pad + layout.score.offsetXRatio * innerW;
+  const scoreWidth = innerW * layout.score.widthRatio;
   const scoreTop = pad + layout.score.offsetYRatio * innerH;
   const scoreHeight = layout.score.visible ? innerH * layout.score.heightRatio : 0;
   const showScore = scoreHeight > 12 * uiScale;
@@ -36,8 +38,24 @@ export function resolveStageLayout(layout: LayoutConfig, width: number, height: 
     uiScale, pad, innerW, innerH,
     keyboardLeft, keyboardTop, keyboardWidth, keyboardHeight,
     minOffsetPx, maxOffsetXPx, maxOffsetYPx, offsetXPx, offsetYPx,
-    scoreTop, scoreHeight, showScore, waterfallTop,
+    scoreLeft, scoreWidth, scoreTop, scoreHeight, showScore, waterfallTop,
   };
+}
+
+// Place the cover inside the padded stage, up to the keyboard rail.
+export function squareCoverPlacement(layout: LayoutConfig, width: number, height: number) {
+  const { pad, innerW, innerH, keyboardTop } = resolveStageLayout(layout, width, height);
+  const side = Math.min(innerW * 0.6, innerH, keyboardTop - pad);
+  if (side < Math.max(width, height) * 0.05) return null;
+  const media = {
+    widthRatio: side / width, heightRatio: side / height,
+    offsetXRatio: (width - pad - side) / width, offsetYRatio: pad / height,
+  };
+  const score = {
+    visible: true, widthRatio: 1 - side / innerW, heightRatio: side / innerH,
+    offsetXRatio: 0, offsetYRatio: 0,
+  };
+  return { media, score };
 }
 
 export function clampKeyboardOffsets(layout: LayoutConfig, width: number, height: number): void {

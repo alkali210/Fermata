@@ -1,7 +1,8 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { AlertTriangle, FileMusic, ImagePlus, Sparkles, X } from 'lucide-react';
 import { resolveProjectTimeline } from '@core/model/project';
 import { createParticleSystemState, type ParticleSystemState } from '@core/model/visualState';
+import { resolveStageLayout } from '@core/model/stageLayout';
 import { resolveCompositionTiming } from '@core/model/timing';
 import type { TimelineIR } from '@core/model/timeline';
 import { asCompositionMicros, asPerformanceMicros } from '@core/time/clock';
@@ -94,12 +95,29 @@ function ImportingNotice() {
   );
 }
 
+type ScoreBounds = NonNullable<ReturnType<WebGpuOffscreenRenderer['renderFrame']>>;
+type CanvasPointer = PointerEvent<HTMLCanvasElement>;
+
+function hitScore(event: CanvasPointer, bounds: ScoreBounds | null) {
+  if (!bounds) return false;
+  const rect = event.currentTarget.getBoundingClientRect();
+  const x = (event.clientX - rect.left) / rect.width;
+  const y = (event.clientY - rect.top) / rect.height;
+  return x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom;
+}
+
 export interface StageCanvasProps {
+  editScore?: boolean;
   onGpuReady?: (ctx: WebGpuDeviceContext) => void;
 }
 
-export function StageCanvas({ onGpuReady }: StageCanvasProps) {
+export function StageCanvas({ onGpuReady, editScore = false }: StageCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const scoreBounds = useRef<ScoreBounds | null>(null);
+  const scoreDrag = useRef<{
+    pointerId: number; editId: number; x: number; y: number;
+    offsetX: number; offsetY: number; bounds: ScoreBounds;
+  } | null>(null);
   const rendererRef = useRef<WebGpuOffscreenRenderer | null>(null);
   const gpuCtxRef = useRef<WebGpuDeviceContext | null>(null);
   const particleStateRef = useRef<ParticleSystemState>(createParticleSystemState(1));
@@ -157,6 +175,66 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
   const isPortrait = project.export.height > project.export.width;
   const previewW = isPortrait ? 1080 : 1920;
   const previewH = isPortrait ? 1920 : 1080;
+
+  const canMoveScore = editScore && !!timeline && project.visual.layout.score.visible && !isLoadingScore;
+  const finishScoreDrag = (event?: CanvasPointer) => {
+    const drag = scoreDrag.current;
+    if (event && event.pointerId !== drag?.pointerId) return;
+    scoreDrag.current = null;
+    const canvas = canvasRef.current;
+    if (canvas) canvas.style.cursor = '';
+    if (!drag) return;
+    if (canvas?.hasPointerCapture(drag.pointerId)) canvas.releasePointerCapture(drag.pointerId);
+    useProjectStore.getState().endContinuousEdit(drag.editId);
+  };
+
+  useEffect(() => {
+    const stop = () => finishScoreDrag();
+    window.addEventListener('blur', stop);
+    return () => {
+      window.removeEventListener('blur', stop);
+      stop();
+    };
+  }, [canMoveScore, isPortrait, timeline]);
+
+  const startScoreDrag = (event: CanvasPointer) => {
+    const bounds = scoreBounds.current;
+    if (!canMoveScore || !event.isPrimary || event.button !== 0 || scoreDrag.current ||
+        !bounds || !hitScore(event, bounds)) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    event.currentTarget.style.cursor = 'grabbing';
+    const score = project.visual.layout.score;
+    scoreDrag.current = {
+      pointerId: event.pointerId, editId: useProjectStore.getState().beginContinuousEdit(),
+      x: event.clientX, y: event.clientY, offsetX: score.offsetXRatio, offsetY: score.offsetYRatio, bounds,
+    };
+  };
+
+  const moveScore = (event: CanvasPointer) => {
+    if (!canMoveScore) return;
+    const drag = scoreDrag.current;
+    if (!drag) {
+      event.currentTarget.style.cursor = hitScore(event, scoreBounds.current) ? 'grab' : '';
+      return;
+    }
+    if (event.pointerId !== drag.pointerId) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const layout = project.visual.layout;
+    const stage = resolveStageLayout(layout, previewW, previewH);
+    // Keep a handle inside the canvas even if the captured pointer leaves the stage.
+    const { left, right, top, bottom } = drag.bounds;
+    const dx = Math.max(Math.min(0, 12 - right * rect.width),
+      Math.min(Math.max(0, (1 - left) * rect.width - 12), event.clientX - drag.x));
+    const dy = Math.max(Math.min(0, 12 - bottom * rect.height),
+      Math.min(Math.max(0, (1 - top) * rect.height - 12), event.clientY - drag.y));
+    const offsetXRatio = Math.max(-1, Math.min(1, drag.offsetX + dx / rect.width * previewW / stage.innerW));
+    const offsetYRatio = Math.max(-1, Math.min(1, drag.offsetY + dy / rect.height * previewH / stage.innerH));
+    if (offsetXRatio === layout.score.offsetXRatio && offsetYRatio === layout.score.offsetYRatio) return;
+    useProjectStore.getState().updateProject((d) => {
+      Object.assign(d.visual.layout.score, { offsetXRatio, offsetYRatio });
+    });
+  };
 
   // Initialize WebGPU live preview renderer once canvas mounts
   useEffect(() => {
@@ -442,7 +520,7 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
     }
 
     const visual = project.visual;
-    renderer.renderFrame({
+    scoreBounds.current = renderer.renderFrame({
       timeline: effectiveTimeline,
       compositionMicros: compMicros,
       leadInMicros: timing.leadInMicros,
@@ -550,7 +628,10 @@ export function StageCanvas({ onGpuReady }: StageCanvasProps) {
             : 'w-[min(100cqw,1160px,100cqh*16/9)] aspect-video'
         }`}
       >
-        <canvas ref={canvasRef} className="h-full w-full block" />
+        <canvas ref={canvasRef} className="h-full w-full block"
+          onPointerDown={startScoreDrag} onPointerMove={moveScore}
+          onPointerUp={finishScoreDrag} onPointerCancel={finishScoreDrag}
+          onLostPointerCapture={finishScoreDrag} />
         {isPortrait && guides && (
           <div aria-hidden="true" className="pointer-events-none absolute inset-x-[5%] inset-y-[10%] border border-dashed border-white/70 shadow-[0_0_0_100vmax_#0002]" />
         )}

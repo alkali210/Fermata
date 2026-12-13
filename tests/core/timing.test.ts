@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createDefaultProjectDocument } from '@core/model/project';
-import { clampKeyboardOffsets, resolveStageLayout } from '@core/model/stageLayout';
-import { createTimelineIR } from '@core/model/timeline';
+import { clampKeyboardOffsets, resolveStageLayout, squareCoverPlacement } from '@core/model/stageLayout';
+import { createTimelineIR, measureBoundariesInWindow } from '@core/model/timeline';
 import {
   compositionToTimelineMicros,
   computeWaterfallFallSeconds,
@@ -11,6 +11,38 @@ import { asPerformanceMicros } from '@core/time/clock';
 import { createRational } from '@core/time/rational';
 
 describe('Composition timing, auto lead-in, and outro tail', () => {
+  it('fits a square next to the score and above the moved keyboard at both resolutions', () => {
+    const { layout } = createDefaultProjectDocument().visual;
+    layout.paddingPx = 20;
+    layout.keyboard.offsetYPx = 80;
+    const placement = squareCoverPlacement(layout, 1920, 1080)!;
+    Object.assign(layout.score, placement.score);
+    const { media } = placement;
+    for (const [w, h] of [[1920, 1080], [3840, 2160]] as const) {
+      const stage = resolveStageLayout(layout, w, h);
+      expect(stage.scoreLeft + stage.scoreWidth).toBeCloseTo(media.offsetXRatio * w);
+      expect(stage.scoreHeight).toBeCloseTo(media.heightRatio * h);
+      expect(stage.scoreTop + stage.scoreHeight).toBeCloseTo(stage.keyboardTop);
+      expect(media.widthRatio * w).toBeCloseTo(media.heightRatio * h);
+      expect((media.offsetXRatio + media.widthRatio) * w).toBeCloseTo(w - stage.pad);
+      expect(stage.waterfallTop).toBe(stage.pad);
+    }
+    layout.keyboard.offsetYPx = 1080;
+    expect(squareCoverPlacement(layout, 1920, 1080)).toBeNull();
+  });
+
+  it('scrolls measure boundaries in playback order including repeats and the final bar', () => {
+    const times = [0, 300000, 1800000, 2100000];
+    const measures = times.slice(1).map((end, i) => ({
+      occurrenceIndex: i, measureStart: i % 2, measureEnd: i % 2,
+      startMicros: asPerformanceMicros(times[i]!), endMicros: asPerformanceMicros(end),
+    }));
+    expect([...measureBoundariesInWindow(measures, -500000, 0)]).toEqual([0]);
+    expect([...measureBoundariesInWindow(measures, 1, 1800000)]).toEqual([300000, 1800000]);
+    expect([...measureBoundariesInWindow(measures, 1900000, 2200000)]).toEqual([2100000]);
+    expect([...measureBoundariesInWindow([], 0, 2100000)]).toEqual([]);
+  });
+
   it('computes resolution-independent fall duration from top edge to hit line', () => {
     const doc = createDefaultProjectDocument('Timing Test');
     const sec1080 = computeWaterfallFallSeconds(doc.visual, 1920, 1080);

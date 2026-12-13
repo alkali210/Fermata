@@ -26,6 +26,7 @@ import {
   HIT_LINE_BEAM_STYLES,
   LIGHT_BAND_STYLES,
   MAX_SCORE_SYSTEMS_PER_PAGE,
+  MEDIA_FADE_EDGES,
   MIN_SCORE_SYSTEMS_PER_PAGE,
   recommendVideoBitrate,
   resolveTrackNoteGradient,
@@ -43,7 +44,7 @@ import {
 } from '@core/model/project';
 import { applyLook, LOOKS, resetKeyboardAppearance, resetNoteAppearance, type Look } from '@core/model/looks';
 import { resolveStageGradientStops } from '@core/model/stageColor';
-import { clampKeyboardOffsets, resolveStageLayout } from '@core/model/stageLayout';
+import { clampKeyboardOffsets, resolveStageLayout, squareCoverPlacement } from '@core/model/stageLayout';
 import { resolveCompositionTiming } from '@core/model/timing';
 import { getVoiceTrackLayout } from '@core/model/timeline';
 import { OVERLAY_STYLES, PARTICLE_STYLES, usesStardustEmitters } from '@core/model/visualState';
@@ -315,6 +316,33 @@ function NumberStepperRow({
   );
 }
 
+function PlacementRows({ zone }: { zone: 'score' | 'media' }) {
+  const rect = useProjectStore((s) => s.project.visual.layout[zone]);
+  const updateProject = useProjectStore((s) => s.updateProject);
+  const fullHeight = zone === 'score' && rect.heightRatio < 1 ? (
+    <button type="button" title={t('Fill stage height with score')}
+      className="rounded border border-[#2B3346] bg-[#181C27] px-1.5 py-0.5 text-[10px] text-[#C8D0E0] transition hover:bg-[#222838]"
+      onClick={() => updateProject((d) => {
+        d.visual.layout.score.heightRatio = 1;
+        d.visual.layout.score.offsetYRatio = 0;
+      })}>
+      {t('Full')}
+    </button>
+  ) : undefined;
+  const row = (field: keyof typeof rect, label: string, min: number, action?: ReactNode) => (
+    <SliderRow label={label} value={rect[field] * 100} min={min} max={100} step={0.1} suffix="%" action={action}
+      onChange={(val) => updateProject((d) => { d.visual.layout[zone][field] = val / 100; })} />
+  );
+  return (
+    <>
+      {row('widthRatio', zone === 'score' ? t('Score width') : t('Media width'), 5)}
+      {row('heightRatio', zone === 'score' ? t('Score height') : t('Media height'), 5, fullHeight)}
+      {row('offsetXRatio', t('Horizontal position'), -100)}
+      {row('offsetYRatio', t('Vertical position'), -100)}
+    </>
+  );
+}
+
 function ToggleRow({
   label,
   checked,
@@ -454,6 +482,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
   const timing = resolveCompositionTiming(project, timeline);
   const isPortrait = project.export.height > project.export.width;
   const stage = activeTab === 'stage' ? resolveStageLayout(v.layout, project.export.width, project.export.height) : null;
+  const cover = stage ? squareCoverPlacement(v.layout, project.export.width, project.export.height) : null;
   const minKeyboardOffset = Math.ceil(stage?.minOffsetPx ?? 0);
   const maxKeyboardOffsetX = Math.floor(stage?.maxOffsetXPx ?? 0);
   const maxKeyboardOffsetY = Math.floor(stage?.maxOffsetYPx ?? 0);
@@ -970,6 +999,38 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 </>
               )}
             </Section>
+            {'sourcePath' in v.background && (
+              <Section title={t('Media placement')} onReset={() => updateProject((d) => {
+                d.visual.layout.media = createDefaultVisualPreset().layout.media;
+              })}>
+                {cover && (
+                  <button type="button"
+                    className="w-full rounded border border-[#36435C] bg-[#181F2D] py-1.5 text-xs text-[#B9DFF1] hover:bg-[#222D40]"
+                    title={t('Place three systems on the left with notes in front and no zone gap')}
+                    onClick={() => updateProject((d) => {
+                      const { layout, score } = d.visual;
+                      Object.assign(layout.media, cover.media);
+                      Object.assign(layout.score, cover.score);
+                      layout.gapPx = 0;
+                      score.systemsPerPage = 3;
+                      score.layer = 'below-notes';
+                      score.scale = 1;
+                    })}>
+                    {t('Square cover on right')}
+                  </button>
+                )}
+                <PlacementRows zone="media" />
+                <ChoiceRow label={t('Fade to background')} value={v.layout.media.fadeEdge}
+                  options={MEDIA_FADE_EDGES}
+                  labels={{ off: 'Off', left: 'Left', right: 'Right', top: 'Top', bottom: 'Bottom', all: 'All edges' }}
+                  onChange={(edge) => updateProject((d) => { d.visual.layout.media.fadeEdge = edge; })} />
+                {v.layout.media.fadeEdge !== 'off' && (
+                  <SliderRow label={t('Fade width')} value={Math.round(v.layout.media.fadeRatio * 100)}
+                    min={1} max={50} step={1} suffix="%"
+                    onChange={(val) => updateProject((d) => { d.visual.layout.media.fadeRatio = val / 100; })} />
+                )}
+              </Section>
+            )}
           </>
         )}
 
@@ -1028,36 +1089,8 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   })
                 }
               />
-              <SliderRow
-                label={t('Score height')}
-                value={Math.round(v.layout.score.heightRatio * 100)}
-                min={15}
-                max={100}
-                step={1}
-                suffix="%"
-                action={
-                  Math.round(v.layout.score.heightRatio * 100) < 100 ? (
-                    <button
-                      type="button"
-                      title={t('Fill stage height with score')}
-                      onClick={() =>
-                        updateProject((d) => {
-                          d.visual.layout.score.heightRatio = 1;
-                          d.visual.layout.score.offsetYRatio = 0;
-                        })
-                      }
-                      className="rounded border border-[#2B3346] bg-[#181C27] px-1.5 py-0.5 text-[10px] text-[#C8D0E0] transition hover:bg-[#222838]"
-                    >
-                      {t('Full')}
-                    </button>
-                  ) : undefined
-                }
-                onChange={(val) =>
-                  updateProject((d) => {
-                    d.visual.layout.score.heightRatio = val / 100;
-                  })
-                }
-              />
+              <p className="text-[11px] text-[#959FB3]">{t('Drag the score in the preview to move it.')}</p>
+              <PlacementRows zone="score" />
               <SliderRow
                 label={t('Zoom scale')}
                 value={v.score.scale}
@@ -1078,18 +1111,6 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 onChange={(layer) =>
                   updateProject((d) => {
                     d.visual.score.layer = layer;
-                  })
-                }
-              />
-              <SliderRow
-                label={t('Vertical position')}
-                value={v.layout.score.offsetYRatio}
-                min={-0.15}
-                max={0.6}
-                step={0.01}
-                onChange={(val) =>
-                  updateProject((d) => {
-                    d.visual.layout.score.offsetYRatio = val;
                   })
                 }
               />
@@ -1291,6 +1312,10 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   }
                 />
               )}
+              <ToggleRow label={t('Measure lines')} checked={v.layout.waterfall.measureLines}
+                onChange={(val) => updateProject((d) => { d.visual.layout.waterfall.measureLines = val; })} />
+              <ToggleRow label={t('Key group lines')} checked={v.layout.waterfall.keyGroupLines}
+                onChange={(val) => updateProject((d) => { d.visual.layout.waterfall.keyGroupLines = val; })} />
               <SliderRow
                 label={t('Fall speed')}
                 value={v.waterfall.speedPxPerSecond}

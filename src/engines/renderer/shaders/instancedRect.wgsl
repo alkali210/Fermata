@@ -180,6 +180,15 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
   let isContact = styleKind == 4u || styleKind == 10u || styleKind == 13u || styleKind == 14u;
   let isNote = isWaterfallNote(styleKind);
   let band = isLightBand(styleKind);
+  if (styleKind == 21u) {
+    let clip = uScene.waterfallClip;
+    if (any(in.pos.xy < clip.xy) || any(in.pos.xy >= clip.zw)) { discard; }
+    // Pixel coverage keeps subpixel guides stable as measure lines scroll.
+    let extent = min(in.halfSize - in.localPx, vec2f(0.5)) +
+                 min(in.halfSize + in.localPx, vec2f(0.5));
+    let coverage = max(extent, vec2f(0.0));
+    return vec4f(in.colorTop.rgb, in.colorTop.a * coverage.x * coverage.y);
+  }
   if (isContact || isNote || band) {
     let clip = uScene.waterfallClip;
     if (any(in.pos.xy < clip.xy) || in.pos.x >= clip.z) {

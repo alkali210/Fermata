@@ -42,15 +42,25 @@ export {
 
 export const SCHEMA_VERSION = 1;
 
-interface LayoutZoneConfig {
+export interface LayoutZoneConfig {
   visible: boolean;
   heightRatio: number;
   offsetYRatio: number;
 }
 
+export const MEDIA_FADE_EDGES = ['off', 'left', 'right', 'top', 'bottom', 'all'] as const;
+
 export interface LayoutConfig {
-  score: LayoutZoneConfig;
-  waterfall: LayoutZoneConfig;
+  score: LayoutZoneConfig & { widthRatio: number; offsetXRatio: number };
+  media: {
+    widthRatio: number;
+    heightRatio: number;
+    offsetXRatio: number;
+    offsetYRatio: number;
+    fadeEdge: typeof MEDIA_FADE_EDGES[number];
+    fadeRatio: number;
+  };
+  waterfall: LayoutZoneConfig & { measureLines: boolean; keyGroupLines: boolean };
   keyboard: LayoutZoneConfig & {
     widthRatio: number;
     offsetXPx: number;
@@ -314,8 +324,9 @@ export function createDefaultVisualPreset(): VisualPreset {
     schemaVersion: SCHEMA_VERSION,
     name: 'Default',
     layout: {
-      score: { visible: true, heightRatio: 0.34, offsetYRatio: 0 },
-      waterfall: { visible: true, heightRatio: 0.51, offsetYRatio: 0 },
+      score: { visible: true, heightRatio: 0.34, offsetYRatio: 0, widthRatio: 1, offsetXRatio: 0 },
+      media: { widthRatio: 1, heightRatio: 1, offsetXRatio: 0, offsetYRatio: 0, fadeEdge: 'off', fadeRatio: 0.25 },
+      waterfall: { visible: true, heightRatio: 0.51, offsetYRatio: 0, measureLines: false, keyGroupLines: false },
       keyboard: { visible: true, heightRatio: 0.15, offsetYRatio: 0, widthRatio: 1, offsetXPx: 0 },
       gapPx: 0,
       paddingPx: 0,

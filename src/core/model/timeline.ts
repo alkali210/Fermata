@@ -44,6 +44,28 @@ export interface RepeatOccurrence {
   endMicros: PerformanceTimeMicros;
 }
 
+/** Playback order includes repeated measures, tempo changes and pickups. */
+export function* measureBoundariesInWindow(
+  measures: readonly RepeatOccurrence[], from: number, to: number,
+): Generator<number> {
+  let lo = 0;
+  let hi = measures.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (measures[mid]!.startMicros < from) lo = mid + 1;
+    else hi = mid;
+  }
+  let previous = -Infinity;
+  for (let i = lo; i < measures.length; i++) {
+    const start = measures[i]!.startMicros;
+    if (start > to) return;
+    if (start > previous) yield start;
+    previous = start;
+  }
+  const end = measures[measures.length - 1]?.endMicros;
+  if (end !== undefined && end > previous && end >= from && end <= to) yield end;
+}
+
 export interface TempoEvent {
   startMicros: PerformanceTimeMicros;
   bpm: number;

@@ -318,6 +318,31 @@ describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
     expect(project.visual.waterfall.hitLine).toMatchObject(expected);
   });
 
+  it('round-trips placement and guides, migrates old zones and rejects malformed fields', () => {
+    const doc = createDefaultProjectDocument();
+    const { layout } = doc.visual;
+    Object.assign(layout.score, { widthRatio: 0.5, offsetXRatio: 0.02 });
+    Object.assign(layout.media, { widthRatio: 0.45, heightRatio: 0.8, offsetXRatio: 0.55, offsetYRatio: -0.1, fadeEdge: 'left', fadeRatio: 0.3 });
+    Object.assign(layout.waterfall, { measureLines: true, keyGroupLines: true });
+    for (const read of [
+      (visual: unknown) => parseVisualPreset(JSON.stringify(visual)).layout,
+      (visual: unknown) => parseProjectDocument(JSON.stringify({ ...doc, visual })).visual.layout,
+    ]) {
+      expect(read(doc.visual)).toEqual(layout);
+      const legacy = { schemaVersion: 1, layout: { score: { visible: true }, waterfall: {} } };
+      expect(read(legacy)).toEqual(createDefaultVisualPreset().layout);
+      for (const invalid of [
+        { media: { fadeEdge: 'center' } }, { media: { fadeRatio: 0 } }, { media: { fadeRatio: 0.6 } },
+        { media: { widthRatio: 0 } }, { media: { heightRatio: 2 } },
+        { media: { offsetXRatio: -2 } }, { media: { offsetYRatio: null } },
+        { score: { widthRatio: '50' } }, { score: { offsetXRatio: 2 } },
+        { waterfall: { measureLines: 1 } }, { waterfall: { keyGroupLines: 'yes' } },
+      ]) {
+        expect(() => read({ ...legacy, layout: invalid })).toThrow(/layout/);
+      }
+    }
+  });
+
   it('keeps the zone gap in projects and presets and defaults legacy layouts to overlap', () => {
     const doc = createDefaultProjectDocument();
     doc.visual.layout.gapPx = 16;

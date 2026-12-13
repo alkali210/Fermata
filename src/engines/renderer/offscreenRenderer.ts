@@ -1,6 +1,6 @@
 import { chordGain, keyLightEnvelope } from '@core/model/looks';
 import type { PerformanceNoteEvent, TimelineIR } from '@core/model/timeline';
-import { getNotesInWindow, getPedalStateAt } from '@core/model/timeline';
+import { getNotesInWindow, getPedalStateAt, measureBoundariesInWindow } from '@core/model/timeline';
 import { getNoteGradientColors, resolveTrackNoteGradient, type VisualPreset } from '@core/model/project';
 import {
   parseHexToSrgbTriple,
@@ -1020,13 +1020,13 @@ export class WebGpuOffscreenRenderer {
     s[o + 19] = aux1;
   }
 
-  renderFrame(params: RenderFrameParams): void {
+  renderFrame(params: RenderFrameParams) {
     const { timeline, compositionMicros, visual, scoreFollowState } = params;
     const perfMicros = compositionMicros - (params.leadInMicros ?? 0);
     const W = this.width;
     const H = this.height;
     const {
-      uiScale, pad, innerW, scoreTop, scoreHeight: scoreH, showScore, waterfallTop,
+      uiScale, scoreLeft, scoreWidth, scoreTop, scoreHeight: scoreH, showScore, waterfallTop,
       keyboardLeft: kbdLeft, keyboardTop: kbdTop, keyboardWidth: kbdW, keyboardHeight: kbdH,
     } = resolveStageLayout(visual.layout, W, H);
 
@@ -1055,7 +1055,6 @@ export class WebGpuOffscreenRenderer {
       const c = parseHexToLinearRgba(bg.colorHex, 1);
       this.bgUniformF32.set(c, 8);
       this.bgUniformF32.set(c, 12);
-      this.bgUniformF32[16] = 0;
     } else if (bg.kind === 'linear-gradient' || bg.kind === 'radial-gradient') {
       this.bgUniformU32[4] = bg.kind === 'linear-gradient' ? 1 : 2;
       this.bgUniformU32[5] = 0;
@@ -1065,14 +1064,24 @@ export class WebGpuOffscreenRenderer {
       const cB = parseHexToLinearRgba(bg.stops[bg.stops.length - 1]?.colorHex ?? '#1e1b4b', 1);
       this.bgUniformF32.set(cA, 8);
       this.bgUniformF32.set(cB, 12);
-      this.bgUniformF32[16] = 0;
     } else {
       this.bgUniformU32[4] = mediaVisible ? 3 : 0;
       this.bgUniformU32[5] = bg.fit === 'cover' ? 0 : 1;
       this.bgUniformF32[6] = 0;
       this.bgUniformF32[7] = bg.opacity;
       this.bgUniformF32.set(parseHexToLinearRgba(bg.colorHex), 8);
-      this.bgUniformF32[16] = bg.blurPx * uiScale;
+      const media = visual.layout.media;
+      // Media uses the second gradient color slot for left/top/right/bottom feather widths.
+      const { fadeEdge, fadeRatio } = media;
+      const all = fadeEdge === 'all';
+      this.bgUniformF32[12] = all || fadeEdge === 'left' ? fadeRatio : 0;
+      this.bgUniformF32[13] = all || fadeEdge === 'top' ? fadeRatio : 0;
+      this.bgUniformF32[14] = all || fadeEdge === 'right' ? fadeRatio : 0;
+      this.bgUniformF32[15] = all || fadeEdge === 'bottom' ? fadeRatio : 0;
+      this.bgUniformF32[16] = media.offsetXRatio;
+      this.bgUniformF32[17] = media.offsetYRatio;
+      this.bgUniformF32[18] = media.widthRatio;
+      this.bgUniformF32[19] = media.heightRatio;
     }
     this.device.queue.writeBuffer(this.bgUniformBuf, 0, this.bgUniformData);
 
@@ -1090,9 +1099,9 @@ export class WebGpuOffscreenRenderer {
 
     // 4. Score overlay uniforms — preserve exact single-system bitmap aspect ratio inside panel
     const scoreMargin = visual.score.marginPx * uiScale;
-    const scoreRectX = pad + scoreMargin;
+    const scoreRectX = scoreLeft + scoreMargin;
     const scoreRectY = scoreTop + scoreMargin;
-    const scoreRectW = Math.max(10, innerW - scoreMargin * 2);
+    const scoreRectW = Math.max(10, scoreWidth - scoreMargin * 2);
     const scoreRectH = Math.max(10, scoreH - scoreMargin * 2);
 
     const scoreInnerPad = 4 * uiScale;
@@ -1611,6 +1620,34 @@ export class WebGpuOffscreenRenderer {
     }
     const flareInstanceCount = rectCount - flareStartIdx;
 
+    // Guides use spare instances so dense passages always keep their notes.
+    const guideStart = rectCount;
+    if (waterfallVisible && waterfallH > 0) {
+      const { keyGroupLines, measureLines } = visual.layout.waterfall;
+      const line = (x: number, y: number, w: number, h: number, opacity: number) => {
+        const color: LinearRgba = [0.38, 0.42, 0.5, opacity];
+        this.writeRectInstance(rectCount++, x, y, w, h, color, color, 0, 0, 0, 0, 21);
+      };
+      if (keyGroupLines) {
+        for (const key of this.cachedKeys) {
+          if (rectCount >= MAX_RECT_INSTANCES) break;
+          const pitch = key.midiPitch % 12;
+          if (key.xNorm <= 0 || (pitch !== 0 && pitch !== 5)) continue;
+          const thickness = (pitch === 0 ? 1.6 : 1) * uiScale;
+          line(kbdLeft + key.xNorm * kbdW - thickness / 2, waterfallTop,
+            thickness, waterfallH, pitch === 0 ? 0.16 : 0.065);
+        }
+      }
+      if (measureLines) {
+        for (const time of measureBoundariesInWindow(timeline.repeatOccurrences, perfMicros, perfMicros + lookAheadMicros)) {
+          if (rectCount >= MAX_RECT_INSTANCES) break;
+          const y = waterfallBottom - ((time - perfMicros) / 1_000_000) * pxPerSec;
+          line(kbdLeft, y - uiScale / 2, kbdW, uiScale, 0.095);
+        }
+      }
+    }
+    const guideCount = rectCount - guideStart;
+
     if (rectCount > 0) {
       this.device.queue.writeBuffer(
         this.rectStorageBuf,
@@ -2040,11 +2077,22 @@ export class WebGpuOffscreenRenderer {
       this.encodeBlurPass(encoder, this.bgHdrView, this.bgBlurBindGroupV);
     }
 
+    // Keep guides sharp over blurred media and behind both score layers.
+    if (guideCount > 0) {
+      const pass = encoder.beginRenderPass({ colorAttachments: [{
+        view: this.bgHdrView, loadOp: 'load', storeOp: 'store',
+      }] });
+      pass.setPipeline(this.rectPipeline);
+      pass.setBindGroup(0, this.sceneBindGroup);
+      pass.draw(6, guideCount, 0, guideStart);
+      pass.end();
+    }
+
     // Glass notes (acrylic and liquid glass) need a read-only image of the score and stage when above the score.
     const opticalBackdrop = sampleScoreIntoNotes ? this.getSceneScratchLayer() : null;
     const blurNotesIntoScore = !scoreBelowNotes && showScore && scoreUsesBlur && notesBehindScore && panelX < W && panelY < H;
     let scoreBindGroup = this.scoreBindGroup;
-    const hasBackdropDetail = mediaBackground ? mediaVisible : bg.kind !== 'solid';
+    const hasBackdropDetail = guideCount > 0 || (mediaBackground ? mediaVisible : bg.kind !== 'solid');
     if (!blurNotesIntoScore && showScore && scoreUsesBlur && hasBackdropDetail && panelX < W && panelY < H) {
       // Allow for both the bend and magnification, including just outside the panel.
       scoreBindGroup = this.blurScoreBackdrop(
@@ -2263,6 +2311,14 @@ export class WebGpuOffscreenRenderer {
     compPass.end();
 
     this.device.queue.submit([encoder.finish()]);
+
+    // Hit-test the displayed score, including zoom and the optional backplate.
+    if (!showScore || !this.scoreView) return null;
+    const inset = useTightCard ? cardPad : 0;
+    return {
+      left: (drawX - inset) / W, top: (drawY - inset) / H,
+      right: (drawX + drawW + inset) / W, bottom: (drawY + drawH + inset) / H,
+    };
   }
 
   renderColorCalibrationFrame(): void {

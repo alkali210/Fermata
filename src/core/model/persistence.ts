@@ -7,6 +7,7 @@ import {
   HIT_LINE_BEAM_STYLES,
   LIGHT_BAND_STYLES,
   MAX_SCORE_SYSTEMS_PER_PAGE,
+  MEDIA_FADE_EDGES,
   MIN_SCORE_SYSTEMS_PER_PAGE,
   recommendVideoBitrate,
   SCHEMA_VERSION,
@@ -19,7 +20,7 @@ import {
   type AudioConfig,
   type BackgroundConfig,
   type ExportConfig,
-  type LayoutConfig,
+  type LayoutZoneConfig,
   type NoteGradientConfig,
   type ProjectDocument,
   type StageColorConfig,
@@ -141,9 +142,9 @@ function validateSchemaVersion(raw: Record<string, unknown>, label: string): voi
 
 function validateLayoutZone(
   raw: unknown,
-  fallback: LayoutConfig['score'],
+  fallback: LayoutZoneConfig,
   path: string,
-): LayoutConfig['score'] {
+): LayoutZoneConfig {
   const obj = assertObject(raw, path);
   return {
     visible: readOptionalField(obj, 'visible', fallback.visible, expectBoolean, path),
@@ -246,15 +247,32 @@ function validateVisualPresetObject(parsed: Record<string, unknown>, pathPrefix:
 
   function readLayout(value: unknown, lp: string) {
     const lObj = assertObject(value, lp);
+    const score = assertObject(lObj['score'] === undefined ? {} : lObj['score'], lp + '.score');
+    const media = assertObject(lObj['media'] === undefined ? {} : lObj['media'], lp + '.media');
+    const waterfall = assertObject(lObj['waterfall'] === undefined ? {} : lObj['waterfall'], lp + '.waterfall');
+    const offset = (v: unknown, p: string) => expectNumber(v, p, { min: -1, max: 1 });
+    const size = (v: unknown, p: string) => expectNumber(v, p, { min: 0.05, max: 1 });
     return {
-      score:
-        lObj['score'] === undefined
-          ? d.layout.score
-          : validateLayoutZone(lObj['score'], d.layout.score, `${lp}.score`),
-      waterfall:
-        lObj['waterfall'] === undefined
-          ? d.layout.waterfall
-          : validateLayoutZone(lObj['waterfall'], d.layout.waterfall, `${lp}.waterfall`),
+      score: {
+        ...validateLayoutZone(score, d.layout.score, lp + '.score'),
+        widthRatio: readOptionalField(score, 'widthRatio', d.layout.score.widthRatio, size, lp + '.score'),
+        offsetXRatio: readOptionalField(score, 'offsetXRatio', d.layout.score.offsetXRatio, offset, lp + '.score'),
+      },
+      media: {
+        fadeEdge: readOptionalField(media, 'fadeEdge', d.layout.media.fadeEdge,
+          (v, p) => expectChoice(v, p, MEDIA_FADE_EDGES), lp + '.media'),
+        fadeRatio: readOptionalField(media, 'fadeRatio', d.layout.media.fadeRatio,
+          (v, p) => expectNumber(v, p, { min: 0.01, max: 0.5 }), lp + '.media'),
+        widthRatio: readOptionalField(media, 'widthRatio', d.layout.media.widthRatio, size, lp + '.media'),
+        heightRatio: readOptionalField(media, 'heightRatio', d.layout.media.heightRatio, size, lp + '.media'),
+        offsetXRatio: readOptionalField(media, 'offsetXRatio', d.layout.media.offsetXRatio, offset, lp + '.media'),
+        offsetYRatio: readOptionalField(media, 'offsetYRatio', d.layout.media.offsetYRatio, offset, lp + '.media'),
+      },
+      waterfall: {
+        ...validateLayoutZone(waterfall, d.layout.waterfall, lp + '.waterfall'),
+        measureLines: readOptionalField(waterfall, 'measureLines', d.layout.waterfall.measureLines, expectBoolean, lp + '.waterfall'),
+        keyGroupLines: readOptionalField(waterfall, 'keyGroupLines', d.layout.waterfall.keyGroupLines, expectBoolean, lp + '.waterfall'),
+      },
       keyboard:
         lObj['keyboard'] === undefined
           ? d.layout.keyboard

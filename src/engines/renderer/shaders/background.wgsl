@@ -7,10 +7,7 @@ struct BackgroundUniforms {
   mediaOpacity: f32,
   colorA: vec4f,
   colorB: vec4f,
-  blurRadius: f32,
-  _pad0: f32,
-  _pad1: f32,
-  _pad2: f32,
+  mediaRect: vec4f, // normalized origin and size
 };
 
 @group(0) @binding(0) var<uniform> uBg: BackgroundUniforms;
@@ -50,7 +47,12 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     let t = clamp(dist * 1.4142, 0.0, 1.0);
     color = mix(uBg.colorA, uBg.colorB, t);
   } else if (uBg.bgType == 3u) {
-    let viewAspect = uBg.viewportSize.x / max(1.0, uBg.viewportSize.y);
+    let uv = (in.uv - uBg.mediaRect.xy) / uBg.mediaRect.zw;
+    if (any(uv < vec2f(0.0)) || any(uv >= vec2f(1.0))) {
+      return vec4f(color.rgb, 1.0);
+    }
+    let size = uBg.viewportSize * uBg.mediaRect.zw;
+    let viewAspect = size.x / max(1.0, size.y);
     let imgAspect = uBg.imageSize.x / max(1.0, uBg.imageSize.y);
     var scale = vec2f(1.0, 1.0);
     if (uBg.fitMode == 0u) {
@@ -68,11 +70,23 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
         scale.y = imgAspect / viewAspect;
       }
     }
-    let imgUv = (in.uv - vec2f(0.5, 0.5)) * scale + vec2f(0.5, 0.5);
+    let imgUv = (uv - vec2f(0.5, 0.5)) * scale + vec2f(0.5, 0.5);
     if (all(imgUv >= vec2f(0.0)) && all(imgUv <= vec2f(1.0))) {
       // The media texture's sRGB view decodes to linear light when sampled.
       let media = textureSampleLevel(bgTexture, bgSampler, imgUv, 0.0);
-      color = vec4f(mix(color.rgb, media.rgb, media.a * uBg.mediaOpacity), 1.0);
+      // Contain may add letterboxing. Fade from the visible image edge in either fit mode.
+      let widths = uBg.colorB;
+      var opacity = media.a * uBg.mediaOpacity;
+      if (any(widths > vec4f(0.0))) {
+        let p = select(uv, imgUv, uBg.fitMode == 1u);
+        let distances = vec4f(p, vec2f(1.0) - p);
+        let ramps = smoothstep(vec4f(0.0), max(widths, vec4f(0.0001)), distances);
+        let mask = select(vec4f(1.0), ramps, widths > vec4f(0.0));
+        let fade = mask.x * mask.y * mask.z * mask.w;
+        // Blend in linear light with a gentle start over dark backgrounds.
+        opacity *= fade * fade;
+      }
+      color = vec4f(mix(color.rgb, media.rgb, opacity), 1.0);
     }
   }
 
