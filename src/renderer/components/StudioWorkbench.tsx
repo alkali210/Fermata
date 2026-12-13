@@ -172,6 +172,10 @@ export function StudioWorkbench({
         store.seekToMicros(3_500_000);
         await new Promise((r) => setTimeout(r, 150));
         store.updateProject((d) => {
+          d.visual.particles.style = 'star-veil';
+        }, false);
+        await new Promise((r) => setTimeout(r, 150));
+        store.updateProject((d) => {
           d.visual.particles.style = 'ribbon';
           d.visual.waterfall.hitLine.beamStyle = 'steady';
           d.visual.waterfall.noteStyle = 'crystal';
@@ -199,7 +203,7 @@ export function StudioWorkbench({
           if (aspect === '9:16') {
             store.updateProject(({ visual }) => {
               visual.waterfall.hitLine.beamStyle = 'filament';
-              visual.particles.style = 'stardust';
+              visual.particles.style = 'star-veil';
               visual.particles.overlayStyle = 'off';
             }, false);
           }

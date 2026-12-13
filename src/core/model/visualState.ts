@@ -63,10 +63,14 @@ export interface TimedParticleTrigger extends ParticleTrigger {
 
 // The non-mixed entries are ordered to match the particle shader's style IDs.
 export const PARTICLE_STYLES = [
-  'mixed', 'spark', 'bokeh', 'glint', 'mist', 'comet', 'ribbon', 'cinder', 'firefly', 'stardust',
+  'mixed', 'spark', 'bokeh', 'glint', 'mist', 'comet', 'ribbon', 'cinder', 'firefly', 'stardust', 'star-veil',
 ] as const;
 export const OVERLAY_STYLES = ['off', 'spark', 'glint', 'mist', 'firefly'] as const;
 type ParticleStyle = (typeof PARTICLE_STYLES)[number];
+export function usesStardustEmitters(style: ParticleStyle): boolean {
+  return style === 'stardust' || style === 'star-veil';
+}
+
 interface ParticleProfile {
   spread: number;
   speed: readonly [number, number];
@@ -89,6 +93,7 @@ const PROFILES: readonly ParticleProfile[] = [
   { spread: 0.39, speed: [0.8, 1.72], life: 0.9, size: 0.72, sway: [0.04, 0.15], frequency: [4.4, 7.5], gravity: 0.44, attack: 0.018, emissive: 2.35 }, // Cinder
   { spread: 0.26, speed: [0.24, 0.65], life: 1.42, size: 1.05, sway: [0.17, 0.40], frequency: [2.9, 5.4], gravity: 0.13, attack: 0.16, emissive: 2.1 }, // Firefly
   { spread: 0.14, speed: [0.45, 1.15], life: 1.65, size: 0.42, sway: [0.15, 0.32], frequency: [2.4, 4.2], gravity: 0.65, attack: 0.045, emissive: 1.9 }, // Stardust
+  { spread: 0.1, speed: [0.5, 1.2], life: 1.65, size: 0.38, sway: [0.22, 0.36], frequency: [2.2, 3.8], gravity: 0.6, attack: 0.03, emissive: 2.1 }, // Star veil
 ];
 export const PARTICLE_FLOATS_PER_INSTANCE = 12;
 const RIBBON_STRIKE_CAP = 72;
@@ -391,7 +396,7 @@ function hashTriggerSeed(baseSeed: number, trigger: TimedParticleTrigger): numbe
 }
 
 export function getParticleMaxLifeSeconds(config: ParticleSimConfig): number {
-  if (config.overlayStyle && config.overlayStyle !== 'off' && config.style !== 'stardust') {
+  if (config.overlayStyle && config.overlayStyle !== 'off' && !usesStardustEmitters(config.style)) {
     const single = { ...config, overlayStyle: 'off' as const };
     return Math.max(getParticleMaxLifeSeconds(single), getParticleMaxLifeSeconds({ ...single, style: config.overlayStyle }));
   }
@@ -521,7 +526,7 @@ export function evaluateDeterministicParticlesAt(
     return [];
   }
 
-  if (config.overlayStyle && config.overlayStyle !== 'off' && config.style !== 'stardust' && capacity > 1) {
+  if (config.overlayStyle && config.overlayStyle !== 'off' && !usesStardustEmitters(config.style) && capacity > 1) {
     // Stage the accent first so long ribbon meshes cannot crowd it out.
     const budget = Math.max(1, Math.floor(capacity / 3));
     const accent = evaluateDeterministicParticlesAt(triggers, currentTimeSec, seed ^ 0x6d2b79f5, {

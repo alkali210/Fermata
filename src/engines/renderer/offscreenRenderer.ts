@@ -23,6 +23,7 @@ import {
   PARTICLE_FLOATS_PER_INSTANCE,
   stageParticleRibbon,
   getParticleMaxLifeSeconds,
+  usesStardustEmitters,
   type ParticleSimConfig,
   type ParticleSystemState,
   type TimedParticleTrigger,
@@ -1632,7 +1633,8 @@ export class WebGpuOffscreenRenderer {
         visual.particles.palette.length > 0 ? visual.particles.palette : ['#7ADAF5', '#B9A5FF']
       ).map((hex) => parseHexToLinearRgba(hex, 1));
 
-      if (visual.particles.style === 'stardust') {
+      if (usesStardustEmitters(visual.particles.style)) {
+        const starVeil = visual.particles.style === 'star-veil';
         const sources: StardustNoteSource[] = [];
         for (let i = 0; i < triggerNotes.length; i++) {
           const note = triggerNotes[i]!;
@@ -1709,7 +1711,7 @@ export class WebGpuOffscreenRenderer {
           this.stardustUniformF32[19] = 0;
           this.stardustUniformU32[20] = packed.emitterCount;
           this.stardustUniformU32[21] = visual.particles.seed >>> 0;
-          this.stardustUniformU32[22] = 0;
+          this.stardustUniformU32[22] = Number(starVeil);
           this.stardustUniformU32[23] = 0;
           this.device.queue.writeBuffer(this.stardustUniformBuf, 0, this.stardustUniformData);
           this.device.queue.writeBuffer(
@@ -1721,16 +1723,19 @@ export class WebGpuOffscreenRenderer {
           );
         }
 
-        // Accompany fluid stardust with fast, graceful aerodynamic streamlines sharing the same curl field.
+        // A few tapered streaks outrun the sheet of grains. Keep them sparse
+        // during sustained passages so the folds remain legible.
         if (visual.particles.particlesPerTrigger > 0 && sources.length > 0) {
+          const streakSpeed = starVeil ? 1.32 : 1.15;
+          const streakWidth = starVeil ? 0.74 : 1;
           const companionConfig: ParticleSimConfig = {
             ...visual.particles,
             style: 'ribbon',
             overlayStyle: 'off',
-            maxParticles: Math.min(MAX_PARTICLE_INSTANCES, 56),
-            particlesPerTrigger: Math.min(visual.particles.particlesPerTrigger, 16),
-            size: [visual.particles.size[0] * uiScale, visual.particles.size[1] * uiScale],
-            speed: [visual.particles.speed[0] * uiScale * 1.15, visual.particles.speed[1] * uiScale * 1.15],
+            maxParticles: Math.min(MAX_PARTICLE_INSTANCES, starVeil ? 32 : 56),
+            particlesPerTrigger: Math.min(visual.particles.particlesPerTrigger, starVeil ? 6 : 16),
+            size: [visual.particles.size[0] * uiScale * streakWidth, visual.particles.size[1] * uiScale * streakWidth],
+            speed: [visual.particles.speed[0] * uiScale * streakSpeed, visual.particles.speed[1] * uiScale * streakSpeed],
             gravity: visual.particles.gravity * uiScale,
             logicalScale: uiScale,
           };
@@ -1738,7 +1743,7 @@ export class WebGpuOffscreenRenderer {
           const companionLookback = perfMicros - companionMaxLifeUs;
           const companionTriggers: TimedParticleTrigger[] = [];
           const companionHoldStepUs = 85_000;
-          const companionStreamDensity = 0.34 * visual.particles.streamStrength;
+          const companionStreamDensity = (starVeil ? 0.19 : 0.34) * visual.particles.streamStrength;
           for (let i = 0; i < sources.length; i++) {
             const src = sources[i]!;
             const startUs = Math.round(src.startSec * 1_000_000);

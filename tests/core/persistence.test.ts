@@ -13,6 +13,21 @@ import {
 } from '@core/model/persistence';
 
 describe('Versioned project & preset JSON persistence (PRJ-01)', () => {
+  it('preserves star veil in projects and presets and rejects unknown particle styles', () => {
+    const doc = createDefaultProjectDocument();
+    const particles = doc.visual.particles;
+    particles.style = 'star-veil';
+    particles.turbulence = 0.75;
+    particles.swirlScale = 1.5;
+    const project = () => parseProjectDocument(serializeProjectDocument(doc)).visual;
+    const preset = () => parseVisualPreset(serializeVisualPreset(doc.visual));
+    expect(project().particles).toEqual(particles);
+    expect(preset().particles).toEqual(particles);
+    Object.assign(particles, { style: 'star-veil-invalid' });
+    expect(project).toThrow(/particles.style/);
+    expect(preset).toThrow(/particles.style/);
+  });
+
   it('validates alternate layouts and particle overlays in projects and standalone presets', () => {
     const project = createDefaultProjectDocument();
     const v = project.visual;

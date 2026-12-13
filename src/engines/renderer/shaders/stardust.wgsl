@@ -4,7 +4,7 @@ struct StardustUniforms {
   lifeSize: vec4f,   // minLife, maxLife, minSizeLogical, maxSizeLogical
   kinematics: vec4f, // minSpeedLogical, maxSpeedLogical, gravityLogical, damping
   fluid: vec4f,      // turbulence, swirlScale, evolveSpeed, _pad
-  counts: vec4u,     // emitterCount, baseSeed, _pad0, _pad1
+  counts: vec4u,     // emitterCount, baseSeed, starVeil, _pad
 };
 
 struct StardustEmitter {
@@ -96,6 +96,127 @@ fn smoothUnit(x: f32) -> f32 {
   return u * u * (3.0 - 2.0 * u);
 }
 
+fn grainVertex(vid: u32, pos: vec2f, dir: vec2f, radiusLogical: f32, stretch: f32,
+  colorAlpha: vec4f, heat: f32, isMist: bool) -> VsOut {
+  var out: VsOut;
+  let uiScale = max(0.001, uDust.stage.z);
+  let ortho = vec2f(-dir.y, dir.x);
+  var corners = array<vec2f, 6>(
+    vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0),
+    vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0)
+  );
+  let c = corners[vid];
+  let worldPx = pos * uiScale + (dir * (c.x * stretch) + ortho * c.y) * (radiusLogical * uiScale);
+
+  out.pos = vec4f(
+    (worldPx.x / uDust.stage.x) * 2.0 - 1.0,
+    1.0 - (worldPx.y / uDust.stage.y) * 2.0,
+    0.0,
+    1.0,
+  );
+  out.localUv = c;
+  out.colorAlpha = colorAlpha;
+  out.heat = heat;
+  out.isMist = select(0.0, 1.0, isMist);
+  return out;
+}
+
+struct VeilSample {
+  pos: vec2f,
+  tangent: vec2f,
+  stripePhase: f32,
+}
+
+// A fluttering sheet of fine sand. Each grain samples a different distance
+// along the same folded path. Its phase is shared across adjacent keys, so
+// rapid runs leave coherent arcs even after the keys have been released.
+fn veilAt(em: StardustEmitter, seed: u32, age: f32, life: f32, onset: bool, scale: f32, t: f32) -> VeilSample {
+  let origin = em.geom.xy / scale;
+  let velocity = em.motion.y;
+  let progress = age / life;
+  let drag = max(0.0, uDust.kinematics.w);
+  // Use the small-drag limit to avoid cancellation at the beginning of a strike.
+  let travel = (1.0 - exp(-drag * age)) / max(0.00001, drag);
+  let distanceTime = select(age * (1.0 - 0.5 * drag * age), travel, drag * age > 0.01);
+  let gravityTime = select(0.5 * age * age, (age - travel) / max(0.00001, drag), drag * age > 0.01);
+  let speed = mix(uDust.kinematics.x, uDust.kinematics.y, rand01(seed, 6u));
+  let lift = speed * (0.68 + 0.42 * velocity) * select(0.91, 1.17, onset);
+  let rise = lift * (distanceTime + 0.39 * age) - uDust.kinematics.z * gravityTime;
+  let waveScale = max(0.25, uDust.fluid.y);
+  let turbulence = min(2.5, uDust.fluid.x);
+  let phase = origin.x * 0.013 + rand01(uDust.counts.y, 17u) * 6.2831853;
+  let wind = sin(phase + (t - 0.48 * age) * 1.34);
+  let turn = rise / (36.0 * waveScale) - 3.4 * t + phase;
+  let twist = turn * 1.84 + 1.35 * t;
+  let amount = turbulence * smoothUnit(age / 0.38);
+  let drift = 0.47 * rise * wind + 30.0 * sin(turn) + 10.0 * sin(twist);
+  let fold = 15.0 * cos(turn) + 12.0 * cos(twist);
+  let center = vec2f(drift * amount, -rise + fold * amount);
+  let tangent = normalize(vec2f((30.0 * cos(turn) + 18.4 * cos(twist)) * amount / (36.0 * waveScale)
+    + 0.47 * wind * amount, -1.0));
+  let side = vec2f(-tangent.y, tangent.x);
+  let layer = rand01(seed, 11u);
+  let silk = layer < 0.035;
+  let flyaway = layer > 0.83;
+  let across = rand01(seed, 3u) * 2.0 - 1.0;
+  let width = mix(min(12.0, em.geom.z / scale * 0.28), 14.0 + 6.0 * sin(twist), smoothUnit(age / 0.32));
+  // Pinch the sheet into a bright seam and fan loose grains out at each bend.
+  let seam = sin(twist + 0.72) * width * 0.72;
+  let spread = mix(across * width * (1.0 + progress), seam, select(0.12, 0.94, silk))
+    + (rand01(seed, 4u) - 0.5) * 6.0;
+  let fringe = select(0.0, across * 66.0 * smoothUnit(age / 1.1), flyaway);
+  let stripePhase = (rise + spread * 0.82) / (5.4 * waveScale) - t * 16.0 + phase;
+  return VeilSample(origin + center + side * (spread + fringe), tangent, stripePhase);
+}
+
+fn starVeil(vid: u32, em: StardustEmitter, seed: u32, age: f32, life: f32, onset: bool, scale: f32) -> VsOut {
+  let t = uDust.stage.w;
+  let sampleNow = veilAt(em, seed, age, life, onset, scale, t);
+  let progress = age / life;
+  let layer = rand01(seed, 11u);
+  let haze = layer < 0.08;
+  let silk = layer < 0.035;
+  let flyaway = layer > 0.83;
+  let sizeRoll = rand01(seed, 8u);
+  let size = mix(uDust.lifeSize.z, uDust.lifeSize.w, sizeRoll);
+  let grain = max(0.75, size * 0.34);
+  let radius = select(grain, select(2.8, 0.69, silk) * size, haze);
+  let glimmer = 0.5 + 0.5 * sin(10.0 * age + 6.2831853 * rand01(seed, 9u));
+  let light = 0.40 + 0.54 * glimmer;
+  let envelope = smoothUnit(age / 0.045) * pow(1.0 - progress, 1.65);
+  // Diagonal wavefronts pass across the grains together, leaving islands
+  // of light travelling more slowly than the separate aerodynamic streaks.
+  let stripe = 0.5 + 0.5 * cos(sampleNow.stripePhase);
+  let shimmer = mix(1.0, 0.16 + 2.75 * stripe * stripe, smoothUnit(age / 0.29));
+  let opacity = envelope * shimmer * select(0.95 * light, select(0.052, 0.15, silk), haze)
+    * select(1.0, 0.48, flyaway);
+  let tint = em.color.rgb;
+  let peak = max(tint.r, max(tint.g, tint.b));
+  let color = max(vec3f(0.0), tint + (tint - vec3f(peak)) * 0.40);
+  let heat = select(0.36 + 0.72 * glimmer, 0.0, haze);
+  if (haze) {
+    return grainVertex(vid, sampleNow.pos, sampleNow.tangent, radius, select(2.35, 6.2, silk),
+      vec4f(color, opacity), heat, true);
+  }
+
+  // A stable mix of short, fine traces and a softer wake. Sample the moving
+  // sheet at shutter open, independent of playback rate, seek order and FPS.
+  let trace = rand01(seed, 18u);
+  let softness = smoothstep(0.15, 0.78, trace);
+  let fine = 1.0 - smoothstep(0.05, 0.17, trace);
+  let exposure = min(age, mix(0.052, 0.135, softness) - 0.018 * fine);
+  let past = veilAt(em, seed, age - exposure, life, onset, scale, t - exposure);
+  let delta = sampleNow.pos - past.pos;
+  let distancePx = length(delta);
+  let dir = select(sampleNow.tangent, delta / max(distancePx, 0.001), distancePx > 0.001);
+  let halfSpan = min(0.5 * distancePx, 32.0);
+  let width = radius * (1.0 - 0.4 * fine) + mix(0.75, 3.9, softness) + min(halfSpan * 0.10, 2.5);
+  let extent = width + halfSpan;
+  let intensity = opacity * radius * radius / (width * extent) * mix(0.74, 1.2, softness) * (1.0 - 0.42 * fine);
+  return grainVertex(vid, sampleNow.pos - dir * halfSpan, dir, width, extent / width,
+    vec4f(color, intensity), heat, false);
+}
+
 @vertex
 fn vsMain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
   var out: VsOut;
@@ -146,6 +267,9 @@ fn vsMain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) ->
   }
 
   let uiScale = max(0.001, uDust.stage.z);
+  if (uDust.counts.z == 1u) {
+    return starVeil(vid, em, pSeed, age, maxLife, isOnset, uiScale);
+  }
   let keyWidthLogical = em.geom.z / uiScale;
   // A small fraction of instances form a subtle volumetric mist halo enveloping the curl plume.
   // Keep onset mist sparse so rapid key strikes create an ethereal haze instead of a bright white orb.
@@ -256,19 +380,11 @@ fn vsMain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) ->
 
   let flowSpeed = length(flowVel);
   let dir = select(vec2f(0.0, -1.0), flowVel / max(flowSpeed, 0.0001), flowSpeed > 0.001);
-  let ortho = vec2f(-dir.y, dir.x);
   let stretch = select(
     clamp(1.0 + flowSpeed * select(0.0018, 0.0005, crystal), 1.0, 1.95),
     clamp(1.0 + flowSpeed * 0.0015, 1.0, 1.48),
     isMist,
   );
-
-  var corners = array<vec2f, 6>(
-    vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0),
-    vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0)
-  );
-  let c = corners[vid];
-  let worldPx = pos * uiScale + (dir * (c.x * stretch) + ortho * c.y) * (radiusLogical * uiScale);
 
   // Subtle per-grain tint variation plus hot onset core.
   let tintShift = (rand01(pSeed, 11u) - 0.5) * 0.14;
@@ -277,17 +393,7 @@ fn vsMain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) ->
   let chroma = max(vec3f(0.0), grainTint + (grainTint - vec3f(peak)) * 0.34);
   let heat = (1.0 - smoothUnit(progress / 0.52)) * select(0.55, 0.95, isOnset) + select(0.0, 0.4, !isMist && sizeRoll >= 0.95);
 
-  out.pos = vec4f(
-    (worldPx.x / uDust.stage.x) * 2.0 - 1.0,
-    1.0 - (worldPx.y / uDust.stage.y) * 2.0,
-    0.0,
-    1.0,
-  );
-  out.localUv = c;
-  out.colorAlpha = vec4f(chroma, alpha);
-  out.heat = heat;
-  out.isMist = select(0.0, 1.0, isMist);
-  return out;
+  return grainVertex(vid, pos, dir, radiusLogical, stretch, vec4f(chroma, alpha), heat, isMist);
 }
 
 @fragment
@@ -312,6 +418,13 @@ fn fsMain(in: VsOut) -> @location(0) vec4f {
     let edge = 1.0 - smoothstep(0.24, 1.0, r2);
     let cloud = exp(-r2 * 2.3) * edge;
     return vec4f(tint * (0.82 + 0.14 * clamp(in.heat, 0.0, 1.0)), in.colorAlpha.a * cloud * bottomFade);
+  }
+
+  if (uDust.counts.z == 1u) {
+    // A broad, tapered exposure merges overlapping trails without a hard pin at the head.
+    let veil = exp(-3.2 * r2) * (1.0 - smoothstep(0.45, 1.0, r2));
+    let light = mix(tint, vec3f(1.0), 0.24 * in.heat);
+    return vec4f(light * 3.55, in.colorAlpha.a * veil * bottomFade);
   }
 
   let edge = 1.0 - smoothstep(0.52, 1.0, r2);

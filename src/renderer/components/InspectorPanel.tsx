@@ -46,7 +46,7 @@ import { resolveStageGradientStops } from '@core/model/stageColor';
 import { clampKeyboardOffsets, resolveStageLayout } from '@core/model/stageLayout';
 import { resolveCompositionTiming } from '@core/model/timing';
 import { getVoiceTrackLayout } from '@core/model/timeline';
-import { OVERLAY_STYLES, PARTICLE_STYLES } from '@core/model/visualState';
+import { OVERLAY_STYLES, PARTICLE_STYLES, usesStardustEmitters } from '@core/model/visualState';
 import { rationalToNumber } from '@core/time/rational';
 import { hasScene, registerScene } from '@engines/renderer/backgroundScene';
 import { probeExactExportConfig, type ExactExportProbeResult } from '@engines/export/codecProbe';
@@ -1968,11 +1968,11 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                 labels={{
                   mixed: 'Mixed', spark: 'Sparks', bokeh: 'Bokeh', glint: 'Glints',
                   mist: 'Mist', comet: 'Comets', ribbon: 'Ribbons', cinder: 'Cinders', firefly: 'Fireflies',
-                  stardust: 'Fluid stardust',
+                  stardust: 'Fluid stardust', 'star-veil': 'Star veil',
                 }}
                 onChange={(style) => updateProject((d) => { d.visual.particles.style = style; })}
               />
-              {v.particles.style !== 'stardust' && (
+              {!usesStardustEmitters(v.particles.style) && (
                 <ChoiceRow
                   label={t('Particle overlay')}
                   value={v.particles.overlayStyle ?? 'off'}
@@ -1981,7 +1981,7 @@ export function InspectorPanel({ activeTab, onChangeTab }: InspectorPanelProps) 
                   onChange={(style) => updateProject((d) => { d.visual.particles.overlayStyle = style; })}
                 />
               )}
-              {(v.particles.style === 'stardust' || v.particles.style === 'ribbon') && (
+              {(usesStardustEmitters(v.particles.style) || v.particles.style === 'ribbon') && (
                 <>
                   <SliderRow
                     label={t('Turbulence')}

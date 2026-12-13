@@ -217,6 +217,7 @@ export const inspectorMessages = {
   Ribbons: '流光丝带',
   Cinders: '余烬',
   Fireflies: '萤火',
+  'Star veil': '星砂飘带',
   'Fluid stardust': '流体星尘',
   Turbulence: '湍流强度',
   'Swirl scale': '涡旋尺度',

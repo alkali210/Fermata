@@ -87,7 +87,7 @@ describe('seeded particles', () => {
 
   it.each([
     ['spark', 0], ['bokeh', 1], ['glint', 2], ['mist', 3], ['comet', 4], ['ribbon', 5],
-    ['cinder', 6], ['firefly', 7], ['stardust', 8],
+    ['cinder', 6], ['firefly', 7], ['stardust', 8], ['star-veil', 9],
   ] as const)('emits only the selected %s shape even with simultaneous strikes', (style, shaderId) => {
     const config = { ...createDefaultVisualPreset().particles, style };
     const timed = triggers.map((trigger, triggerSeed) => ({ ...trigger, triggerSeed, timeSec: 1 }));
